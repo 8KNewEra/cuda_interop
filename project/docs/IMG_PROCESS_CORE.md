@@ -74,7 +74,7 @@ flowchart LR
     デコードの刻みを取りこぼしていた（60fps の素材が 55fps）。
   - `frameSwapped` / `afterRendering`（`main.cpp`）は描画スレッドで来る。そこではフェンスと時刻だけ取り、表示の計測は GUI スレッドへ
     Queued で渡す（`onFrameSwapped`）。`QSG_RENDER_LOOP=basic` を指定しても動く（描画が GUI スレッドに戻る。表示のペースは粗くなる）。
-- CUDA は `interop_stream`（変換・画像保存のコピー）、ヒストグラムは既定ストリーム ＋ `hist_stream`。
+- CUDA は `interop_stream`（変換・画像保存のコピー）、ヒストグラムは `hist_stream`（non-blocking。既定ストリームのデコード出力の後ろに並ばない）。
   `interop_stream` は、デコーダが「読み終えた」印（`VideoFrame::consumed`）を付けたコマでは non-blocking、付いていなければ blocking
   （`setInteropNonBlocking`。理由と枠の使い回しは `DECODE_CORE.md` 5.3）。変換の後に `consumed` を記録する。
 
@@ -260,12 +260,12 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 
 - `histgram_flag` が ON のとき、表示モードの毎フレーム（エンコード中は動かない）。
 - 集計: `fbo` をテクスチャとして CUDA で読む（`calc_histgram` / `calc_histgram_rgba16`。8bit 経路 256 段、10bit 経路 1024 段）
-  → 統計（`histogram_status*`: 最小・最大・平均・縦軸の最大）を `hist_stream` でホストへ（同期する）
+  → 統計（`histogram_status*`: 最小・最大・平均・縦軸の最大）を `hist_stream` でピン留めの受け皿（3 個）へ非同期に読み出し、イベントが終わったものを次のコマ以降に拾う（CPU は待たない。目盛りの数字・統計は 1 コマ遅れ、プロットの正規化は GPU 上の今のコマの統計）
   → 正規化した線の頂点を `vbo_hist` へ（`histgram_normalize*`）。
 - 描画: `drawHistogram` が `histFbo` にグリッドと RGB の線を描く（透明背景・premultiplied）。背景・目盛りの数字は QML（`HistogramPanel`）。
   大きさは表示側に合わせる（`setHistViewport`、上限 4096）。
 - 値は `player.histogram`（`histStats()`。統計は 8bit 経路 0..255 / 10bit 経路 0..1023、`bins` = 256 / 1024）。
-- 集計は同期するので、性能 HUD の「ヒストグラム」は CPU の実時間で測る。
+- 性能 HUD の「ヒストグラム」は CPU で積む時間（GPU の完了は待たない）。
 
 ## 10. スポイト
 
@@ -331,7 +331,7 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
   （リフレッシュより速い再生。`step` = 前に出たコマとの番号の差と合わせて見る）、`vb_src` = vblank の出どころ
   （1 = ウィンドウがあるモニターを測った値（`VblankClock`）、0 = DWM（画面全体）、-1 = なし）。`swap_phase` / `vblank_step` / `refresh_ms` もこの値で計算する。
   最後に GUI スレッドが止まった所の切り分け用: `up_wait_ms`（upload の先頭で 2 つ前のコマの GPU 処理を待った時間）、
-  `up_map_ms`（入力テクスチャの CUDA の map。GL の完了を待つ）、`up_fbo_ms`（`FBO_Rendering`。ヒストグラムの集計の同期を含む）、
+  `up_map_ms`（入力テクスチャの CUDA の map。GL の完了を待つ）、`up_fbo_ms`（`FBO_Rendering`。ヒストグラムを積む時間を含む）、
   `up_total_ms`（upload 全体）、`kick_max_ms` / `kick_sum_ms`（前のコマが出てからの拍の sync で GUI スレッドが止まった時間の最大・合計）、
   `swap_to_gui_max_ms`（描画スレッドの swap の通知が GUI スレッドで処理され始めるまでの最大。GUI の混み具合）。
   続けて `miss`（取りこぼしの原因。0 なし / 1 GPU = swap が 1.2 周期以上 / 2 GUI = 通知が GUI に届くのが半周期以上遅れた /

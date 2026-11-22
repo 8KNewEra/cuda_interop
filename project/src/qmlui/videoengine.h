@@ -480,6 +480,15 @@ private:
     HistData*  d_hist_data  = nullptr;
     HistStats* d_hist_stats = nullptr;
     HistStats  h_hist_stats{};
+    // 統計の読み出し（GUI スレッドで CPU 同期しない）: ピン留めの受け皿にコピーしてイベントを打ち、次のコマ以降に
+    // 終わっているものを拾う（目盛りの数字・統計は 1 コマ遅れ。プロットの正規化は GPU 上の今のコマの統計を使う）
+    static constexpr int kHistStatSlots = 3;
+    HistStats*  h_hist_ring_ = nullptr;                    // cudaHostAlloc（kHistStatSlots 個）
+    cudaEvent_t histStatEv_[kHistStatSlots] = {};
+    bool        histStatPending_[kHistStatSlots] = {};
+    quint64     histStatSeq_[kHistStatSlots] = {};
+    quint64     histStatNext_ = 0, histStatTaken_ = 0;
+    void        collectHistStats();
     std::vector<int> hist_labels_;
     int num_bins = 256;            // 最後に集計した段数（8bit 経路 256、10bit 経路 1024 = HIST10_BINS）
     HistData10* d_hist_data10 = nullptr;   // 10bit 経路の集計先（1024 段）

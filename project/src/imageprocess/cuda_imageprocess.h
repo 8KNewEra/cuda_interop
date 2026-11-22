@@ -79,9 +79,9 @@ public:
 
 
     // ---- ヒストグラム ----
-    bool calc_histgram(HistData* Histdata,cudaTextureObject_t texObj,int width,int height);
-    bool histgram_normalize(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats);
-    bool histogram_status(HistData* Histdata,HistStats* input_stats);
+    bool calc_histgram(HistData* Histdata,cudaTextureObject_t texObj,int width,int height, cudaStream_t stream = 0);
+    bool histgram_normalize(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats, cudaStream_t stream = 0);
+    bool histogram_status(HistData* Histdata,HistStats* input_stats, cudaStream_t stream = 0);
 
 
     // ==========================================================
@@ -127,9 +127,9 @@ public:
     bool encode_rows_rgba16_to_p010(cudaTextureObject_t in, const NV12Tiles& tiles,
                                     int srcW, int srcH, int flip, cudaStream_t stream);
     // RGBA16 の FBO からヒストグラム（1024 段 = 10bit の値ごと）。統計の値は 0..1023
-    bool calc_histgram_rgba16(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height);
-    bool histogram_status10(HistData10* Histdata, HistStats* out_stats);
-    bool histgram_normalize10(float* vbo, HistData10* Histdata, HistStats* input_stats);
+    bool calc_histgram_rgba16(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height, cudaStream_t stream = 0);
+    bool histogram_status10(HistData10* Histdata, HistStats* out_stats, cudaStream_t stream = 0);
+    bool histgram_normalize10(float* vbo, HistData10* Histdata, HistStats* input_stats, cudaStream_t stream = 0);
 };
 
 #endif // CUDA_IMAGEPROCESS_H

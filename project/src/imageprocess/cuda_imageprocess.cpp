@@ -390,7 +390,7 @@ bool CUDA_ImageProcess::rgb_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
 // ==============================================================
 
 //ヒストグラム計算
-bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,cudaTextureObject_t texObj,int width,int height)
+bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,cudaTextureObject_t texObj,int width,int height, cudaStream_t stream)
 {
     void* args[] = {
         &Histdata,
@@ -407,13 +407,13 @@ bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,cudaTextureObject_t tex
         (void*)calc_histogram_shared_kernel,
         grid, block,
         args,
-        0, nullptr);
+        0, stream);
 
     return launch_check(err, "calc_histogram_shared_kernel");
 }
 
 //ヒストグラム詳細を計算
-bool CUDA_ImageProcess::histogram_status(HistData* Histdata,HistStats* out_stats){
+bool CUDA_ImageProcess::histogram_status(HistData* Histdata,HistStats* out_stats, cudaStream_t stream){
     void* args[] = {
         &Histdata,
         &out_stats,
@@ -426,13 +426,13 @@ bool CUDA_ImageProcess::histogram_status(HistData* Histdata,HistStats* out_stats
         (void*)histgram_status_kernel,
         grid, block,
         args,
-        0, nullptr);
+        0, stream);
 
     return launch_check(err, "histgram_status_kernel");
 }
 
 //ヒストグラム正規化→VBO
-bool CUDA_ImageProcess::histgram_normalize(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats){
+bool CUDA_ImageProcess::histgram_normalize(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats, cudaStream_t stream){
     void* args[] = {
         &vbo,
         &num_bins,
@@ -447,7 +447,7 @@ bool CUDA_ImageProcess::histgram_normalize(float* vbo,int num_bins,HistData* His
         (void*)histgram_normalize_kernel,
         grid, block,
         args,
-        0, nullptr);
+        0, stream);
 
     return launch_check(err, "histgram_normalize_kernel");
 }
@@ -599,31 +599,31 @@ bool CUDA_ImageProcess::rgba16_to_rgba8_tex(cudaTextureObject_t in, uint8_t* out
 }
 
 // RGBA16 の FBO からヒストグラム（histogram_10bit.cu。1024 段）
-bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height)
+bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height, cudaStream_t stream)
 {
     void* args[] = { &Histdata, &texObj, &width, &height };
 
     dim3 block(16,16);
     dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
 
-    cudaError_t err = cudaLaunchKernel((void*)calc_histogram_rgba16_kernel, grid, block, args, 0, nullptr);
+    cudaError_t err = cudaLaunchKernel((void*)calc_histogram_rgba16_kernel, grid, block, args, 0, stream);
     return launch_check(err, "calc_histogram_rgba16_kernel");
 }
 
 // 10bit 経路のヒストグラム統計（最小・最大・平均は 0..1023）
-bool CUDA_ImageProcess::histogram_status10(HistData10* Histdata, HistStats* out_stats)
+bool CUDA_ImageProcess::histogram_status10(HistData10* Histdata, HistStats* out_stats, cudaStream_t stream)
 {
     void* args[] = { &Histdata, &out_stats };
-    cudaError_t err = cudaLaunchKernel((void*)histgram10_status_kernel, dim3(1), dim3(256), args, 0, nullptr);
+    cudaError_t err = cudaLaunchKernel((void*)histgram10_status_kernel, dim3(1), dim3(256), args, 0, stream);
     return launch_check(err, "histgram10_status_kernel");
 }
 
 // 10bit 経路のヒストグラム → 描画用の頂点（1024 点 × 3 色）
-bool CUDA_ImageProcess::histgram_normalize10(float* vbo, HistData10* Histdata, HistStats* input_stats)
+bool CUDA_ImageProcess::histgram_normalize10(float* vbo, HistData10* Histdata, HistStats* input_stats, cudaStream_t stream)
 {
     void* args[] = { &vbo, &Histdata, &input_stats };
     dim3 block(256);
     dim3 grid((HIST10_BINS + block.x - 1) / block.x);
-    cudaError_t err = cudaLaunchKernel((void*)histgram10_normalize_kernel, grid, block, args, 0, nullptr);
+    cudaError_t err = cudaLaunchKernel((void*)histgram10_normalize_kernel, grid, block, args, 0, stream);
     return launch_check(err, "histgram10_normalize_kernel");
 }

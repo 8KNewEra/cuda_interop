@@ -101,6 +101,8 @@ VideoEngine::~VideoEngine()
         frameDoneValid[i] = false;
     }
     if (hist_stream)      { cudaStreamSynchronize(hist_stream);      cudaStreamDestroy(hist_stream);      hist_stream = nullptr; }
+    for (int i = 0; i < kHistStatSlots; i++) { if (histStatEv_[i]) { cudaEventDestroy(histStatEv_[i]); histStatEv_[i] = nullptr; } histStatPending_[i] = false; }
+    if (h_hist_ring_)     { cudaFreeHost(h_hist_ring_); h_hist_ring_ = nullptr; }
     if (screenshotStream) { cudaStreamSynchronize(screenshotStream); cudaStreamDestroy(screenshotStream); screenshotStream = nullptr; }
 
     if (d_hist_stats)     { cudaFree(d_hist_stats);     d_hist_stats = nullptr; }
@@ -340,7 +342,11 @@ bool VideoEngine::initialize()
         cudaEventCreateWithFlags(&frameDone[i], cudaEventDisableTiming);
         frameDoneValid[i] = false;
     }
-    cudaStreamCreate(&hist_stream);
+    // ヒストグラムは non-blocking のストリーム: 既定ストリーム（レガシー）に積まれたデコード出力の後ろに並ばない。
+    //   入力は GL で描いた fbo（cudaResource2）だけで、GL との順序は map / unmap が守る。CUDA 側の入力はない
+    cudaStreamCreateWithFlags(&hist_stream, cudaStreamNonBlocking);
+    if (cudaHostAlloc((void**)&h_hist_ring_, sizeof(HistStats) * kHistStatSlots, cudaHostAllocDefault) != cudaSuccess) h_hist_ring_ = nullptr;
+    for (int i = 0; i < kHistStatSlots; i++) cudaEventCreateWithFlags(&histStatEv_[i], cudaEventDisableTiming);
     cudaStreamCreate(&screenshotStream);
 
     initHistTarget(histSize_);
@@ -699,8 +705,7 @@ void VideoEngine::collectRetiredGl()
 // ==============================================================
 // ==============================================================
 // 変換のストリーム（interop_stream）を blocking / non-blocking に切り替える
-//   hist_stream は blocking のまま（ヒストグラムの集計カーネルは既定ストリームに積み、hist_stream の読み出しが暗黙の同期で
-//   その完了を待っている）
+//   hist_stream は最初から non-blocking（ヒストグラムの map / 集計 / 正規化 / 読み出しはすべて hist_stream。histgram_Analysys）
 //   blocking のストリームは CUDA の既定ストリーム（レガシー）と暗黙に同期する。表示用 GPU のタイルは ffmpeg / NVDEC が
 //   既定ストリームで出力するので、blocking のままだと変換が「既定ストリームに先に積まれた作業 = 先のコマのデコード」の
 //   完了まで始まれない。デコーダを上限で回すと表示の処理が GPU の待ち行列に 3〜7 vblank 並び、vsync オンで表示が
@@ -877,6 +882,8 @@ void VideoEngine::reset()
     frame_valid_ = false;
     hist_valid_  = false;
     frame_serial_++;
+    h_hist_stats = HistStats{};           // 前のファイルの統計を持ち越さない（読み出し中のものも捨てる）
+    histStatTaken_ = histStatNext_;
     // 表示の計測も次のファイルへ持ち越さない
     rendered_ = presented_ = ShownFrame{};
     pending_       = false;     // 裏のコマは出さない
@@ -1007,7 +1014,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
         if (perf_.enabled()) ht.start();
         histgram_Analysys();
         drawHistogram();
-        if (perf_.enabled()) perf_.addHistogram(ht.nsecsElapsed() / 1e6);   // 集計は同期するので CPU の実時間
+        if (perf_.enabled()) perf_.addHistogram(ht.nsecsElapsed() / 1e6);   // CPU で積む時間（GPU の完了は待たない）
     } else if (hist_valid_) {
         hist_valid_ = false;
         emit histogramChanged();
@@ -2174,13 +2181,32 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
 // ==============================================================
 // ヒストグラム
 // ==============================================================
+void VideoEngine::collectHistStats()
+{
+    // 終わった読み出しのうち一番新しいものを h_hist_stats へ（待たない）
+    if (!h_hist_ring_) return;
+    for (int i = 0; i < kHistStatSlots; i++) {
+        if (!histStatPending_[i]) continue;
+        if (cudaEventQuery(histStatEv_[i]) != cudaSuccess) continue;
+        histStatPending_[i] = false;
+        if (histStatSeq_[i] >= histStatTaken_) { h_hist_stats = h_hist_ring_[i]; histStatTaken_ = histStatSeq_[i] + 1; }
+    }
+}
+
+// すべて hist_stream（non-blocking）に積み、CPU は GPU を待たない
+//   以前は既定ストリーム（レガシー）で集計し、統計を cudaStreamSynchronize で読んでいた。表示用 GPU では既定ストリームに
+//   デコード出力（NVDEC / タイルの転送）が積まれているので、集計がその後ろに並び、GUI スレッドが毎コマその完了を待って
+//   vsync オンで 16K 8bit 82→40fps、10bit 48→26fps に落ちていた
+//   統計（目盛りの数字・min / max / avg）は読み出しが終わったコマのもの（ふつう 1 コマ前）。プロットの正規化は GPU 上の
+//   今のコマの統計を使うので線の形は今のコマ
 void VideoEngine::histgram_Analysys()
 {
     if (!cudaResource2 || !cudaResource_hist_draw) return;
 
-    // ストリームは 0（calc_histgram / histgram_normalize が既定ストリームで走る）
+    collectHistStats();
+
     cudaGraphicsResource* resources[] = { cudaResource2, cudaResource_hist_draw };
-    cudaError_t err = cudaGraphicsMapResources(2, resources, 0);
+    cudaError_t err = cudaGraphicsMapResources(2, resources, hist_stream);
     if (err != cudaSuccess) {
         qDebug() << "cudaGraphicsMapResources error:" << cudaGetErrorString(err);
         return;
@@ -2191,13 +2217,13 @@ void VideoEngine::histgram_Analysys()
         err = cudaGraphicsSubResourceGetMappedArray(&cuArray, cudaResource2, 0, 0);
         if (err != cudaSuccess) {
             qDebug() << "cudaGraphicsSubResourceGetMappedArray error:" << cudaGetErrorString(err);
-            cudaGraphicsUnmapResources(2, resources, 0);
+            cudaGraphicsUnmapResources(2, resources, hist_stream);
             return;
         }
         const int hi = histTexRetire.acquire();
         cudaTextureObject_t htex = 0;
         if (!createArrayTexture(cuArray, htex, "hist")) {
-            cudaGraphicsUnmapResources(2, resources, 0);
+            cudaGraphicsUnmapResources(2, resources, hist_stream);
             return;
         }
         histTexRetire.store(hi, htex);
@@ -2205,20 +2231,29 @@ void VideoEngine::histgram_Analysys()
         // 8bit 経路は 256 段、10bit 経路は 1024 段（10bit の値ごと）
         num_bins = rgba16_ ? HIST10_BINS : 256;
         if (rgba16_) {
-            cudaMemset(d_hist_data10, 0, sizeof(HistData10));
-            CUDA_IMG_Proc->calc_histgram_rgba16(d_hist_data10, htex, width_, height_);
+            cudaMemsetAsync(d_hist_data10, 0, sizeof(HistData10), hist_stream);
+            CUDA_IMG_Proc->calc_histgram_rgba16(d_hist_data10, htex, width_, height_, hist_stream);
         } else {
-            cudaMemset(d_hist_data, 0, sizeof(HistData));
-            CUDA_IMG_Proc->calc_histgram(d_hist_data, htex, width_, height_);
+            cudaMemsetAsync(d_hist_data, 0, sizeof(HistData), hist_stream);
+            CUDA_IMG_Proc->calc_histgram(d_hist_data, htex, width_, height_, hist_stream);
         }
-        histTexRetire.retire(hi, 0);
+        histTexRetire.retire(hi, hist_stream);
     }
 
     {
-        if (rgba16_) CUDA_IMG_Proc->histogram_status10(d_hist_data10, d_hist_stats);
-        else         CUDA_IMG_Proc->histogram_status(d_hist_data, d_hist_stats);
-        cudaMemcpyAsync(&h_hist_stats, d_hist_stats, sizeof(HistStats), cudaMemcpyDeviceToHost, hist_stream);
-        cudaStreamSynchronize(hist_stream);   // 直後に h_hist_stats を読むので同期
+        if (rgba16_) CUDA_IMG_Proc->histogram_status10(d_hist_data10, d_hist_stats, hist_stream);
+        else         CUDA_IMG_Proc->histogram_status(d_hist_data, d_hist_stats, hist_stream);
+        // 空いている受け皿へ非同期に読み出す（全部使用中 = GPU が大きく遅れている時はこのコマの読み出しを飛ばす）
+        if (h_hist_ring_) {
+            for (int i = 0; i < kHistStatSlots; i++) {
+                if (histStatPending_[i]) continue;
+                cudaMemcpyAsync(&h_hist_ring_[i], d_hist_stats, sizeof(HistStats), cudaMemcpyDeviceToHost, hist_stream);
+                cudaEventRecord(histStatEv_[i], hist_stream);
+                histStatPending_[i] = true;
+                histStatSeq_[i] = histStatNext_++;
+                break;
+            }
+        }
     }
 
     {
@@ -2227,14 +2262,15 @@ void VideoEngine::histgram_Analysys()
         err = cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_ptr, &vbo_size, cudaResource_hist_draw);
         if (err != cudaSuccess) {
             qDebug() << "cudaGraphicsResourceGetMappedPointer error:" << cudaGetErrorString(err);
-            cudaGraphicsUnmapResources(2, resources, 0);
+            cudaGraphicsUnmapResources(2, resources, hist_stream);
             return;
         }
-        if (rgba16_) CUDA_IMG_Proc->histgram_normalize10(d_vbo_ptr, d_hist_data10, d_hist_stats);
-        else         CUDA_IMG_Proc->histgram_normalize(d_vbo_ptr, num_bins, d_hist_data, d_hist_stats);
+        if (rgba16_) CUDA_IMG_Proc->histgram_normalize10(d_vbo_ptr, d_hist_data10, d_hist_stats, hist_stream);
+        else         CUDA_IMG_Proc->histgram_normalize(d_vbo_ptr, num_bins, d_hist_data, d_hist_stats, hist_stream);
     }
 
-    err = cudaGraphicsUnmapResources(2, resources, 0);
+    // unmap: この後の GL（drawHistogram の VBO 描画）が hist_stream の完了を GPU 上で待つ（CPU は待たない）
+    err = cudaGraphicsUnmapResources(2, resources, hist_stream);
     if (err != cudaSuccess) {
         qDebug() << "cudaGraphicsUnmapResources error:" << cudaGetErrorString(err);
     }
