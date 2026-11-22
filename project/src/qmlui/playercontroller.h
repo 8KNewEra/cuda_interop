@@ -293,6 +293,19 @@ private:
     qint64  lastPresentedVNs_ = 0;      // 最後に裏に描いたコマを出す vblank（同じ vblank に 2 枚出さない）
     // リフレッシュより速い再生（目標 fps > 画面のリフレッシュ）: デコードは刻みに任せ、vblank ごとに一番新しいコマを 1 枚出す
     bool    overRefresh_ = false;
+    // その間のデコードの上限（表示を落とさないための余裕。notePresentedForCap）
+    double  decodeCapFps_ = 0;          // 刻みの上限（0 = 選んだ再生速度のまま）
+    qint64  capTargetDurNs_ = 0;        // 上限を決めたときの選んだ再生速度の 1 コマ（変わったら取り直す）
+    bool    capApplied_ = false;        // 上限を刻みに反映している
+    bool    capProbing_ = false;        // 上限を戻して試している
+    double  capGoodFps_ = 0;            // 取りこぼさなかった上限（戻して試してだめなら、ここへ戻す）
+    qint64  capWinStartNs_ = 0;         // 見る区間（約 1 秒）の始まり
+    qint64  capLastPresentNs_ = 0;      // 前のコマが出た時刻
+    int     capPresents_ = 0, capMisses_ = 0, capArrivals_ = 0;   // 区間の表示数・取りこぼし・届いたコマ
+    qint64  capProbeAfterNs_ = 0;       // 次に上限を戻して試してよい時刻
+    qint64  capBackoffNs_ = 10000000000LL;   // 戻して取りこぼしたら倍にする
+    void    notePresentedForCap();
+    void    applyDecodeCap();
 
     // ---- UI の定期更新を表示のペースの空き時間に寄せる（docs/DECODE_CORE.md 3.6）----
     //   性能 HUD（250ms）・動画情報（500ms）・推移の記録（1 秒）の通知は QML の評価と追加の描画を起こす。

@@ -139,7 +139,7 @@ bool PlayerController::initialize()
     connect(engine_, &VideoEngine::histogramChanged, this, &PlayerController::histogramChanged);
     // 表示のペース: コマが swap されたら（描画が終わってから）待たせていた HUD / 動画情報の通知を出す。
     //   Queued: frameSwapped の中（描画の途中）で QML を動かさない
-    connect(engine_, &VideoEngine::framePresented, this, [this] { flushDeferredUi(); }, Qt::QueuedConnection);
+    connect(engine_, &VideoEngine::framePresented, this, [this] { flushDeferredUi(); notePresentedForCap(); }, Qt::QueuedConnection);
     // 表示のペース: 裏のコマが表に入った（描画スレッドの sync から）。次のコマを裏に描いておく
     connect(engine_, &VideoEngine::backFreed, this, [this] { tryPresent(); }, Qt::QueuedConnection);
     connect(engine_, &VideoEngine::pickUpdated,      this, &PlayerController::pickChanged);
@@ -961,6 +961,12 @@ void PlayerController::stop_decode_thread()
     nextIdealNs_ = 0;
     lastPresentedVNs_ = 0;
     if (engine_) engine_->setHeartbeat(false);
+    decodeCapFps_ = 0;          // デコードの上限は次のファイルで取り直す
+    capGoodFps_ = 0;
+    capTargetDurNs_ = 0;
+    capApplied_ = false;
+    capBackoffNs_ = 10000000000LL;
+    capWinStartNs_ = 0;
 
     disconnect(decodestream, nullptr, this, nullptr);
     disconnect(this, nullptr, decodestream, nullptr);
@@ -1047,6 +1053,8 @@ void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
         // リフレッシュより速い再生: 待ち行列は一番新しい 1 枚だけ（新しいコマが届いたら、まだ出していない前のコマは
         //   upload せずに捨てて返事をする）。デコードは再生速度の刻み（fps_thread）で進み、デコーダが追いつかなければ
         //   上限の速さで回る（vsync オフと同じ）。表示は vblank ごとに、そのとき一番新しいコマを出す
+        ++capArrivals_;                                       // デコードの速さ（notePresentedForCap）
+        if (decodeCapFps_ > 0 && !capApplied_) applyDecodeCap();   // 一時停止・シークの明け: 覚えた上限を戻す
         if (overRefresh_ && !presentQueue_.empty()) {
             int d = 0;
             for (const VideoFrame& old : presentQueue_) d += 1 + old.paced_dropped;
@@ -1131,15 +1139,29 @@ bool PlayerController::updatePacing()
     if (!g_vsync_paced) return false;               // vsync オフ・高速（ドライバの設定）: 届いたらすぐ描く（ティアリングは覚悟）
     if (pause_flag || reverse_flag || encode_state != STATE_NOT_ENCODE || !play_intent_ || seek_hold_ || !render_active_)
         return false;
-    const double fps = VideoInfo.fps * (speed() > 0 ? speed() : 1.0);
-    if (fps <= 0) return false;
+    const double target = VideoInfo.fps * (speed() > 0 ? speed() : 1.0);
+    if (target <= 0) return false;
     qint64 vb = 0; double per = 0;
     if (!engine_->vblankGrid(vb, per)) return false;
+    // 選んだ再生速度が変わったら（または別のファイル）、デコードの上限を取り直す（setSpeed が刻みを新しい速さにしている）
+    const qint64 targetDur = qint64(1e9 / target);
+    if (targetDur != capTargetDurNs_) {
+        capTargetDurNs_ = targetDur;
+        decodeCapFps_ = 0;
+        capGoodFps_ = 0;
+        capApplied_ = false;
+        capProbing_ = false;
+        capBackoffNs_ = 10000000000LL;
+        capWinStartNs_ = 0;
+    }
+    // 1 コマの長さ: デコードの上限が掛かっていればその速さで（刻みもその速さ）。上限がリフレッシュまで下がれば、
+    //   リフレッシュより速い再生ではなく通常のペース（待ち行列 2 枚と理想の時刻）になり、届き方のばらつきを吸収する
+    const double fps = decodeCapFps_ > 0 ? std::min(target, decodeCapFps_) : target;
     const qint64 dur = qint64(1e9 / fps);
     // リフレッシュより速い再生か（1 コマが vblank の 0.95 倍より短い）
     const bool over = dur < qint64(per * 0.95);
     overRefresh_ = over;
-    if (dur != pacedFrameDurNs_) {               // 再生速度が変わったら起点を取り直す
+    if (dur != pacedFrameDurNs_) {               // 再生速度（またはデコードの上限）が変わったら起点を取り直す
         pacedFrameDurNs_ = dur;
         nextIdealNs_ = 0;
     }
@@ -1230,9 +1252,89 @@ void PlayerController::tryPresent(bool force)
     }
 }
 
+// ==============================================================
+// リフレッシュより速い再生のデコードの上限（表示を落とさないための余裕）
+//   デコーダを上限で回すと、表示の GPU（タイルを集める GPU）に余裕が無くなり、描画スレッドの描画・swap が vblank に間に合わず
+//   表示が半分以下に落ちた（16K 60fps・4 GPU・圧縮なしの 4 倍速: デコード 135fps で表示 24〜32fps、2 倍速 = デコード 120fps なら 60fps。
+//   vsync オフなら締め切りが無いので 135fps 出る）。GPU が 100% に張り付くと待ち時間が一気に伸びる。
+//   約 1 秒ごとに表示の取りこぼし（前のコマから 1.5 周期以上空いた）を数え、1 割を超えたら、刻み（fps_thread）の速さを
+//   届いたコマの速さ × 0.9 に下げる（リフレッシュより下げない）。取りこぼしが 2% 未満なら試しに 5% ずつ戻す
+//   （選んだ再生速度に届いたら上限を外す）。戻して取りこぼしたら、次に戻すまでの間を倍にする（10 → 20 → … 最大 160 秒）
+//   上限は表示のペースの 1 コマの長さにも使う（updatePacing）。リフレッシュまで下がれば通常のペース（待ち行列 2 枚と理想の時刻）になる。
+//   16K 10bit・4 GPU・圧縮なしでは運ぶ量が PCIe の上限近く（1 コマ約 400MB、69fps で約 27GB/s）でコマの届き方がばらつき、
+//   リフレッシュより速い再生のまま（待つのは一番新しい 1 枚だけ）だと、上限を 60 にしても空振りの vblank が出て 47〜52fps だった
+// ==============================================================
+void PlayerController::notePresentedForCap()
+{
+    // リフレッシュより速い再生（選んだ速さで）か、上限を掛けている間だけ
+    const double target0 = VideoInfo.fps * g_AppSettings.video_speed_ratio;
+    if (!engine_ || pause_flag || !play_intent_ || !render_active_ || reverse_flag || encode_state != STATE_NOT_ENCODE
+        || !(decodeCapFps_ > 0 || overRefresh_) || target0 <= 0) { capLastPresentNs_ = 0; return; }
+    const qint64 now = mono_now_ns();
+    qint64 vb = 0; double per = 0;
+    if (!engine_->vblankGrid(vb, per) || per <= 0) return;
+    if (capWinStartNs_ == 0) {
+        capWinStartNs_ = now; capPresents_ = capMisses_ = capArrivals_ = 0; capLastPresentNs_ = now;
+        return;
+    }
+    if (capLastPresentNs_ > 0) {
+        ++capPresents_;
+        if (now - capLastPresentNs_ > qint64(per * 1.5)) ++capMisses_;
+    }
+    capLastPresentNs_ = now;
+    const qint64 el = now - capWinStartNs_;
+    if (el < 1000000000LL || capPresents_ < 10) return;
+
+    const double refreshHz = 1e9 / per;
+    const double target    = VideoInfo.fps * g_AppSettings.video_speed_ratio;
+    const double arrive    = capArrivals_ * 1e9 / double(el);
+    const double missRatio = double(capMisses_) / double(capPresents_);
+    double cap = decodeCapFps_;
+    if (missRatio > 0.10) {
+        if (capProbing_ && capGoodFps_ > 0) {
+            cap = capGoodFps_;                       // 戻して試した分がだめだった: 前の取りこぼさなかった上限へ
+            capBackoffNs_ = std::min<qint64>(capBackoffNs_ * 2, 160000000000LL);
+        } else {
+            const double c = std::max(refreshHz, arrive * 0.9);
+            if (cap <= 0 || c < cap) cap = c;
+        }
+        capProbing_ = false;
+        capProbeAfterNs_ = now + capBackoffNs_;
+    } else if (missRatio < 0.02 && cap > 0 && now >= capProbeAfterNs_) {
+        capGoodFps_ = cap;
+        cap *= 1.05;
+        capProbing_ = true;
+        capProbeAfterNs_ = now + 3000000000LL;   // 戻した後は 3 秒様子を見る
+        if (cap >= target) { cap = 0; capProbing_ = false; }
+    }
+    if (cap != decodeCapFps_) {
+        decodeCapFps_ = cap;
+        qDebug() << "[PlayerController] リフレッシュより速い再生: デコードの上限" << (cap > 0 ? qRound(cap) : 0)
+                 << "fps（届いた" << qRound(arrive) << "fps、表示の取りこぼし" << qRound(missRatio * 100) << "%）";
+        applyDecodeCap();
+    }
+    capWinStartNs_ = now;
+    capPresents_ = capMisses_ = capArrivals_ = 0;
+}
+
+// 刻みの速さに上限を反映する（0 = 選んだ再生速度のまま）
+void PlayerController::applyDecodeCap()
+{
+    if (!fpsstream) return;
+    const double target = VideoInfo.fps * g_AppSettings.video_speed_ratio;
+    fpsstream->change_speed(decodeCapFps_ > 0 ? std::min(decodeCapFps_, target) : target);
+    capApplied_ = decodeCapFps_ > 0;
+}
+
 void PlayerController::flushPresentQueue(bool showNewest)
 {
     presentTimer_.stop();
+    // 表示のペースを抜ける（一時停止・シーク・逆再生・エンコードなど）: 刻みの上限を外す（覚えた値は残し、再生に戻ったら使う）
+    if (capApplied_ && fpsstream) {
+        fpsstream->change_speed(VideoInfo.fps * g_AppSettings.video_speed_ratio);
+        capApplied_ = false;
+    }
+    capWinStartNs_ = 0;
     if (engine_) engine_->setHeartbeat(false);   // 拍をやめる（止めていた UI の更新を描く）
     nextIdealNs_ = 0;
     lastPresentedVNs_ = 0;
