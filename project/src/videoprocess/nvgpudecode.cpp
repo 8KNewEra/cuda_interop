@@ -407,6 +407,17 @@ bool nvgpudecode::initialized_ffmpeg()
                 }
             }
             qDebug() << "[nvgpudecode] NVDEC 完了待ち: イベント方式";
+            // engine が枠を読み終えた印（VideoFrame::consumed）。作れなければ付けない（engine は blocking のまま）
+            consumed_ev.assign(ringSize, nullptr);
+            for (int j = 0; j < ringSize; j++) {
+                if (cudaEventCreateWithFlags(&consumed_ev[j], cudaEventDisableTiming) != cudaSuccess) {
+                    cudaGetLastError();
+                    for (auto& e : consumed_ev) if (e) { cudaEventDestroy(e); e = nullptr; }
+                    consumed_ev.clear();
+                    qWarning() << "[nvgpudecode] 読み終えた印のイベントを作れません（変換は blocking のまま）";
+                    break;
+                }
+            }
 
         } else {
             decode_ready_ev.clear();
@@ -431,8 +442,8 @@ bool nvgpudecode::initialized_ffmpeg()
             //   --default-stream per-thread 付きでビルドするとスレッド毎の
             //   既定ストリームになる。その構成にするなら dec_stream へ
             //   cudaStreamLegacy を明示すること。
-            //   また interop_stream は cudaStreamCreate（blocking）のままに
-            //   しておくこと。レガシー既定ストリームとの暗黙同期が保険になる。
+            //   ここ（イベントが確立できない）に来たときは VideoFrame::consumed を付けないので、
+            //   engine の interop_stream は blocking のまま = レガシー既定ストリームとの暗黙同期が保険になる。
             //
             //  【コンテキストをどうしても共有できない場合】
             //   確実に待つには Driver API を使う（cuda.h / cuda.lib が必要、
@@ -623,6 +634,17 @@ bool nvgpudecode::alloc_remote_tile(int i, AVFrame* f)
     return true;
 }
 
+// リングの今の枠（ringNo）の前のコマを engine が読み終えるのを、stream の後の作業に待たせる（GPU 側。CPU は待たない）
+//   印は engine が変換の後に interop_stream へ記録する（VideoFrame::consumed）。upload しなかったコマ（表示のペースで捨てた）は
+//   記録されないので、さらに前の記録（とっくに終わっている）を待つだけになる
+void nvgpudecode::wait_slot_consumed(cudaStream_t stream)
+{
+    if (ringNo < 0 || ringNo >= (int)consumed_ev.size() || !consumed_ev[ringNo]) return;
+    int cur = -1;
+    if (cudaGetDevice(&cur) != cudaSuccess || cur != g_openglDeviceID) { cudaGetLastError(); return; }   // 印は表示用 GPU のもの
+    if (cudaStreamWaitEvent(stream, consumed_ev[ringNo], 0) != cudaSuccess) cudaGetLastError();
+}
+
 // xfer_stream_ に積んだ転送の完了を decode_ready にする（GUI はこれだけ待つ）
 void nvgpudecode::record_decode_ready()
 {
@@ -686,6 +708,7 @@ bool nvgpudecode::transfer_remote(const std::vector<int>& tiles)
     // 2 段目: 表示用 GPU のタイルと D2H の完了を待って → 表示用 GPU
     ok = ok && cudaEventRecord(local_ev_[s], dec_stream) == cudaSuccess
             && cudaStreamWaitEvent(xfer_stream_, local_ev_[s], 0) == cudaSuccess;
+    wait_slot_consumed(xfer_stream_);   // 転送先（リングの ringNo 段）の前のコマを engine が読み終えてから書く
     for (int g : gpus) ok = ok && cudaStreamWaitEvent(xfer_stream_, remote_[g].end[s], 0) == cudaSuccess;
     for (int i : tiles) {
         const VideoDecorder& d = vd[i];
@@ -758,6 +781,7 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
     // 表示用 GPU: 表示用 GPU のタイルと各 GPU の圧縮の完了を待って展開
     ok = ok && cudaEventRecord(local_ev_[s], dec_stream) == cudaSuccess
             && cudaStreamWaitEvent(xfer_stream_, local_ev_[s], 0) == cudaSuccess;
+    wait_slot_consumed(xfer_stream_);   // 展開先（リングの ringNo 段）の前のコマを engine が読み終えてから書く
     for (auto& [g, idx] : byGpu) ok = ok && cudaStreamWaitEvent(xfer_stream_, codecs_[g]->compressedEvent(s), 0) == cudaSuccess;
     for (auto& [g, idx] : byGpu) {
         XferCodec& c = *codecs_[g];
@@ -845,6 +869,10 @@ bool nvgpudecode::receive_into_slot(int i, int64_t* out_pts)
     }
 
     AVFrame* dst = vd[i].hw_frames[ringNo];
+    // ★ 表示用 GPU のタイル: この枠の前のコマを engine が読み終えるまで、ffmpeg の既定ストリームの後の作業を待たせる
+    //   （unref で面が ffmpeg のプールへ戻り、次のデコードの出力コピー（既定ストリーム）で上書きされうる）。
+    //   engine の変換は non-blocking のストリームなので、既定ストリームとの暗黙の同期では守られない
+    if ((vd[i].gpu < 0 || vd[i].gpu == g_openglDeviceID) && dst->data[0]) wait_slot_consumed(dec_stream);
     av_frame_unref(dst);                    // move_ref は dst が空であることを要求する
     av_frame_move_ref(dst, tmp);
 
@@ -860,6 +888,7 @@ bool nvgpudecode::receive_into_slot(int i, int64_t* out_pts)
 // ==============================================================
 void nvgpudecode::clear_pending()
 {
+    readyFifo_.clear();   // 送り出しの深さの待ちは取り直す（シーク・flush をまたがない）
     // ★ シーク/flush をまたいで見送り回数を持ち越さない
     mismatch_skips_ = 0;
 
@@ -1403,8 +1432,8 @@ void nvgpudecode::emit_decode_breakdown(double totalMs)
 //   ・★ cuvid は出力コピーを積むだけで同期せずに戻る。待ちは下で記録する
 //     decode_ready イベントを使って GUI 側に取らせる。
 //   ・タイルの寿命は vd[i].hw_frames のリングが一周するまで。
-//     ringSize(=6) > GUI の先行許容(kMaxFramesInFlight=2) なので安全。
-//     減らすときはこの関係を崩さないこと。
+//     枠を使い回す前に engine の「読み終えた」印（VideoFrame::consumed）を GPU 側で待つ
+//     （wait_slot_consumed。engine の変換は non-blocking のストリームなので、段数の余裕だけには頼らない）。
 // ==============================================================
 void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
 
@@ -1541,6 +1570,9 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
         Frame.decode_ready = nullptr;
     }
 
+    // engine が読み終えた印（この枠を次に使い回す前に wait_slot_consumed で待つ）
+    Frame.consumed = (ringNo < (int)consumed_ev.size()) ? consumed_ev[ringNo] : nullptr;
+
     // フレーム番号と時刻（基底で共通化。0 除算と NOPTS もそこでふさいでいる）
     //   ★ 転送が済んでから進める。失敗して前のコマを再送するときに番号（slider_No も）が進んでいると、
     //     次のデコードが「シークされた」と見て flush からやり直してしまう
@@ -1557,6 +1589,25 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
             qWarning() << "[nvgpudecode] RING OVERRUN inflight =" << n
                        << "/" << ringSize << " FrameNo =" << Frame.FrameNo;
         }
+    }
+
+    // ★ 送り出すコマの深さを抑える: 2 つ前に送ったコマのデータが表示用 GPU に揃うまで、ここ（デコードのスレッド）で待つ。
+    //   cuvid の出力・別 GPU からの転送は積むだけで戻るので、目標（4 倍速なら 240 コマ/秒）が運べる量（16K・4 GPU・圧縮なしで
+    //   約 135 コマ/秒）を超えると、NVDEC・コピーの待ち行列が満杯のまま回り、どのコマもデータが揃うのは送ってから
+    //   約 60ms（8bit）・約 150ms（10bit）後だった（CSV の data_ready_ms）。vsync オフは遅れて出るだけで速さは変わらないが、
+    //   vsync オンでは表示の処理がデータを待って vblank に間に合わず、表示が 34fps・17fps に落ちていた。
+    //   2 つ前を待てば、転送は 2 本ずつ重なって流れるので運べる量は変わらず、遅れは約 2 コマ分になる
+    //   （16K・4 GPU・圧縮なしの 4 倍速で、遅れ 61 → 14ms・147 → 28ms、vsync オンの表示 60fps・進み 140 / 72 コマ/秒）。
+    //   vsync オフ・高速（g_vsync_paced = false）は待たない: 届いたコマを全部描くので表示の GPU の仕事が多く、待つと
+    //   デコード側の転送と重なりにくくなって 137 → 122fps に落ちた。締め切りが無いので遅れても速さは落ちない
+    if (Frame.decode_ready && g_vsync_paced) {
+        readyFifo_.push_back(Frame.decode_ready);
+        while ((int)readyFifo_.size() > kReadyDepth) {
+            cudaEventSynchronize(readyFifo_.front());   // その枠の印は 4 コマ先まで記録し直されないので、このコマのもの
+            readyFifo_.pop_front();
+        }
+    } else {
+        readyFifo_.clear();
     }
 
     stamp_frame_times();   // 表示の計測

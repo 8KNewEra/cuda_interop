@@ -451,6 +451,12 @@ struct VideoFrame {
     //   GUI 側は結合カーネルの前に cudaStreamWaitEvent で待つこと。
     //   nullptr なら待ち不要（CPUデコード経路）。
     cudaEvent_t decode_ready = nullptr;
+    // ★ engine がこのコマのタイルを読み終えた印（変換の後に engine が interop_stream へ記録する）。
+    //   デコーダはリングのこの枠を使い回す（ffmpeg へ返す・別 GPU のタイルを書き込む）前に GPU 側で待つ。
+    //   nullptr なら記録しない（CPU デコード経路・イベントが確立できない環境）。
+    //   これが付いたコマ（= デコーダが枠の使い回しを待つ）だけ、engine は変換を non-blocking のストリームで流す
+    //   （既定ストリームと暗黙に同期しない。付いていなければ blocking のまま = 既定ストリームとの暗黙の同期が保険）
+    cudaEvent_t consumed = nullptr;
 
     //時間
     int hour = 0;

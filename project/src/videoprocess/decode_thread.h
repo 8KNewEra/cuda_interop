@@ -241,6 +241,8 @@ protected:
     // ★ NVDEC の出力コピー完了イベント（リング各段に1つ）。
     //   全タイルを受け取った後に dec_stream へ記録し、GUI 側に待たせる。
     std::vector<cudaEvent_t> decode_ready_ev;
+    // engine がリングの枠を読み終えた印（VideoFrame::consumed）。枠ごと。decode_ready_ev と同じときだけ作る
+    std::vector<cudaEvent_t> consumed_ev;
 
     // = AVCUDADeviceContext::stream。
     //   ★ hwcontext_cuda.c は常に NULL を入れる（= 既定ストリーム）。

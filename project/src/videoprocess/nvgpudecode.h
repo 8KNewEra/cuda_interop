@@ -119,6 +119,9 @@ protected:
     //   メインメモリの受け渡しは kStage 枠を順に使い、同じ枠の再利用は前回の取り込み完了（h2d_ev_）を待つ。
     //   decode_ready は xfer_stream_ の最後（表示用 GPU のタイル local_ev_ も待たせてから）で記録する
     static constexpr int kStage = 3;
+    // 送り出しの深さ: 送ったコマのうちデータがまだ揃っていないのは最大この数（publish_decode_frame の最後で待つ）
+    static constexpr int kReadyDepth = 2;
+    std::deque<cudaEvent_t> readyFifo_;
     struct RemoteGpu {                       // 圧縮しない転送の D2H（時間は性能 HUD の「転送」）
         cudaEvent_t beg[kStage] = {};
         cudaEvent_t end[kStage] = {};
@@ -146,6 +149,7 @@ protected:
     bool transfer_remote(const std::vector<int>& tiles);    // 送って decode_ready を記録
     bool transfer_compressed(const std::vector<int>& tiles, int s);
     void record_decode_ready();                             // xfer_stream_ の最後で decode_ready を記録
+    void wait_slot_consumed(cudaStream_t stream);           // リングの今の枠を engine が読み終えるのを stream に待たせる
     void release_remote();
 
     // ---- 性能 HUD: デコード（待ち）の内訳（get_multidecode_image 1 回分の CPU 実時間 ms）----

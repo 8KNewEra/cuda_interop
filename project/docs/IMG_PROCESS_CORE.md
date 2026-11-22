@@ -75,6 +75,8 @@ flowchart LR
   - `frameSwapped` / `afterRendering`（`main.cpp`）は描画スレッドで来る。そこではフェンスと時刻だけ取り、表示の計測は GUI スレッドへ
     Queued で渡す（`onFrameSwapped`）。`QSG_RENDER_LOOP=basic` を指定しても動く（描画が GUI スレッドに戻る。表示のペースは粗くなる）。
 - CUDA は `interop_stream`（変換・画像保存のコピー）、ヒストグラムは既定ストリーム ＋ `hist_stream`。
+  `interop_stream` は、デコーダが「読み終えた」印（`VideoFrame::consumed`）を付けたコマでは non-blocking、付いていなければ blocking
+  （`setInteropNonBlocking`。理由と枠の使い回しは `DECODE_CORE.md` 5.3）。変換の後に `consumed` を記録する。
 
 ### 3.2 テクスチャと登録
 
@@ -332,6 +334,20 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
   `up_map_ms`（入力テクスチャの CUDA の map。GL の完了を待つ）、`up_fbo_ms`（`FBO_Rendering`。ヒストグラムの集計の同期を含む）、
   `up_total_ms`（upload 全体）、`kick_max_ms` / `kick_sum_ms`（前のコマが出てからの拍の sync で GUI スレッドが止まった時間の最大・合計）、
   `swap_to_gui_max_ms`（描画スレッドの swap の通知が GUI スレッドで処理され始めるまでの最大。GUI の混み具合）。
+  続けて `miss`（取りこぼしの原因。0 なし / 1 GPU = swap が 1.2 周期以上 / 2 GUI = 通知が GUI に届くのが半周期以上遅れた /
+  3 届かない = どちらでもない）、`target_fps`（選んだ再生速度の fps）、`cap_fps`（デコードの上限。0 = なし）、
+  `over`（1 = リフレッシュより速い再生 = 一番新しいコマを出す、0 = 通常のペース）。
+  最後に GPU の時刻（GL のタイムスタンプ。GPU の時計は 1 秒ごとに mono_now_ns に合わせる。読めなければ -9999）:
+  `proc_q_ms`（このコマの engine の GL の処理を CPU が出してから GPU で始まるまで = GPU の待ち行列）、`proc_gpu_ms`（GPU で始まってから
+  終わるまで。ほかの処理に割り込まれた時間も入る）、`proc_end_to_sync_ms`（処理が GPU で終わってから表に入れた sync まで。負なら sync の
+  時点で処理が終わっておらず、描画が GPU で待った）、`proc_end_to_v_ms`（処理の終わりから狙った vblank V まで = 余裕。V は表示のペースの
+  コマだけ = 出してよい時刻 ＋ 1 周期 ＋ 0.5ms）、`rnd_q_ms`（描画スレッドの描画を CPU が始めてから GPU で始まるまで）、`rnd_gpu_ms`
+  （描画が GPU で始まってから終わるまで。engine の処理を待った時間も入る）、`rnd_end_to_v_ms`（描画が GPU で終わってから V まで。
+  負なら V に間に合っていない）。
+  続けて変換のストリームの CPU コールバックの時刻（upload したコマだけ）: `data_ready_ms`（デコーダがコマを送ってから、変換のストリームが
+  そのコマの `decode_ready` を待ち終えるまで = タイルのデータが表示用 GPU に揃うまで。別 GPU からの転送の遅れが入る）、`conv_done_ms`
+  （揃ってから変換が終わるまで）、`ready_to_v_ms`（揃ってから狙った vblank V まで。負なら V の時点でデータが揃っていない）、
+  `interop_nb`（1 = 変換のストリームが non-blocking）。
   - 受け渡しの内訳: 刻み（`fps_thread` が `g_last_tick_ns` に記録）→ デコード開始（`processFrame`）→ 送出（`stamp_frame_times`）
     → GUI の受け取り（`decode_view` の先頭）→ upload の先頭。時刻は `VideoFrame::t_*`（`mono_now_ns`。QPC の ns でスレッドをまたいで比べられる）。
     `tick_interval_ms` は前に出たフレームの刻みとの差。受け取り待ち（`drop_flag`）で遅れたデコードは `tick_to_begin_ms` に出る。

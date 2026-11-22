@@ -123,6 +123,10 @@ decode_thread::~decode_thread() {
         if (e) { cudaEventDestroy(e); e = nullptr; }
     }
     decode_ready_ev.clear();
+    for (auto& e : consumed_ev) {
+        if (e) { cudaEventDestroy(e); e = nullptr; }
+    }
+    consumed_ev.clear();
     dec_stream = nullptr;
 
     VideoInfo.video_open_flag = false;

@@ -57,6 +57,7 @@
 #include <atomic>
 #include <memory>
 #include <vector>
+#include <deque>
 
 namespace gpuimg { class Encoder; }
 class QFile;
@@ -146,6 +147,8 @@ public:
     // QQuickWindow::afterRendering（swap の直前。描画スレッド）から: 描き終えたフェンス（displayDoneFence_）を張り、
     //   swap にかかった時間を測る起点を記録する
     void noteAfterRendering();
+    // QQuickWindow::beforeRendering から（描画スレッド。計測: 描画が GPU で始まった時刻）
+    void noteBeforeRendering();
 
     // ---- 表示の計測（画面に出たフレーム。性能 HUD と CSV ログ）----
     //   upload しただけでは画面に出たとは限らない（入れ替える前に次のコマで裏を上書きすると出ない）。
@@ -169,6 +172,12 @@ public:
     void   setPresentWindow(QQuickWindow* w);   // kickPresent の UpdateRequest の宛先。拍の間の UpdateRequest をここで止める
     // 拍（表示のペースの最中だけ）: ウィンドウの UpdateRequest を止め、swap の直後に 1 回だけ sync する（videoengine.cpp）
     void   setHeartbeat(bool on);
+    // 表示のペースの状態（CSV の target_fps / cap_fps / over。PlayerController が渡す）
+    void   setPacingDiag(double targetFps, double capFps, bool over) { diagTargetFps_ = targetFps; diagCapFps_ = capFps; diagOver_ = over; }
+    // ログ用の数（読んだら 0 に戻す）: 拍を打った回数、空回り止めで次の vblank まで待った回数
+    int    takeKicks()      { const int n = kicks_; kicks_ = 0; return n; }
+    int    takeSpinGuards() { const int n = spinGuards_; spinGuards_ = 0; return n; }
+    int    swapBlocksMode() const { return swapBlocksMode_; }   // -1 = まだ / 0 = すぐ戻る / 1 = vblank まで止まる
 
     // ヒストグラム統計（QML 表示用）
     QVariantMap histStats() const;
@@ -179,7 +188,10 @@ protected:
 signals:
     void initialized();
     void frameReady();                // 新しい表示フレームができた
-    void framePresented();            // 新しいフレームが swap された（onFrameSwapped。表示のペースが UI の通知を出す合図）
+    // 新しいフレームが swap された（onFrameSwapped。表示のペースが UI の通知を出す合図）。
+    //   presentNs = 描画スレッドの swap の時刻、missCls = 取りこぼしの分類（0 なし / 1 GPU / 2 GUI / 3 届かない）、
+    //   swapMaxMs = 前のコマからの swap の最長、guiLagMs = swap の通知が GUI スレッドに届くまでの最長
+    void framePresented(qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs);
     void backFreed();                 // 裏のコマが表に入り、裏が空いた（描画スレッドから出る。受け手は Queued）
     void presentRequested();          // 出してよい時刻を待つコマがある。VideoItem / HistogramItem は update する
     void histogramChanged();
@@ -230,9 +242,34 @@ private:
     void retireGl(GLuint tex, GLuint fb);            // 描画スレッドが貼っているかもしれない GL の名前は後で消す
     void collectRetiredGl();                         // 表から外れ、sync を 2 回過ぎたものを消す
     void kickPresent();                              // 待っているコマを sync に拾わせる（GUI スレッド）
+    void setInteropNonBlocking(bool nb);             // 変換のストリームを blocking / non-blocking に（videoengine.cpp）
+    bool interopNonBlocking_ = false;
     // GUI スレッドで: 描画スレッドの swap の後の計測（onRenderThreadSwapped が Queued で呼ぶ）
     struct ShownFrame;
-    void onFrameSwapped(qint64 nowNs, qint64 afterRenderNs, const ShownFrame& shown, quint64 syncGenAtSwap);
+    // 描画スレッドの描画の GPU の時刻（計測。-1 = 読めなかった）
+    struct RenderGpu { qint64 cpuBeginNs = -1, gpuStartNs = -1, gpuEndNs = -1; };
+    void onFrameSwapped(qint64 nowNs, qint64 afterRenderNs, const ShownFrame& shown, quint64 syncGenAtSwap,
+                        const RenderGpu& rg);
+    // engine の処理の GPU の時刻（計測）: FBO_Rendering の始め（CPU と GPU）と終わり（GPU）。-1 = なし
+    struct ProcGpu { qint64 cpuStartNs = -1, gpuStartNs = -1, gpuEndNs = -1; };
+    struct GpuQ { quint64 serial; GLuint qs, qe; qint64 cpuStartNs; };
+    // 変換のストリームの CPU コールバックの時刻（計測）: データが揃った・変換が終わった
+    struct HostStamp { std::atomic<quint64> seq{0}; std::atomic<qint64> readyNs{-1}, convNs{-1}; };
+    static constexpr int kHostStamps = 64;
+    HostStamp hostStamps_[kHostStamps];
+    quint64 uploadSeq_ = 0, curUploadSeq_ = 0;
+    std::deque<GpuQ> gpuQs_;
+    qint64 gpuOffsetNs_ = 0, gpuCalibNs_ = 0;   // GPU の時計 → mono_now_ns の差
+    ProcGpu takeProcGpu(quint64 serial);
+    // 描画スレッドの GL のタイムスタンプ（描画スレッドだけが触る）
+    bool   rsInit_ = false;
+    QFunctionPointer rsQueryCounter_ = nullptr;
+    QFunctionPointer rsGetQueryUi64_ = nullptr;
+    GLuint rsQs_ = 0, rsQe_ = 0;
+    qint64 rsCpuBeginNs_ = -1, rsOffsetNs_ = 0, rsCalibNs_ = 0;
+    bool   renderStampInit();
+    GLuint renderStamp();
+    qint64 renderStampRead(GLuint q);
 
     void waitScreenshotSaved();
 
@@ -365,6 +402,7 @@ private:
         int     dropped = 0;                                            // VideoFrame::paced_dropped
         qint64  releaseNs = 0;   // 出してよい時刻（0 = すぐ）
         qint64  syncNs = 0;      // 表に入れた sync の時刻
+        quint64 upSeq = 0;       // upload の通し番号（計測の hostStamps_。rerender は 0）
         // upload の内訳（計測。ms、-1 = なし）: 2 つ前のコマの GPU 待ち・入力テクスチャの map・FBO_Rendering・全体
         double  upWaitMs = -1, upMapMs = -1, upFboMs = -1, upTotalMs = -1;
     };
@@ -399,6 +437,14 @@ private:
     bool   heartbeat_ = false;         // 拍の最中（setHeartbeat）
     bool   inKick_ = false;            // kickPresent が送った UpdateRequest（止めない）
     bool   deferredUpdate_ = false;    // 拍の間に止めた UpdateRequest がある
+    QTimer* heartbeatTimer_ = nullptr; // 空回り止め: 次の vblank の 1ms 後に拍
+    qint64 lastKickNs_ = 0;            // 最後に拍を打った時刻
+    int    kicks_ = 0, spinGuards_ = 0;
+    std::vector<double> swapRatioSamples_;
+    int    swapBlocksMode_ = -1;
+    void   noteSwapBlocking(double ratio);
+    double diagTargetFps_ = 0, diagCapFps_ = 0;
+    bool   diagOver_ = false;
     double uploadCpuEmaMs_ = 2.0;
     // GUI スレッドが止まった所の計測（CSV）。前のコマが出てからこのコマが出るまで
     double upWaitMs_ = -1, upMapMs_ = -1;   // 今の upload の分（FBO_Rendering が rendered_ に移す）
@@ -408,6 +454,9 @@ private:
     qint64     prevTickNs_ = 0;         // 前に出たフレームの刻み（刻みの間隔）
     qint64     prevVblankIdx_ = -1;     // 前に出たフレームが乗った vblank の番号（DWM。時刻から数える）
     qint64     prevVblankNs_  = 0;      // 前に出たフレームの swap の後の最初の vblank の時刻
+    mutable int    loggedGridSrc_ = -2;   // ログに出した格子の出どころ・周期（logGridChange）
+    mutable double loggedGridPer_ = 0;
+    void logGridChange(int src, double perNs) const;
     mutable int lastGridSrc_ = -1;      // vblankGrid の出どころ（1 = ウィンドウのモニター、0 = DWM、-1 = なし。CSV の vb_src）
     QQuickWindow* presentWindow_ = nullptr;
     // swap の回数と時間（CSV の swaps / swap_ms / swap_max_ms。前に出たコマから今のコマが出るまで）

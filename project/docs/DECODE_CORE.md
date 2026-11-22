@@ -176,6 +176,10 @@ sequenceDiagram
     （`onFrameSwapped`）に 1 回だけ、その場で sync まで進める（`kickPresent`: 映像の item を描き直し対象にして UpdateRequest を直接送る）。
     UI の変更もその sync で一緒に描く。vsync の swap は vblank で戻るので sync は vblank の直後に来て、出してよい時刻を過ぎたコマは
     この sync で表に入り、その描画の swap で次の vblank = V に出る。拍をやめるとき（一時停止・シークなど）止めていた更新を描く。
+    swap がすぐ戻る環境（ドライバの垂直同期がアプリ任せ・G-SYNC・全画面の独立フリップなど）では、拍を打ってから周期の半分も経たずに
+    swap が戻る。そのまま打つと「swap → すぐ sync → swap …」と空回りするので、次の vblank の 1ms 後に打つ（`heartbeatTimer_`。空回り止め）。
+    swap が vblank まで止まる環境と同じく sync は vblank の直後に 1 回になり、コマが出る vblank も揃う。どちらの環境かは拍から swap が
+    戻るまでの時間の中央値（120 回ぶん）で決め、変わったらログに出す（`noteSwapBlocking`）。
     swap の通知を処理する前にもう次の sync が済んでいれば（`beforeSynchronizing` で数える `syncGen_` が swap の時点と違う）拍は打たない。
     打つと描画スレッドの swap（次の vblank まで）が終わるまで GUI スレッドが待ち、その間に溜まった次の swap の通知に応えてまた待つ…と
     1 つずれたまま毎周期約 16ms 止まり続け（CSV の `kick_max_ms` 約 16ms・`swap_to_gui_max_ms` 約 17ms）、コマの受け取りが
@@ -241,9 +245,17 @@ sequenceDiagram
   - **デコードの上限（表示を落とさないための余裕）**: デコーダを上限で回すと表示の GPU（タイルを集める GPU）に余裕が無くなり、
     描画スレッドの描画・swap が vblank に間に合わず表示が半分以下に落ちた（16K 60fps・4 GPU・圧縮なしの 4 倍速: デコード 135fps で
     表示 24〜32fps、`swap_ms` が 2〜3 周期・`kick_max_ms` 16〜34ms。2 倍速 = デコード 120fps なら 60fps。vsync オフは締め切りが無いので 135fps）。
-    約 1 秒ごとに表示の取りこぼし（前のコマから 1.5 周期以上空いた）を数え（`notePresentedForCap`）、1 割を超えたら刻み（`fps_thread`）の
-    速さを届いたコマの速さ × 0.9 に下げる（リフレッシュより下げない。`applyDecodeCap` → `fps_thread::change_speed`）。
-    取りこぼしが 2% 未満なら 5% ずつ戻して試し（3 秒様子を見る）、選んだ再生速度に届いたら上限を外す。戻して取りこぼしたら
+    約 1 秒ごとに表示の取りこぼし（前のコマから 1.5 周期以上空いた。時刻は描画スレッドの swap の時刻）を**原因で分けて**数え
+    （`VideoEngine::onFrameSwapped` が分類して `framePresented` で渡す。CSV の `miss`）、GPU（描画スレッドの swap が 1.2 周期以上 =
+    描画が vblank に間に合わない）と届かない（どちらでもない = デコード・転送のばらつき）だけを数える。GUI（swap の通知が GUI スレッドに
+    届くのが半周期以上遅れた = ウィンドウの移動・リサイズ、ほかの処理で GUI が止まった）はデコードを抑えても直らないので数えない。
+    数えた取りこぼしが 1 割を超える区間が 2 つ続いたら（半分を超えるひどい区間なら 1 つで。16K 10bit・圧縮なしの 4 倍速で
+    再生の始めが約 5 秒 16fps だった）
+    刻み（`fps_thread`）の速さを届いたコマの速さ × 0.9 に下げる（リフレッシュより下げない。`applyDecodeCap` → `fps_thread::change_speed`）。
+    100ms（または 6 周期）以上の止まりを含む区間は原因によらず捨てる（画面のロック・スリープの明けなど）。
+    以前は止まりの長さだけで見ていて、ウィンドウの移動の 210ms の止まりで上限が 60 まで落ち、戻るのに 1 分近くかかっていた（8K 60fps の 4 倍速）。
+    取りこぼしが 2% 未満なら 10% ずつ戻して試し（2 秒様子を見る）、選んだ再生速度に届いたら上限を外す。戻して大丈夫だったら、
+    次に試すまでの間を初め（10 秒）に戻す（原因が無くなれば元の速さまで戻りきる）。戻して取りこぼしたら
     前の取りこぼさなかった上限へ戻し、次に試すまでの間を倍にする（10 → 20 → … 最大 160 秒）。表示のペースを抜けるとき
     （一時停止・シークなど）は刻みを選んだ再生速度に戻し、再生に戻ったら覚えた上限を使う。再生速度を変えるか別のファイルで取り直す。
     上限は表示のペースの 1 コマの長さにも使う（`updatePacing` が min(選んだ速さ, 上限) で決める）。上限がリフレッシュまで下がれば
@@ -254,6 +266,13 @@ sequenceDiagram
     デコーダの上限 150fps より遅い 120 コマ/秒に落ち、数を上げて試すたびに約 1 秒カクついたのでやめた。さらに前は待ち行列（2 コマ）から
     捨てるコマを選んでいて、1 vblank に 2 コマまで = 60Hz で 120 コマ/秒が上限だった。
 - 使わない条件: 一時停止・シーク・コマ送り・逆再生・エンコード、vsync オフ、DWM の時刻が取れない、`CUDA_VIEWER_PACING=0`。
+- **ログ**（qDebug。環境ごとの挙動の違いを追うため）:
+  - `[env]` 起動時: Qt の版、render loop、垂直同期（ドライバの設定）、swap interval、表示のペースを使うか。
+  - `[VideoEngine] vblank の時刻` 格子の出どころ（ウィンドウのモニター / DWM / 取れない）か周期が変わったとき。
+  - `[VideoEngine] swap の止まり方` vblank まで止まる / すぐ戻る（空回り止め）が決まった・変わったとき。
+  - `[pacing]` 表示のペースの使い方が変わったとき（通常のペース / 一番新しいコマ / 使わない理由）と、再生中 10 秒ごとのまとめ
+    （表示 fps・進み・目標と上限・取りこぼしの原因別の数・swap の中央値・GUI の遅れ・拍の回数・空回り止めの回数）。
+  - `[PlayerController] リフレッシュより速い再生: デコードの上限` 上限を変えたとき。
 - 音声は従来どおりデコード側の映像位置（`play_pos_us_`）に合わせるので、待ち行列と裏のぶん（1〜2 コマ）音が先に出る。
 - Widgets 版（MainWindow）は従来どおり（すぐ出す）。
 
@@ -359,6 +378,31 @@ flowchart TD
 ### 5.3 同期
 
 - `Frame.decode_ready`（NVDEC 経路のみ）を `interop_stream` に待たせてから変換する。CPU 系は `cudaMemcpy2D` が同期なので待たない。
+- **変換のストリームとリングの枠の使い回し**:
+  - 表示用 GPU のタイル（ffmpeg / cuvid の出力）は CUDA の既定ストリーム（レガシー）に積まれる。`interop_stream` が blocking
+    （`cudaStreamCreate`）だと既定ストリームと暗黙に同期し、変換が「先に積まれた先のコマのデコード」の完了まで始まれない。
+    デコーダを上限で回すと表示の処理が GPU の待ち行列に 3〜7 vblank 並び、vsync オンで表示が 34fps（16K 8bit）・16fps（16K 10bit）に
+    落ちていた（CSV の `proc_q_ms` 48 / 123ms。GPU での実行は 0.7 / 2.9ms。vsync オフは締め切りが無いので落ちない）。
+  - NVDEC 経路でデコード完了をイベントで待てるとき（`dec_sync_by_event`）、デコーダは枠ごとの「読み終えた」印（`consumed_ev`、
+    `VideoFrame::consumed`）を付けて送る。engine はこれが付いたコマでは `interop_stream` を non-blocking にし
+    （`VideoEngine::setInteropNonBlocking`。変換は自分のコマの `decode_ready` だけを待つ）、変換の後に `consumed` を記録する。
+  - デコーダは枠を使い回す前にその印を GPU 側で待つ（`nvgpudecode::wait_slot_consumed`。CPU は待たない）:
+    表示用 GPU のタイルは `receive_into_slot` で面を ffmpeg へ返す前（既定ストリーム）、別 GPU のタイルは表示用 GPU のリングへ書く前
+    （`transfer_remote` の 2 段目・`transfer_compressed` の展開。`xfer_stream_`）。blocking の暗黙の同期が守っていた分をこれで守る
+    （別 GPU のタイルは以前から non-blocking の `xfer_stream_` で、リングの段数の余裕だけに頼っていた）。
+  - 印が付かないコマ（CPU デコード・イベントが確立できない環境）は blocking のまま（既定ストリームとの暗黙の同期が保険）。
+  - `hist_stream` は blocking のまま（ヒストグラムの集計カーネルは既定ストリームに積み、`hist_stream` の読み出しが暗黙の同期で待つ）。
+  - ↑ を入れても 16K・4 GPU・圧縮なしの 4 倍速は vsync オンで 34fps / 17fps のままだった。測ると（CSV の `data_ready_ms`）、送ったコマの
+    データが表示用 GPU に揃うのは送ってから約 60ms（8bit）・約 150ms（10bit）後で、変換・処理はその後なら数 ms で終わっていた。
+    cuvid の出力・別 GPU からの転送は積むだけで戻るので、目標（240 コマ/秒）が運べる量（約 135 コマ/秒）を超えると NVDEC・コピーの
+    待ち行列が満杯のまま回る（vsync オフは遅れて出るだけで速さは変わらない）。
+- **送り出しの深さ**: `publish_decode_frame` の最後で、2 つ前に送ったコマの `decode_ready` を CPU で待ってから送る
+  （`kReadyDepth` = 2、`readyFifo_`。待つのはデコードのスレッドだけ）。データがまだ揃っていない送り済みのコマは最大 2 つになり、
+  転送は 2 本ずつ重なって流れるので運べる量は変わらず、遅れは約 2 コマ分になる。印（`decode_ready_ev` の枠）は 4 コマ先まで
+  記録し直されないので、待つのはそのコマのもの。シーク・flush で取り直す（`clear_pending`）。
+  16K・4 GPU・圧縮なしの 4 倍速で、データが揃うまで 61 → 14ms（8bit）・147 → 28ms（10bit）、vsync オンの表示 60fps・進み 140 / 72 コマ/秒
+  （vsync オフの最大速度と同じかそれ以上）。vsync オフ・高速（`g_vsync_paced` = false）は待たない（届いたコマを全部描くので
+  表示の GPU の仕事が多く、待つとデコード側の転送と重なりにくくなって 137 → 122fps に落ちた。締め切りが無いので遅れても速さは落ちない）。
 - GUI の GPU 処理中は 2 フレームまで（`kMaxFramesInFlight`、`frameDone` イベント）。
 
 ## 6. パターン早見表
@@ -432,6 +476,7 @@ decode_thread::processFrame
 - 別 GPU の cuvid は、その GPU の FFmpeg デバイスコンテキスト（`primary_ctx=1`、`remote_hw_ctx`）で開く。
   Runtime API と同じ primary context なので、Runtime のイベントで順序を取れる。
 - 転送の準備（`alloc_remote_tile`）はそのタイルの最初のコマで行う。転送先リングは `hw_frames` と同じ段数（`ringSize` = 6）。
+  書く前に engine がその枠を読み終えたのを待つ（5.3 の `wait_slot_consumed`）。
 
 ### 8.5 転送
 

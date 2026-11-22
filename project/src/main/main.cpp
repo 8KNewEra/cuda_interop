@@ -95,6 +95,13 @@ static void prepareQmlUi()
     //   受け渡す（videoengine.h の冒頭）。QSG_RENDER_LOOP=basic を指定すれば以前の描き方でも動く（表示のペースは粗くなる）
     if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP"))
         qputenv("QSG_RENDER_LOOP", "threaded");
+    // 表示まわりの環境（環境ごとの挙動の違いを追うため）。swap の止まり方と vblank の周期は再生を始めてから VideoEngine が出す
+    qDebug().noquote() << QString("[env] Qt %1、render loop %2、垂直同期 %3、swap interval %4、表示のペース %5")
+                          .arg(QString::fromLatin1(qVersion()))
+                          .arg(QString::fromLocal8Bit(qgetenv("QSG_RENDER_LOOP")))
+                          .arg(g_vsync_text)
+                          .arg(g_vsync_swap_interval)
+                          .arg(g_vsync_paced ? "使う" : "使わない（届いたらすぐ描く）");
 
     // カスタマイズ可能なスタイル（Windows スタイルは背景差し替えを嫌う）
     QQuickStyle::setStyle("Basic");
@@ -150,6 +157,11 @@ static int runQmlUi(QApplication& app)
         VblankClock::instance().setWindow(window);
         // 描き終えたことを engine に伝える（描画スレッド。swap の前）: 表から外した組に書く前に待つフェンスと、
         //   描き終えてから swap が戻るまでの時間（swap が止まっていないか）の起点
+        // 計測: 描画の GPU の時刻（CSV の rnd_*）
+        QObject::connect(window, &QQuickWindow::beforeRendering, window, [] {
+            if (VideoEngine* eng = VideoEngine::instance())
+                eng->noteBeforeRendering();
+        }, Qt::DirectConnection);
         QObject::connect(window, &QQuickWindow::afterRendering, window, [] {
             if (VideoEngine* eng = VideoEngine::instance())
                 eng->noteAfterRendering();

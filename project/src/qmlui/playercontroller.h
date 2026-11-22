@@ -22,6 +22,7 @@
 #include <QVariantList>
 #include <QElapsedTimer>
 #include <deque>
+#include <vector>
 #include "src/main/__global__.h"
 
 class VideoEngine;
@@ -304,7 +305,18 @@ private:
     int     capPresents_ = 0, capMisses_ = 0, capArrivals_ = 0;   // 区間の表示数・取りこぼし・届いたコマ
     qint64  capProbeAfterNs_ = 0;       // 次に上限を戻して試してよい時刻
     qint64  capBackoffNs_ = 10000000000LL;   // 戻して取りこぼしたら倍にする
-    void    notePresentedForCap();
+    int     capBadWins_ = 0;            // 取りこぼしが続いた区間の数（2 で下げる）
+    void    notePresentedForCap(qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs);
+    // 表示のペースのまとめ（10 秒ごとのログ）
+    void    notePacingSummary(qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs);
+    qint64  sumStartNs_ = 0;
+    int     sumPresents_ = 0, sumMiss_[4] = {0, 0, 0, 0}, sumFrame0_ = 0;
+    std::vector<double> sumSwap_;
+    double  sumGuiLagMax_ = 0;
+    // 表示のペースの使い方（ログ。0 = 使わない / 1 = 理想の時刻 / 2 = 一番新しいコマ）
+    int     pacingLogMode_ = 0;
+    qint64  pacingLogDurNs_ = 0;
+    bool    updatePacingInner(const char*& why);
     void    applyDecodeCap();
 
     // ---- UI の定期更新を表示のペースの空き時間に寄せる（docs/DECODE_CORE.md 3.6）----
