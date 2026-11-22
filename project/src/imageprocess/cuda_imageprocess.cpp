@@ -1,4 +1,5 @@
 #include "src/imageprocess/cuda_imageprocess.h"
+#include <algorithm>
 
 // CUDA カーネルの起動口（cudaLaunchKernel で呼ぶ）。
 //   カーネル本体は cuda_kernels/ の
@@ -389,6 +390,23 @@ bool CUDA_ImageProcess::rgb_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
 // ヒストグラム（RGBA8 の FBO から。histogram_8bit.cu）
 // ==============================================================
 
+// 集計のグリッド: ブロック 32×8、x は画面の幅を覆い、y は「GPU が同時に動かせるブロック数」に収まる分だけ
+//   （カーネルは y を grid-stride で回る）。ブロックごとの初期化と全体への足し込みが GPU の同時実行数ぶんで済む
+static dim3 hist_grid(const void* kernel, int width, int height, dim3 block)
+{
+    int dev = 0, sms = 0, bps = 0;
+    cudaGetDevice(&dev);
+    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, kernel, int(block.x * block.y), 0);
+    bps = std::max(1, std::min(bps, 4));
+    const int target = std::max(1, sms) * bps;
+    const int gx = (width + int(block.x) - 1) / int(block.x);
+    const int gyMax = (height + int(block.y) - 1) / int(block.y);
+    int gy = std::max(1, target / std::max(1, gx));
+    gy = std::min(gy, std::max(1, gyMax));
+    return dim3(gx, gy);
+}
+
 //ヒストグラム計算
 bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,cudaTextureObject_t texObj,int width,int height, cudaStream_t stream)
 {
@@ -399,9 +417,8 @@ bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,cudaTextureObject_t tex
         &height
     };
 
-    dim3 block(16,16);
-    dim3 grid((width + block.x - 1) / block.x,
-              (height + block.y - 1) / block.y);
+    dim3 block(32, 8);
+    dim3 grid = hist_grid((const void*)calc_histogram_shared_kernel, width, height, block);
 
     cudaError_t err = cudaLaunchKernel(
         (void*)calc_histogram_shared_kernel,
@@ -603,8 +620,8 @@ bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, cudaTextureOb
 {
     void* args[] = { &Histdata, &texObj, &width, &height };
 
-    dim3 block(16,16);
-    dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+    dim3 block(32, 8);
+    dim3 grid = hist_grid((const void*)calc_histogram_rgba16_kernel, width, height, block);
 
     cudaError_t err = cudaLaunchKernel((void*)calc_histogram_rgba16_kernel, grid, block, args, 0, stream);
     return launch_check(err, "calc_histogram_rgba16_kernel");

@@ -82,12 +82,10 @@ VideoEngine::~VideoEngine()
     // surface / texture object は unregister より先に破棄する
     inputSurfRetire.destroy();
     fboTexRetire.destroy();
-    histTexRetire.destroy();
 
     if (cudaResource1)           { cudaGraphicsUnregisterResource(cudaResource1);           cudaResource1 = nullptr; }
     if (cudaResource2)           { cudaGraphicsUnregisterResource(cudaResource2);           cudaResource2 = nullptr; }
     if (cudaResource_screenshot) { cudaGraphicsUnregisterResource(cudaResource_screenshot); cudaResource_screenshot = nullptr; }
-    if (cudaResource_hist_draw)  { cudaGraphicsUnregisterResource(cudaResource_hist_draw);  cudaResource_hist_draw = nullptr; }
     // 表の組（描画スレッドはもう止まっている。QML を先に破棄している）
     if (front_.res)              { cudaGraphicsUnregisterResource(front_.res);              front_.res = nullptr; }
     if (front_.resShot)          { cudaGraphicsUnregisterResource(front_.resShot);          front_.resShot = nullptr; }
@@ -100,13 +98,8 @@ VideoEngine::~VideoEngine()
         if (frameDone[i]) { cudaEventDestroy(frameDone[i]); frameDone[i] = nullptr; }
         frameDoneValid[i] = false;
     }
-    if (hist_stream)      { cudaStreamSynchronize(hist_stream);      cudaStreamDestroy(hist_stream);      hist_stream = nullptr; }
-    for (int i = 0; i < kHistStatSlots; i++) { if (histStatEv_[i]) { cudaEventDestroy(histStatEv_[i]); histStatEv_[i] = nullptr; } histStatPending_[i] = false; }
-    if (h_hist_ring_)     { cudaFreeHost(h_hist_ring_); h_hist_ring_ = nullptr; }
     if (screenshotStream) { cudaStreamSynchronize(screenshotStream); cudaStreamDestroy(screenshotStream); screenshotStream = nullptr; }
 
-    if (d_hist_stats)     { cudaFree(d_hist_stats);     d_hist_stats = nullptr; }
-    if (d_hist_data)      { cudaFree(d_hist_data);      d_hist_data = nullptr; }
     if (d_cudaScreenshot) { cudaFree(d_cudaScreenshot); d_cudaScreenshot = nullptr; }
 
     if (current) {
@@ -133,6 +126,15 @@ VideoEngine::~VideoEngine()
         if (histFbo)        glDeleteFramebuffers(1, &histFbo);
         if (curveTexID)     glDeleteTextures(1, &curveTexID);
         if (vbo_hist)       glDeleteBuffers(1, &vbo_hist);
+        if (histSsbo_)      glDeleteBuffers(1, &histSsbo_);
+        for (int i = 0; i < kHistReadSlots; i++) {
+            if (histReadFence_[i]) { glDeleteSync(histReadFence_[i]); histReadFence_[i] = nullptr; }
+            if (histReadBuf_[i])   { glDeleteBuffers(1, &histReadBuf_[i]); histReadBuf_[i] = 0; }
+        }
+        if (curHistQs_) glDeleteQueries(1, &curHistQs_);
+        if (curHistQe_) glDeleteQueries(1, &curHistQe_);
+        for (const GpuQ& q : gpuQs_) deleteGpuQ(q);
+        gpuQs_.clear();
         if (vbo)            glDeleteBuffers(1, &vbo);
         if (ebo)            glDeleteBuffers(1, &ebo);
         if (vao)            glDeleteVertexArrays(1, &vao);
@@ -331,22 +333,18 @@ bool VideoEngine::initialize()
     queryCudaGPUs();
     getCudaDeviceIDFromOpenGL();
 
-    cudaStreamCreate(&interop_stream);   // 最初は blocking。consumed 付きのコマが来たら non-blocking へ（setInteropNonBlocking）
+    cudaStreamCreateWithPriority(&interop_stream, cudaStreamDefault, displayStreamPriority());   // 最初は blocking。consumed 付きのコマが来たら non-blocking へ（setInteropNonBlocking）
     cudaEventCreateWithFlags(&encode_gl_event, cudaEventDisableTiming);
 
     inputSurfRetire.init(CudaObjRetireRing::SURFACE);
     fboTexRetire.init(CudaObjRetireRing::TEXTURE);
-    histTexRetire.init(CudaObjRetireRing::TEXTURE);
 
     for (int i = 0; i < kMaxFramesInFlight; i++) {
         cudaEventCreateWithFlags(&frameDone[i], cudaEventDisableTiming);
         frameDoneValid[i] = false;
     }
-    // ヒストグラムは non-blocking のストリーム: 既定ストリーム（レガシー）に積まれたデコード出力の後ろに並ばない。
-    //   入力は GL で描いた fbo（cudaResource2）だけで、GL との順序は map / unmap が守る。CUDA 側の入力はない
-    cudaStreamCreateWithFlags(&hist_stream, cudaStreamNonBlocking);
-    if (cudaHostAlloc((void**)&h_hist_ring_, sizeof(HistStats) * kHistStatSlots, cudaHostAllocDefault) != cudaSuccess) h_hist_ring_ = nullptr;
-    for (int i = 0; i < kHistStatSlots; i++) cudaEventCreateWithFlags(&histStatEv_[i], cudaEventDisableTiming);
+    // ヒストグラムは GL のコンピュートシェーダ（読めなければヒストグラムだけ無効）
+    histProgOk_ = buildHistPrograms();
     cudaStreamCreate(&screenshotStream);
 
     initHistTarget(histSize_);
@@ -565,11 +563,29 @@ VideoEngine::ProcGpu VideoEngine::takeProcGpu(quint64 serial)
             r.cpuStartNs = q.cpuStartNs;
             if (a1) { GLuint64 t = 0; glGetQueryObjectui64v(q.qs, GL_QUERY_RESULT, &t); r.gpuStartNs = qint64(t) + gpuOffsetNs_; }
             if (a2) { GLuint64 t = 0; glGetQueryObjectui64v(q.qe, GL_QUERY_RESULT, &t); r.gpuEndNs   = qint64(t) + gpuOffsetNs_; }
+            if (q.hqs && q.hqe) {
+                GLuint b1 = 0, b2 = 0;
+                glGetQueryObjectuiv(q.hqs, GL_QUERY_RESULT_AVAILABLE, &b1);
+                glGetQueryObjectuiv(q.hqe, GL_QUERY_RESULT_AVAILABLE, &b2);
+                if (b1 && b2) {
+                    GLuint64 t1 = 0, t2 = 0;
+                    glGetQueryObjectui64v(q.hqs, GL_QUERY_RESULT, &t1);
+                    glGetQueryObjectui64v(q.hqe, GL_QUERY_RESULT, &t2);
+                    r.histGpuMs = (double(t2) - double(t1)) / 1e6;
+                }
+            }
         }
-        glDeleteQueries(1, &q.qs);
-        glDeleteQueries(1, &q.qe);
+        deleteGpuQ(q);
     }
     return r;
+}
+
+void VideoEngine::deleteGpuQ(const GpuQ& q)
+{
+    if (q.qs)  glDeleteQueries(1, &q.qs);
+    if (q.qe)  glDeleteQueries(1, &q.qe);
+    if (q.hqs) glDeleteQueries(1, &q.hqs);
+    if (q.hqe) glDeleteQueries(1, &q.hqe);
 }
 
 // QQuickWindow::frameSwapped（描画スレッド）から呼ぶ
@@ -705,7 +721,7 @@ void VideoEngine::collectRetiredGl()
 // ==============================================================
 // ==============================================================
 // 変換のストリーム（interop_stream）を blocking / non-blocking に切り替える
-//   hist_stream は最初から non-blocking（ヒストグラムの map / 集計 / 正規化 / 読み出しはすべて hist_stream。histgram_Analysys）
+//   ヒストグラムは CUDA を使わない（GL のコンピュートシェーダ。histgram_Analysys）
 //   blocking のストリームは CUDA の既定ストリーム（レガシー）と暗黙に同期する。表示用 GPU のタイルは ffmpeg / NVDEC が
 //   既定ストリームで出力するので、blocking のままだと変換が「既定ストリームに先に積まれた作業 = 先のコマのデコード」の
 //   完了まで始まれない。デコーダを上限で回すと表示の処理が GPU の待ち行列に 3〜7 vblank 並び、vsync オンで表示が
@@ -714,11 +730,28 @@ void VideoEngine::collectRetiredGl()
 //   engine の「読み終えた」印（VideoFrame::consumed）を待つ（blocking の暗黙の同期が守っていた分）。
 //   consumed が付いていないコマ（CPU デコード・イベントが確立できない環境）は blocking のまま（既定ストリームとの同期が保険）
 // ==============================================================
+// 表示の CUDA ストリームの優先度（数値が小さいほど高い）
+//   表示用 GPU ではデコーダ（NVDEC の出力・タイルの転送・展開）が上限で回り、GPU は常に埋まっている。表示の作業（変換・
+//   ヒストグラム）が同じ優先度だと SM の割り当てで後ろに回り、vblank に間に合わない。表示側を最高の優先度にして、
+//   空いた SM から先に表示の作業のブロックを入れさせる（実行中のブロックは止めない）
+int VideoEngine::displayStreamPriority()
+{
+    if (displayPrioInit_) return displayPrio_;
+    displayPrioInit_ = true;
+    int least = 0, greatest = 0;
+    const bool off = qEnvironmentVariable("CUDA_VIEWER_DISPLAY_PRIO").trimmed() == "0";
+    if (!off && cudaDeviceGetStreamPriorityRange(&least, &greatest) == cudaSuccess) displayPrio_ = greatest;
+    else displayPrio_ = 0;
+    qDebug().noquote() << QString("[VideoEngine] 表示のストリームの優先度: %1（範囲 %2..%3%4）")
+                          .arg(displayPrio_).arg(least).arg(greatest).arg(off ? "、CUDA_VIEWER_DISPLAY_PRIO=0 で既定" : "");
+    return displayPrio_;
+}
+
 void VideoEngine::setInteropNonBlocking(bool nb)
 {
     if (nb == interopNonBlocking_ && interop_stream) return;
     if (interop_stream) { cudaStreamSynchronize(interop_stream); cudaStreamDestroy(interop_stream); interop_stream = nullptr; }
-    cudaStreamCreateWithFlags(&interop_stream, nb ? cudaStreamNonBlocking : cudaStreamDefault);
+    cudaStreamCreateWithPriority(&interop_stream, nb ? cudaStreamNonBlocking : cudaStreamDefault, displayStreamPriority());
     interopNonBlocking_ = nb;
     qDebug().noquote() << QString("[VideoEngine] 変換のストリーム: %1")
                           .arg(nb ? "non-blocking（デコード完了をイベントで待ち、枠の使い回しはデコーダが待つ）"
@@ -883,7 +916,7 @@ void VideoEngine::reset()
     hist_valid_  = false;
     frame_serial_++;
     h_hist_stats = HistStats{};           // 前のファイルの統計を持ち越さない（読み出し中のものも捨てる）
-    histStatTaken_ = histStatNext_;
+    histReadTaken_ = histReadNext_;
     // 表示の計測も次のファイルへ持ち越さない
     rendered_ = presented_ = ShownFrame{};
     pending_       = false;     // 裏のコマは出さない
@@ -1009,7 +1042,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
 
     // ---- 表示モード ----
     backHistValid_ = false;
-    if (g_AppSettings.histgram_flag && cudaResource_hist_draw && cudaResource2) {
+    if (g_AppSettings.histgram_flag && histProgOk_ && vbo_hist && histSsbo_ && fboTextureID) {
         QElapsedTimer ht;
         if (perf_.enabled()) ht.start();
         histgram_Analysys();
@@ -1107,10 +1140,10 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
         GLuint procQe = 0;
         glGenQueries(1, &procQe);
         glQueryCounter(procQe, GL_TIMESTAMP);
-        gpuQs_.push_back({rendered_.serial, procQs, procQe, procCpuStartNs});
+        gpuQs_.push_back({rendered_.serial, procQs, procQe, procCpuStartNs, curHistQs_, curHistQe_});
+        curHistQs_ = curHistQe_ = 0;
         while (gpuQs_.size() > 16) {
-            glDeleteQueries(1, &gpuQs_.front().qs);
-            glDeleteQueries(1, &gpuQs_.front().qe);
+            deleteGpuQ(gpuQs_.front());
             gpuQs_.pop_front();
         }
     }
@@ -1274,7 +1307,8 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                                 "up_wait_ms,up_map_ms,up_fbo_ms,up_total_ms,kick_max_ms,kick_sum_ms,swap_to_gui_max_ms,"
                                 "miss,target_fps,cap_fps,over,"
                                 "proc_q_ms,proc_gpu_ms,proc_end_to_sync_ms,proc_end_to_v_ms,rnd_q_ms,rnd_gpu_ms,rnd_end_to_v_ms,"
-                                "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb\n";
+                                "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
+                                "hist_gpu_ms,disp_prio\n";
                 logT0Ns_ = now;
                 qDebug() << "[VideoEngine] 表示のログ:" << path;
             } else {
@@ -1349,7 +1383,9 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                      << num(gpuSpan(rg.cpuBeginNs, rg.gpuStartNs)) << ',' << num(gpuSpan(rg.gpuStartNs, rg.gpuEndNs)) << ','
                      << num(gpuSpan(rg.gpuEndNs, targetV)) << ','
                      << num(gpuSpan(f.emitNs, hsReady)) << ',' << num(gpuSpan(hsReady, hsConv)) << ','
-                     << num(gpuSpan(hsReady, targetV)) << ',' << (interopNonBlocking_ ? 1 : 0) << '\n';
+                     << num(gpuSpan(hsReady, targetV)) << ',' << (interopNonBlocking_ ? 1 : 0) << ','
+                     << num(proc.histGpuMs) << ','
+                     << displayPrio_ << '\n';
         if (++presentLogLines_ % 120 == 0) presentLog_->flush();
         prevTickNs_    = f.tickNs;
         prevVblankIdx_ = vbIdx;
@@ -1612,7 +1648,6 @@ void VideoEngine::createBackTargets(int width, int height)
 {
     // 登録から作った texture object を先に片付ける（2 組で共用のリング）
     fboTexRetire.drain();
-    histTexRetire.drain();
 
     if (cudaResource2)           { cudaGraphicsUnregisterResource(cudaResource2);           cudaResource2 = nullptr; }
     if (cudaResource_screenshot) { cudaGraphicsUnregisterResource(cudaResource_screenshot); cudaResource_screenshot = nullptr; }
@@ -1684,32 +1719,29 @@ void VideoEngine::initCudaScreenshot(int width, int height)
     // fbo の登録（cudaResource_screenshot）は組ごとに createBackTargets が作る
 }
 
+// ヒストグラムの GL の資源（名前は旧版の名残。CUDA は使わない）
 void VideoEngine::initCudaHist()
 {
-    histTexRetire.drain();
-
-    if (cudaResource_hist_draw) { cudaGraphicsUnregisterResource(cudaResource_hist_draw); cudaResource_hist_draw = nullptr; }
     if (vbo_hist) { glDeleteBuffers(1, &vbo_hist); vbo_hist = 0; }
-    if (d_hist_stats) { cudaFree(d_hist_stats); d_hist_stats = nullptr; }
-    if (d_hist_data)  { cudaFree(d_hist_data);  d_hist_data = nullptr; }
-    if (d_hist_data10){ cudaFree(d_hist_data10); d_hist_data10 = nullptr; }
-
     glGenBuffers(1, &vbo_hist);
     glBindBuffer(GL_ARRAY_BUFFER, vbo_hist);
-    // 頂点は多い方（10bit 経路の 1024 段）に合わせて確保する
+    // 頂点は多い方（10bit 経路の 1024 段）に合わせて確保する。コンピュートシェーダが SSBO として書く
     glBufferData(GL_ARRAY_BUFFER, HIST10_BINS * 3 * 3 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-    cudaError_t err = cudaGraphicsGLRegisterBuffer(&cudaResource_hist_draw, vbo_hist,
-                                                   cudaGraphicsRegisterFlagsWriteDiscard);
-    if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsGLRegisterBuffer failed:" << cudaGetErrorString(err);
-        cudaResource_hist_draw = nullptr;
+    const GLsizeiptr histBytes = GLsizeiptr(HIST10_BINS) * 3 * sizeof(GLuint);
+    if (!histSsbo_) {
+        glCreateBuffers(1, &histSsbo_);
+        glNamedBufferStorage(histSsbo_, histBytes, nullptr, GL_DYNAMIC_STORAGE_BIT);
     }
-
-    cudaMalloc(&d_hist_stats, sizeof(HistStats));
-    cudaMalloc(&d_hist_data, sizeof(HistData));
-    cudaMalloc(&d_hist_data10, sizeof(HistData10));
+    for (int i = 0; i < kHistReadSlots; i++) {
+        if (histReadFence_[i]) { glDeleteSync(histReadFence_[i]); histReadFence_[i] = nullptr; }
+        if (!histReadBuf_[i]) {
+            glCreateBuffers(1, &histReadBuf_[i]);
+            glNamedBufferStorage(histReadBuf_[i], histBytes, nullptr, GL_MAP_READ_BIT | GL_CLIENT_STORAGE_BIT);
+        }
+    }
+    histReadTaken_ = histReadNext_;   // 経路（段数）が変わったので、読み出し中のものは捨てる
 }
 
 void VideoEngine::setHistViewport(const QSize& px, qreal dpr)
@@ -2181,99 +2213,196 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
 // ==============================================================
 // ヒストグラム
 // ==============================================================
+// ---- コンピュートシェーダ ----
+//   集計（histCount8_ / histCount10_）: ワークグループ 32×8。x は 1 グループ 32 画素の列、y はグループの高さ分ずつ飛ばして
+//     画面の下まで数える（grid-stride）。グループ内は shared に数え、最後に全体（SSBO）へ 1 回だけ足す。
+//     値 → 段は CUDA 版と同じ式（8bit: 0..255 そのまま、10bit: 16bit 値を 0..1023 に四捨五入。スポイトと同じ）
+//   仕上げ（histFinish_）: 1 グループ 256。3 色の度数の最大（縦軸）を求め、線の頂点を vbo_hist（SSBO として）へ書く
+static const char* kHistCountSrc = R"(
+layout(local_size_x = 32, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D u_tex;
+layout(std430, binding = 0) buffer Hist { uint h[]; };
+uniform ivec2 u_size;
+const uint NB = uint(BINS);
+shared uint s[3 * BINS];
+uint toBin(float v) {
+#if IS16
+    uint v16 = uint(v * 65535.0 + 0.5);
+    return min((v16 * 1023u + 32767u) / 65535u, NB - 1u);
+#else
+    return min(uint(v * 255.0 + 0.5), NB - 1u);
+#endif
+}
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    for (uint i = tid; i < 3u * NB; i += 256u) s[i] = 0u;
+    barrier();
+    int x = int(gl_GlobalInvocationID.x);
+    if (x < u_size.x) {
+        int ystep = int(gl_NumWorkGroups.y) * 8;
+        for (int y = int(gl_GlobalInvocationID.y); y < u_size.y; y += ystep) {
+            vec4 p = texelFetch(u_tex, ivec2(x, y), 0);
+            atomicAdd(s[toBin(p.r)], 1u);
+            atomicAdd(s[NB + toBin(p.g)], 1u);
+            atomicAdd(s[2u * NB + toBin(p.b)], 1u);
+        }
+    }
+    barrier();
+    for (uint i = tid; i < 3u * NB; i += 256u) { uint v = s[i]; if (v != 0u) atomicAdd(h[i], v); }
+}
+)";
+static const char* kHistFinishSrc = R"(#version 450
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Hist { uint h[]; };
+layout(std430, binding = 1) writeonly buffer Vbo { float v[]; };
+uniform int u_bins;
+shared uint sp[256];
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    uint nb = uint(u_bins);
+    uint pk = 0u;
+    for (uint i = t; i < 3u * nb; i += 256u) pk = max(pk, h[i]);
+    sp[t] = pk;
+    barrier();
+    for (uint st = 128u; st > 0u; st >>= 1) {
+        if (t < st) sp[t] = max(sp[t], sp[t + st]);
+        barrier();
+    }
+    float inv = 1.0 / float(max(1u, sp[0]));
+    // 並びは R → G → B の順に nb 点ずつ。1 点は (x = 0..1, y = 度数 / 縦軸の最大, 0)
+    for (uint i = t; i < 3u * nb; i += 256u) {
+        uint b = i % nb;
+        v[i * 3u + 0u] = float(b) / float(nb - 1u);
+        v[i * 3u + 1u] = float(h[i]) * inv;
+        v[i * 3u + 2u] = 0.0;
+    }
+}
+)";
+
+bool VideoEngine::buildHistPrograms()
+{
+    auto build = [](QOpenGLShaderProgram& p, const QByteArray& src, const char* name) {
+        if (!p.addShaderFromSourceCode(QOpenGLShader::Compute, src) || !p.link()) {
+            qWarning() << "[VideoEngine] ヒストグラムのシェーダ" << name << "を作れません:" << p.log();
+            return false;
+        }
+        return true;
+    };
+    const QByteArray count = QByteArray(kHistCountSrc);
+    bool ok = build(histCount8_,  QByteArray("#version 450\n#define BINS 256\n#define IS16 0\n") + count, "count8")
+           && build(histCount10_, QByteArray("#version 450\n#define BINS ") + QByteArray::number(HIST10_BINS) + "\n#define IS16 1\n" + count, "count10")
+           && build(histFinish_,  QByteArray(kHistFinishSrc), "finish");
+    if (!ok) return false;
+    histSizeLoc8_  = glGetUniformLocation(histCount8_.programId(),  "u_size");
+    histSizeLoc10_ = glGetUniformLocation(histCount10_.programId(), "u_size");
+    histBinsLoc_   = glGetUniformLocation(histFinish_.programId(),  "u_bins");
+    return true;
+}
+
+// 終わった読み出しのうち一番新しいものから統計を求める（待たない）
+//   最小・最大 = 度数が 0 でない最初・最後の段（無ければ -1）、平均 = 段の加重平均（0.1 に丸める）、縦軸 = 3 色の度数の最大
+//   （CUDA 版の histogram_status* と同じ定義）
 void VideoEngine::collectHistStats()
 {
-    // 終わった読み出しのうち一番新しいものを h_hist_stats へ（待たない）
-    if (!h_hist_ring_) return;
-    for (int i = 0; i < kHistStatSlots; i++) {
-        if (!histStatPending_[i]) continue;
-        if (cudaEventQuery(histStatEv_[i]) != cudaSuccess) continue;
-        histStatPending_[i] = false;
-        if (histStatSeq_[i] >= histStatTaken_) { h_hist_stats = h_hist_ring_[i]; histStatTaken_ = histStatSeq_[i] + 1; }
+    for (int i = 0; i < kHistReadSlots; i++) {
+        if (!histReadFence_[i]) continue;
+        const GLenum st = glClientWaitSync(histReadFence_[i], 0, 0);
+        if (st != GL_ALREADY_SIGNALED && st != GL_CONDITION_SATISFIED) continue;
+        glDeleteSync(histReadFence_[i]);
+        histReadFence_[i] = nullptr;
+        if (histReadSeq_[i] < histReadTaken_) continue;   // 新しいものを既に拾った・捨てた
+        const int nb = histReadBins_[i];
+        std::vector<GLuint> hv(size_t(nb) * 3);
+        glGetNamedBufferSubData(histReadBuf_[i], 0, GLsizeiptr(hv.size() * sizeof(GLuint)), hv.data());
+        HistStats out{};
+        int mins[3], maxs[3];
+        double avgs[3];
+        unsigned int peak = 0;
+        for (int ch = 0; ch < 3; ch++) {
+            const GLuint* hc = hv.data() + size_t(ch) * nb;
+            int mn = -1, mx = -1;
+            unsigned long long sum = 0, cnt = 0;
+            for (int b = 0; b < nb; b++) {
+                const unsigned int v = hc[b];
+                if (v) { if (mn < 0) mn = b; mx = b; }
+                peak = std::max(peak, v);
+                sum += (unsigned long long)b * v;
+                cnt += v;
+            }
+            mins[ch] = mn; maxs[ch] = mx;
+            avgs[ch] = cnt ? std::round(double(sum) / double(cnt) * 10.0) / 10.0 : 0.0;
+        }
+        out.min_r = mins[0]; out.max_r = maxs[0]; out.avg_r = avgs[0];
+        out.min_g = mins[1]; out.max_g = maxs[1]; out.avg_g = avgs[1];
+        out.min_b = mins[2]; out.max_b = maxs[2]; out.avg_b = avgs[2];
+        out.max_y_axis = int(peak);
+        h_hist_stats = out;
+        histReadTaken_ = histReadSeq_[i] + 1;
     }
 }
 
-// すべて hist_stream（non-blocking）に積み、CPU は GPU を待たない
-//   以前は既定ストリーム（レガシー）で集計し、統計を cudaStreamSynchronize で読んでいた。表示用 GPU では既定ストリームに
-//   デコード出力（NVDEC / タイルの転送）が積まれているので、集計がその後ろに並び、GUI スレッドが毎コマその完了を待って
-//   vsync オンで 16K 8bit 82→40fps、10bit 48→26fps に落ちていた
-//   統計（目盛りの数字・min / max / avg）は読み出しが終わったコマのもの（ふつう 1 コマ前）。プロットの正規化は GPU 上の
-//   今のコマの統計を使うので線の形は今のコマ
+// ヒストグラムの集計（engine のコンテキスト。fbo に描き終えた直後）
+//   フレームの GL の処理と同じ待ち行列に積む。CPU も GPU も CUDA を待たない
+//   以前は CUDA で集計していた（fbo を map → CUDA で集計 → unmap → GL で線を描く）。表示用 GPU ではデコーダの CUDA の
+//   作業が常に積まれていて、GL → CUDA → GL の受け渡しがフレームの途中に入り、map の GL 待ちが中央値 19.6ms
+//   （集計そのものは 1.3ms）。16K 10bit の vsync オンで表示が 60 → 37fps に落ち、ガクついていた
+//   統計（目盛りの数字・最小・最大・平均）は読み出しが終わったコマのもの（ふつう 1 コマ前）。線の形は今のコマ
 void VideoEngine::histgram_Analysys()
 {
-    if (!cudaResource2 || !cudaResource_hist_draw) return;
+    if (!histProgOk_ || !histSsbo_ || !vbo_hist || !fboTextureID || width_ <= 0 || height_ <= 0) return;
 
     collectHistStats();
 
-    cudaGraphicsResource* resources[] = { cudaResource2, cudaResource_hist_draw };
-    cudaError_t err = cudaGraphicsMapResources(2, resources, hist_stream);
-    if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsMapResources error:" << cudaGetErrorString(err);
-        return;
+    if (presentLog_) {   // 計測（CSV の hist_gpu_ms）
+        if (curHistQs_) glDeleteQueries(1, &curHistQs_);
+        if (curHistQe_) glDeleteQueries(1, &curHistQe_);
+        glGenQueries(1, &curHistQs_);
+        glGenQueries(1, &curHistQe_);
+        glQueryCounter(curHistQs_, GL_TIMESTAMP);
     }
 
-    {
-        cudaArray_t cuArray;
-        err = cudaGraphicsSubResourceGetMappedArray(&cuArray, cudaResource2, 0, 0);
-        if (err != cudaSuccess) {
-            qDebug() << "cudaGraphicsSubResourceGetMappedArray error:" << cudaGetErrorString(err);
-            cudaGraphicsUnmapResources(2, resources, hist_stream);
-            return;
-        }
-        const int hi = histTexRetire.acquire();
-        cudaTextureObject_t htex = 0;
-        if (!createArrayTexture(cuArray, htex, "hist")) {
-            cudaGraphicsUnmapResources(2, resources, hist_stream);
-            return;
-        }
-        histTexRetire.store(hi, htex);
+    // 8bit 経路は 256 段、10bit 経路は 1024 段（10bit の値ごと）
+    num_bins = rgba16_ ? HIST10_BINS : 256;
+    const GLsizeiptr bytes = GLsizeiptr(num_bins) * 3 * sizeof(GLuint);
+    const GLuint zero = 0;
+    glClearNamedBufferSubData(histSsbo_, GL_R32UI, 0, bytes, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
 
-        // 8bit 経路は 256 段、10bit 経路は 1024 段（10bit の値ごと）
-        num_bins = rgba16_ ? HIST10_BINS : 256;
-        if (rgba16_) {
-            cudaMemsetAsync(d_hist_data10, 0, sizeof(HistData10), hist_stream);
-            CUDA_IMG_Proc->calc_histgram_rgba16(d_hist_data10, htex, width_, height_, hist_stream);
-        } else {
-            cudaMemsetAsync(d_hist_data, 0, sizeof(HistData), hist_stream);
-            CUDA_IMG_Proc->calc_histgram(d_hist_data, htex, width_, height_, hist_stream);
-        }
-        histTexRetire.retire(hi, hist_stream);
+    // 集計: x は幅を覆い、グループ数は全体で約 1024 まで（全体への足し込みがグループ数 × 段数で済む）
+    QOpenGLShaderProgram& cp = rgba16_ ? histCount10_ : histCount8_;
+    const GLint sizeLoc = rgba16_ ? histSizeLoc10_ : histSizeLoc8_;
+    const GLuint gx = GLuint((width_ + 31) / 32);
+    const GLuint gyMax = GLuint((height_ + 7) / 8);
+    const GLuint gy = std::max<GLuint>(1, std::min<GLuint>(gyMax, 1024 / std::max<GLuint>(1, gx)));
+    glUseProgram(cp.programId());
+    glUniform2i(sizeLoc, width_, height_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, fboTextureID);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, histSsbo_);
+    glDispatchCompute(gx, gy, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+
+    // 仕上げ: 縦軸の最大と線の頂点
+    glUseProgram(histFinish_.programId());
+    glUniform1i(histBinsLoc_, num_bins);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, vbo_hist);
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+
+    // 統計の読み出し: 空いている受け皿へコピーしてフェンス（全部使用中 = GPU が大きく遅れている時はこのコマは飛ばす）
+    for (int i = 0; i < kHistReadSlots; i++) {
+        if (histReadFence_[i]) continue;
+        glCopyNamedBufferSubData(histSsbo_, histReadBuf_[i], 0, 0, bytes);
+        histReadFence_[i] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        histReadBins_[i]  = num_bins;
+        histReadSeq_[i]   = histReadNext_++;
+        break;
     }
 
-    {
-        if (rgba16_) CUDA_IMG_Proc->histogram_status10(d_hist_data10, d_hist_stats, hist_stream);
-        else         CUDA_IMG_Proc->histogram_status(d_hist_data, d_hist_stats, hist_stream);
-        // 空いている受け皿へ非同期に読み出す（全部使用中 = GPU が大きく遅れている時はこのコマの読み出しを飛ばす）
-        if (h_hist_ring_) {
-            for (int i = 0; i < kHistStatSlots; i++) {
-                if (histStatPending_[i]) continue;
-                cudaMemcpyAsync(&h_hist_ring_[i], d_hist_stats, sizeof(HistStats), cudaMemcpyDeviceToHost, hist_stream);
-                cudaEventRecord(histStatEv_[i], hist_stream);
-                histStatPending_[i] = true;
-                histStatSeq_[i] = histStatNext_++;
-                break;
-            }
-        }
-    }
-
-    {
-        float* d_vbo_ptr = nullptr;
-        size_t vbo_size = 0;
-        err = cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_ptr, &vbo_size, cudaResource_hist_draw);
-        if (err != cudaSuccess) {
-            qDebug() << "cudaGraphicsResourceGetMappedPointer error:" << cudaGetErrorString(err);
-            cudaGraphicsUnmapResources(2, resources, hist_stream);
-            return;
-        }
-        if (rgba16_) CUDA_IMG_Proc->histgram_normalize10(d_vbo_ptr, d_hist_data10, d_hist_stats, hist_stream);
-        else         CUDA_IMG_Proc->histgram_normalize(d_vbo_ptr, num_bins, d_hist_data, d_hist_stats, hist_stream);
-    }
-
-    // unmap: この後の GL（drawHistogram の VBO 描画）が hist_stream の完了を GPU 上で待つ（CPU は待たない）
-    err = cudaGraphicsUnmapResources(2, resources, hist_stream);
-    if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsUnmapResources error:" << cudaGetErrorString(err);
-    }
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glUseProgram(0);
+    if (curHistQe_) glQueryCounter(curHistQe_, GL_TIMESTAMP);
 }
 
 // プロット本体を histFbo へ（GLWidget::paintGL のヒストグラム部分）

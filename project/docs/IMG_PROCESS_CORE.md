@@ -21,7 +21,7 @@ flowchart LR
     AV --> FBO
     FBO --> D --> TMP --> VI
     FBO -->|表示ツールが無いとき| VI
-    FBO --> H[ヒストグラム（CUDA）]
+    FBO --> H[ヒストグラム（GL のコンピュートシェーダ）]
     FBO --> S[画像保存（CUDA → gpuimg）]
     FBO --> E[エンコード（save_encode）]
     FBO --> K[スポイト 補正後]
@@ -52,7 +52,7 @@ flowchart LR
 | `src/qmlui/videoitem.*` | `VideoItem` / `HistogramItem`（テクスチャをシーングラフへ） |
 | `src/qmlui/perfmeter.*` | 段ごとの時間（性能 HUD） |
 | `src/imageprocess/cuda_imageprocess.*` | CUDA カーネルの起動口（ヒストグラム・画像保存の変換など） |
-| `cuda_kernels/histogram_8bit.cu` / `histogram_10bit.cu` | ヒストグラムの集計・統計・正規化 |
+| `cuda_kernels/histogram_8bit.cu` / `histogram_10bit.cu` | ヒストグラムの集計・統計・正規化（CUDA 版。QML 版は GL のコンピュートシェーダで集計し、これは使わない） |
 | `cuda_kernels/encode_10bit.cu` | `rgba16_to_rgba8_tex`（10bit 経路の画像保存を 8bit にする） |
 | `src/main/__global__.h` | `AppSettings`（画像処理・表示ツールの設定はすべてここ。ini の `[Filter]`） |
 | `src/info/logfile_control.cpp` | ini の読み書き |
@@ -74,7 +74,8 @@ flowchart LR
     デコードの刻みを取りこぼしていた（60fps の素材が 55fps）。
   - `frameSwapped` / `afterRendering`（`main.cpp`）は描画スレッドで来る。そこではフェンスと時刻だけ取り、表示の計測は GUI スレッドへ
     Queued で渡す（`onFrameSwapped`）。`QSG_RENDER_LOOP=basic` を指定しても動く（描画が GUI スレッドに戻る。表示のペースは粗くなる）。
-- CUDA は `interop_stream`（変換・画像保存のコピー）、ヒストグラムは `hist_stream`（non-blocking。既定ストリームのデコード出力の後ろに並ばない）。
+- CUDA は `interop_stream`（変換・画像保存のコピー）。ヒストグラムは CUDA を使わない（GL のコンピュートシェーダ。9 章）。
+  `interop_stream` は最高の優先度で作る（`displayStreamPriority`。`CUDA_VIEWER_DISPLAY_PRIO=0` で既定）。
   `interop_stream` は、デコーダが「読み終えた」印（`VideoFrame::consumed`）を付けたコマでは non-blocking、付いていなければ blocking
   （`setInteropNonBlocking`。理由と枠の使い回しは `DECODE_CORE.md` 5.3）。変換の後に `consumed` を記録する。
 
@@ -86,7 +87,7 @@ flowchart LR
 | `fbo` / `fboTextureID` | 同じ | `cudaResource2`（ReadOnly）、`cudaResource_screenshot`（ReadOnly） | 処理結果。ヒストグラム・画像保存・エンコード・スポイト「補正後」（2 組。3.3） |
 | `tempfbo` / `tempTextureID` | 同じ | — | 処理パスのピンポン、表示専用パスの出力（2 組。3.3） |
 | `curveTexID` | 1D、RGB32F × 256 | — | トーンカーブの表（ユニット 2） |
-| `vbo_hist` | 頂点バッファ | `cudaResource_hist_draw`（WriteDiscard） | ヒストグラムの線（CUDA が書く） |
+| `vbo_hist` | 頂点バッファ | — | ヒストグラムの線（コンピュートシェーダが SSBO として書く） |
 | `histFbo` | RGBA8 | — | ヒストグラムのプロット（`HistogramItem` が表示。2 組。3.3） |
 | `d_cudaScreenshot` | `cudaMallocPitch`、4 / 8 バイト/画素 | — | 画像保存のコピー先 |
 
@@ -135,7 +136,7 @@ sequenceDiagram
     alt エンコード中
         GL->>CU: fbo を save_encode へ（表示はしない）
     else 通常
-        GL->>CU: ヒストグラム（ON のとき）
+        GL->>GL: ヒストグラム（ON のとき。コンピュートシェーダ）
         GL->>GL: 表示専用パス → tempfbo（ツールが ON のとき）
         GL->>CU: スポイトのコピーを積む（ON のとき。待たない）
         GL->>SG: frameFence → frameReady（pending_。出してよい時刻付き）
@@ -259,9 +260,16 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 ## 9. ヒストグラム
 
 - `histgram_flag` が ON のとき、表示モードの毎フレーム（エンコード中は動かない）。
-- 集計: `fbo` をテクスチャとして CUDA で読む（`calc_histgram` / `calc_histgram_rgba16`。8bit 経路 256 段、10bit 経路 1024 段）
-  → 統計（`histogram_status*`: 最小・最大・平均・縦軸の最大）を `hist_stream` でピン留めの受け皿（3 個）へ非同期に読み出し、イベントが終わったものを次のコマ以降に拾う（CPU は待たない。目盛りの数字・統計は 1 コマ遅れ、プロットの正規化は GPU 上の今のコマの統計）
-  → 正規化した線の頂点を `vbo_hist` へ（`histgram_normalize*`）。
+- 集計は GL のコンピュートシェーダ（`histgram_Analysys`。シェーダのソースは videoengine.cpp の `kHistCountSrc` / `kHistFinishSrc`）。
+  フレームの GL の処理（`fbo` への描画）と同じ GL の待ち行列に積み、CUDA との受け渡し（map / unmap）を挟まない。CPU も待たない。
+  - 集計（`histCount8_` 256 段 / `histCount10_` 1024 段）: `fbo` を `texelFetch` で読む。ワークグループ 32×8・grid-stride（x は幅を覆い、
+    グループ数は全体で約 1024 まで）。グループ内は shared に数え、最後に SSBO（`histSsbo_`）へ 1 回だけ足す。値 → 段は CUDA 版と同じ式。
+  - 仕上げ（`histFinish_`）: 3 色の度数の最大（縦軸）を求め、線の頂点を `vbo_hist` へ（SSBO として書く）。
+  - 統計: SSBO を読み出し用のバッファ（3 個）へコピーしてフェンス。次のコマ以降に終わったものを読み、CPU でヒストグラムから
+    最小・最大・平均・縦軸の最大を求める（`collectHistStats`。CUDA 版の `histogram_status*` と同じ定義）。目盛りの数字・統計は 1 コマ遅れ、線の形は今のコマ。
+- 以前は CUDA で集計していた（`fbo` を map → 集計 → unmap → GL で線を描く）。表示用 GPU ではデコーダの CUDA の作業が常に積まれていて、
+  GL → CUDA → GL の受け渡しがフレームの途中に入り、map の GL 待ちが中央値 19.6ms（集計そのものは 1.3ms）。16K 10bit の vsync オンで
+  表示が 60 → 37fps に落ちてガクついていた。CUDA のカーネル（`histogram_8bit.cu` / `histogram_10bit.cu`）は QML 版では使わない。
 - 描画: `drawHistogram` が `histFbo` にグリッドと RGB の線を描く（透明背景・premultiplied）。背景・目盛りの数字は QML（`HistogramPanel`）。
   大きさは表示側に合わせる（`setHistViewport`、上限 4096）。
 - 値は `player.histogram`（`histStats()`。統計は 8bit 経路 0..255 / 10bit 経路 0..1023、`bins` = 256 / 1024）。
@@ -347,7 +355,9 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
   続けて変換のストリームの CPU コールバックの時刻（upload したコマだけ）: `data_ready_ms`（デコーダがコマを送ってから、変換のストリームが
   そのコマの `decode_ready` を待ち終えるまで = タイルのデータが表示用 GPU に揃うまで。別 GPU からの転送の遅れが入る）、`conv_done_ms`
   （揃ってから変換が終わるまで）、`ready_to_v_ms`（揃ってから狙った vblank V まで。負なら V の時点でデータが揃っていない）、
-  `interop_nb`（1 = 変換のストリームが non-blocking）。
+  `interop_nb`（1 = 変換のストリームが non-blocking）、
+  `hist_gpu_ms`（ヒストグラムのコンピュートシェーダの GPU の時間。GL タイムスタンプ。ON のときだけ）、
+  `disp_prio`（変換の CUDA ストリームの優先度。最高は負の値、0 = 既定）。
   - 受け渡しの内訳: 刻み（`fps_thread` が `g_last_tick_ns` に記録）→ デコード開始（`processFrame`）→ 送出（`stamp_frame_times`）
     → GUI の受け取り（`decode_view` の先頭）→ upload の先頭。時刻は `VideoFrame::t_*`（`mono_now_ns`。QPC の ns でスレッドをまたいで比べられる）。
     `tick_interval_ms` は前に出たフレームの刻みとの差。受け取り待ち（`drop_flag`）で遅れたデコードは `tick_to_begin_ms` に出る。

@@ -251,8 +251,16 @@ private:
     void onFrameSwapped(qint64 nowNs, qint64 afterRenderNs, const ShownFrame& shown, quint64 syncGenAtSwap,
                         const RenderGpu& rg);
     // engine の処理の GPU の時刻（計測）: FBO_Rendering の始め（CPU と GPU）と終わり（GPU）。-1 = なし
-    struct ProcGpu { qint64 cpuStartNs = -1, gpuStartNs = -1, gpuEndNs = -1; };
-    struct GpuQ { quint64 serial; GLuint qs, qe; qint64 cpuStartNs; };
+    struct ProcGpu { qint64 cpuStartNs = -1, gpuStartNs = -1, gpuEndNs = -1;
+                     double histGpuMs = -1; };   // ヒストグラムのコンピュートシェーダの GPU の時間
+    struct GpuQ { quint64 serial; GLuint qs, qe; qint64 cpuStartNs; GLuint hqs = 0, hqe = 0; };
+    GLuint curHistQs_ = 0, curHistQe_ = 0;   // このコマのヒストグラムの GL タイムスタンプ（計測。ログを取っているときだけ）
+    void deleteGpuQ(const GpuQ& q);
+    // 表示の CUDA ストリーム（変換・ヒストグラム）の優先度。デコーダの作業より先に SM を割り当てさせる
+    //   CUDA_VIEWER_DISPLAY_PRIO=0 で既定の優先度（比較の計測用）
+    int displayPrio_ = 0;
+    bool displayPrioInit_ = false;
+    int displayStreamPriority();
     // 変換のストリームの CPU コールバックの時刻（計測）: データが揃った・変換が終わった
     struct HostStamp { std::atomic<quint64> seq{0}; std::atomic<qint64> readyNs{-1}, convNs{-1}; };
     static constexpr int kHostStamps = 64;
@@ -353,7 +361,6 @@ private:
     // ---- CUDA interop ----
     cudaGraphicsResource* cudaResource1 = nullptr;   // 入力テクスチャ
     cudaGraphicsResource* cudaResource2 = nullptr;   // FBO（NVENC / ヒストグラム）
-    cudaGraphicsResource* cudaResource_hist_draw = nullptr;
     cudaGraphicsResource_t cudaResource_screenshot = nullptr;
     CUDA_ImageProcess* CUDA_IMG_Proc = nullptr;
     cudaStream_t interop_stream = nullptr;
@@ -361,7 +368,6 @@ private:
 
     CudaObjRetireRing inputSurfRetire;
     CudaObjRetireRing fboTexRetire;
-    CudaObjRetireRing histTexRetire;
 
     // in-flight クランプ（GLWidget と同じ理由で 2）
     static const int kMaxFramesInFlight = 2;
@@ -475,23 +481,23 @@ private:
     bool       presentLogTried_ = false;
     int        presentLogLines_ = 0;
 
-    // ---- ヒストグラム ----
-    cudaStream_t hist_stream = nullptr;
-    HistData*  d_hist_data  = nullptr;
-    HistStats* d_hist_stats = nullptr;
-    HistStats  h_hist_stats{};
-    // 統計の読み出し（GUI スレッドで CPU 同期しない）: ピン留めの受け皿にコピーしてイベントを打ち、次のコマ以降に
-    // 終わっているものを拾う（目盛りの数字・統計は 1 コマ遅れ。プロットの正規化は GPU 上の今のコマの統計を使う）
-    static constexpr int kHistStatSlots = 3;
-    HistStats*  h_hist_ring_ = nullptr;                    // cudaHostAlloc（kHistStatSlots 個）
-    cudaEvent_t histStatEv_[kHistStatSlots] = {};
-    bool        histStatPending_[kHistStatSlots] = {};
-    quint64     histStatSeq_[kHistStatSlots] = {};
-    quint64     histStatNext_ = 0, histStatTaken_ = 0;
-    void        collectHistStats();
+    // ---- ヒストグラム（GL のコンピュートシェーダ。videoengine.cpp の histgram_Analysys）----
+    //   フレームの GL の処理（fbo への描画）と同じ GL の待ち行列で集計する。CUDA との受け渡し（map / unmap）を挟まない
+    HistStats  h_hist_stats{};       // 読み出しが終わったコマの統計（ふつう 1 コマ前。CPU でヒストグラムから求める）
+    QOpenGLShaderProgram histCount8_, histCount10_, histFinish_;
+    bool   histProgOk_ = false;
+    GLint  histSizeLoc8_ = -1, histSizeLoc10_ = -1, histBinsLoc_ = -1;
+    GLuint histSsbo_ = 0;            // uint[3 × 1024]（R → G → B。8bit 経路は先頭の 3 × 256 を使う）
+    static constexpr int kHistReadSlots = 3;
+    GLuint  histReadBuf_[kHistReadSlots] = {};
+    GLsync  histReadFence_[kHistReadSlots] = {};
+    int     histReadBins_[kHistReadSlots] = {};
+    quint64 histReadSeq_[kHistReadSlots] = {};
+    quint64 histReadNext_ = 0, histReadTaken_ = 0;
+    bool    buildHistPrograms();
+    void    collectHistStats();
     std::vector<int> hist_labels_;
     int num_bins = 256;            // 最後に集計した段数（8bit 経路 256、10bit 経路 1024 = HIST10_BINS）
-    HistData10* d_hist_data10 = nullptr;   // 10bit 経路の集計先（1024 段）
 
     // ---- スクリーンショット ----
     uint8_t* d_cudaScreenshot = nullptr;

@@ -391,8 +391,7 @@ flowchart TD
     （`transfer_remote` の 2 段目・`transfer_compressed` の展開。`xfer_stream_`）。blocking の暗黙の同期が守っていた分をこれで守る
     （別 GPU のタイルは以前から non-blocking の `xfer_stream_` で、リングの段数の余裕だけに頼っていた）。
   - 印が付かないコマ（CPU デコード・イベントが確立できない環境）は blocking のまま（既定ストリームとの暗黙の同期が保険）。
-  - `hist_stream` も non-blocking。ヒストグラムの map / 集計 / 正規化 / 統計の読み出しはすべて `hist_stream` に積み、CPU は待たない（IMG_PROCESS_CORE.md 3.3）。
-    以前は既定ストリームで集計して統計を同期で読んでいたため、デコード出力の後ろに並んで GUI スレッドが毎コマ待ち、vsync オンで 16K 8bit 82→40fps・10bit 48→26fps に落ちていた。
+  - ヒストグラムは CUDA を使わない（GL のコンピュートシェーダ。IMG_PROCESS_CORE.md 9 章）。
   - ↑ を入れても 16K・4 GPU・圧縮なしの 4 倍速は vsync オンで 34fps / 17fps のままだった。測ると（CSV の `data_ready_ms`）、送ったコマの
     データが表示用 GPU に揃うのは送ってから約 60ms（8bit）・約 150ms（10bit）後で、変換・処理はその後なら数 ms で終わっていた。
     cuvid の出力・別 GPU からの転送は積むだけで戻るので、目標（240 コマ/秒）が運べる量（約 135 コマ/秒）を超えると NVDEC・コピーの
