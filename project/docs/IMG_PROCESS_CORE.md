@@ -67,7 +67,10 @@ flowchart LR
   engine（upload・処理パス・CUDA）は GUI スレッドのまま。描画スレッドが読むのは「表」の組だけ（3.3）なので、CPU 側の排他は
   「表を書くのは sync の間だけ」で足り、GPU 側の順序はフェンスで渡す。
   - engine → 描画スレッド: 描き終えたら `frameFence`（`publishFrameFence`）。sync で `glWaitSync`（`waitFrameFence`）。
-  - 描画スレッド → engine: 描くたびに `displayDoneFence`（`afterRendering` = swap の前。`noteAfterRendering`）。表から外した組の
+  - 描画スレッド → engine: 描くたびに `displayDoneFence`（`afterRendering` = swap の前。`noteAfterRendering`）。
+    Qt 6 の OpenGL（RHI）は描画をためて endFrame でまとめて GL に出すので、`beginExternalCommands` でこのフレームの描画を先に GL へ
+    出させてから置く（囲まずに置くとフェンスがフレームの描画より前に入ってすぐ通り、engine が描画スレッドの読んでいる組へ次のコマを書いて、
+    vsync オンでウィンドウの一部が抜けたり前のコマが出たりしていた）。表から外した組の
     `backFreeFence_` になり、engine はその組に書く前に待つ（`waitBackFree`。GPU 側で待つので CPU は止まらない）。
     swap の後（`frameSwapped`）に張ると、vsync オンではフェンスが画面の切り替え（次の vblank）まで終わらない。engine の GL の処理が
     それを待ち、次の upload の CUDA の map（GL の完了を待つ）で GUI スレッドが vblank まで止まって、コマの受け取りが 2 vblank 遅れ
@@ -105,6 +108,10 @@ flowchart LR
     （今までと同じ順序。メンバ変数の名前もそのまま）。一時停止中の画像保存は `rerender` で裏に描き直したものを読む。
   - 入れ替えは描画スレッドの sync（`VideoItem` / `HistogramItem::updatePaintNode` の最初に `syncFront`）。GUI スレッドは sync の間止まっているので、
     メンバ変数と `front_` をそのまま入れ替えてよい。`front_` を書くのは sync だけ（`reset` は `frontReset_` を立てて次の sync に任せる）。
+  - 入れ替えるのは、映像とヒストグラムの item を両方 `update()` した直後の sync だけ（`armSwap` が次の sync の回数を覚え、`syncFront` が照らす）。
+    `armSwap` するのは `kickPresent`（`presentRequested` の直後）、出してよい時刻を待たないコマの `frameReady` の直後、`reset`。
+    片方の item だけが描き直される sync（UI の操作・アプリの切り替えでウィンドウが再表示されたときなど拍の外の描画）で入れ替えると、
+    もう片方のノードが裏に回った組（engine が次のコマを書いている）を貼ったまま描かれ、前のコマや書きかけのコマが一瞬出ていた（vsync オン）。
   - 裏に出していないコマがある間は `pending_`。表示のペースは `backFree()` を見て、空くまで次のコマを描かない（`backFreed` で再開）。
     すぐ出す経路（一時停止・シーク・vsync オフ）は上書きしてよい（最新のコマが出る。CSV の `overwritten`）。
   - 出してよい時刻（`setNextRelease`）付きのコマは、その時刻より前の sync では入れ替えない（`DECODE_CORE.md` 3.6）。

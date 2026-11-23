@@ -18,7 +18,7 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 
 ## 1. 起動とビルド
 
-- 表示まわりの検証用の環境変数: `CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、
+- 表示まわりの検証用の環境変数: `CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の始まりの待ち・描画・swap の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_HEARTBEAT=0`（表示のペースのうち拍だけを切る。診断用）、`CUDA_VIEWER_RENDER_DELAY=<%>`（描画を始める時刻の vblank からの遅れ。vsync オンのとき。既定 25。診断用）、
   `QSG_RENDER_LOOP=basic`（描画を GUI スレッドに戻す。既定は threaded）。`CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`DECODE_CORE.md` 3.6）。
   中身は `DECODE_CORE.md` 3.6 と `IMG_PROCESS_CORE.md` 13.1。
 - `--qml` 引数、または環境変数 `CUDA_VIEWER_UI=qml` で Qt Quick 版。なしなら従来の Widgets 版（`MainWindow` / `GLWidget`）。
@@ -231,7 +231,7 @@ flowchart LR
 - 映像（VideoItem）: engine の表の組（`frontTexture()`。sync の最初に `syncFront` で出してよいコマを表へ入れる）を
   `QSGOpenGLTexture::fromNative` で包むだけ（コピーなし。GL の実体は engine が持つ）。
   FBO は下の行から並ぶので表示時に上下反転。左 / 中ドラッグ = 移動、ホイール = 拡大縮小（カーソル位置固定）、ダブルクリック = 等倍、最大 1 画素 = 32px。
-  描く前に engine の `frameFence` を待ち、描き終えるたびに（swap の前）`displayDoneFence` を出す（`main.cpp` の `afterRendering`）。
+  描く前に engine の `frameFence` を待ち、描き終えるたびに（swap の前）`displayDoneFence` を出す（`main.cpp` の `afterRendering`。`beginExternalCommands` で Qt がためた描画を先に GL へ出してから）。
 - ファイルのドロップで開ける（`isSupportedFile` で判定）。
 
 ### 4.2 画像処理パネル（FilterPanel）

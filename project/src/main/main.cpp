@@ -26,6 +26,47 @@
 #include <QDebug>
 #include <cstring>
 #include <algorithm>
+#include <QFile>
+#include <QMutex>
+#include <QThread>
+#include <QDateTime>
+
+// ---- 診断: ログをファイルへ（CUDA_VIEWER_LOG_FILE=<パス>）----
+//   Qt Creator の出力は長いと省略されるので、Qt のログ（QT_LOGGING_RULES の qt.scenegraph.renderloop など）を丸ごと残すため。
+//   各行の先頭は mono_now_ns の ms（CSV の t_ms の起点は「表示のログ」の行に出る t0）とスレッド。コンソールへも従来どおり出す
+namespace {
+QFile*           g_logFile = nullptr;
+QMutex           g_logMutex;
+QtMessageHandler g_prevHandler = nullptr;
+void fileMessageHandler(QtMsgType type, const QMessageLogContext& ctx, const QString& msg)
+{
+    {
+        QMutexLocker lock(&g_logMutex);
+        if (g_logFile) {
+            const QByteArray line = QString::asprintf("%.3f [%p] ", mono_now_ns() / 1e6, (void*)QThread::currentThreadId()).toUtf8()
+                                  + (ctx.category && std::strcmp(ctx.category, "default") != 0 ? QByteArray(ctx.category) + ": " : QByteArray())
+                                  + msg.toUtf8() + '\n';
+            g_logFile->write(line);
+            if (type != QtDebugMsg) g_logFile->flush();
+        }
+    }
+    if (g_prevHandler) g_prevHandler(type, ctx, msg);
+}
+void installFileLog()
+{
+    const QString path = qEnvironmentVariable("CUDA_VIEWER_LOG_FILE").trimmed();
+    if (path.isEmpty()) return;
+    g_logFile = new QFile(path);
+    if (!g_logFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) { delete g_logFile; g_logFile = nullptr; return; }
+    g_prevHandler = qInstallMessageHandler(fileMessageHandler);
+    qDebug().noquote() << "[main] ログをファイルへ:" << path << QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+}
+void closeFileLog()
+{
+    QMutexLocker lock(&g_logMutex);
+    if (g_logFile) { g_logFile->flush(); g_logFile->close(); delete g_logFile; g_logFile = nullptr; }
+}
+}
 
 
 std::vector<GPUInfo> g_GPUInfo;
@@ -158,13 +199,13 @@ static int runQmlUi(QApplication& app)
         // 描き終えたことを engine に伝える（描画スレッド。swap の前）: 表から外した組に書く前に待つフェンスと、
         //   描き終えてから swap が戻るまでの時間（swap が止まっていないか）の起点
         // 計測: 描画の GPU の時刻（CSV の rnd_*）
-        QObject::connect(window, &QQuickWindow::beforeRendering, window, [] {
+        QObject::connect(window, &QQuickWindow::beforeRendering, window, [window] {
             if (VideoEngine* eng = VideoEngine::instance())
-                eng->noteBeforeRendering();
+                eng->noteBeforeRendering(window);
         }, Qt::DirectConnection);
-        QObject::connect(window, &QQuickWindow::afterRendering, window, [] {
+        QObject::connect(window, &QQuickWindow::afterRendering, window, [window] {
             if (VideoEngine* eng = VideoEngine::instance())
-                eng->noteAfterRendering();
+                eng->noteAfterRendering(window);
         }, Qt::DirectConnection);
 
 #ifdef CUDA_VIEWER_DISPLAY_VERIFY
@@ -199,6 +240,7 @@ static int runQmlUi(QApplication& app)
 
 int main(int argc, char *argv[])
 {
+    installFileLog();
     const bool qmlUi = useQmlUi(argc, argv);
     if (qmlUi)
         prepareQmlUi();
@@ -220,8 +262,11 @@ int main(int argc, char *argv[])
         }
     }
 
-    if (qmlUi)
-        return runQmlUi(app);
+    if (qmlUi) {
+        const int rc = runQmlUi(app);
+        closeFileLog();
+        return rc;
+    }
 
     MainWindow w;
     w.show();

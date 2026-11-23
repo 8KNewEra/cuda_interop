@@ -170,7 +170,7 @@ sequenceDiagram
   `decode_view` は届いたコマを待ち行列 `presentQueue_` に置く。**裏が空いたら**（`VideoEngine::backFreed`。sync で入れ替えた直後）
   `tryPresent` が次に出すコマを選んで裏に描いておき（`showFrame` → `upload` → 返事）、そのコマを出す vblank V と
   **出してよい時刻**（V の 1 つ前の vblank − 0.5ms。`VideoEngine::setNextRelease`）を付ける。
-  - `syncFront` は出してよい時刻より前の sync では入れ替えない。
+  - `syncFront` は出してよい時刻より前の sync では入れ替えない。映像とヒストグラムの item が両方描き直される sync でなければ入れ替えない（`armSwap`。IMG_PROCESS_CORE.md 3.3）。
   - **拍**（`VideoEngine::setHeartbeat`。表示のペースの最中だけ）: GUI スレッドから描画スレッドへの sync を vblank ごとに 1 回へまとめる。
     ウィンドウに来る UpdateRequest（UI の更新の requestUpdate）を止めて印だけ付け（`eventFilter`）、描画スレッドの swap の直後
     （`onFrameSwapped`）に 1 回だけ、その場で sync まで進める（`kickPresent`: 映像の item を描き直し対象にして UpdateRequest を直接送る）。
@@ -180,6 +180,16 @@ sequenceDiagram
     swap が戻る。そのまま打つと「swap → すぐ sync → swap …」と空回りするので、次の vblank の 1ms 後に打つ（`heartbeatTimer_`。空回り止め）。
     swap が vblank まで止まる環境と同じく sync は vblank の直後に 1 回になり、コマが出る vblank も揃う。どちらの環境かは拍から swap が
     戻るまでの時間の中央値（120 回ぶん）で決め、変わったらログに出す（`noteSwapBlocking`）。
+    描画は vblank の直後ではなく、周期の 25% 後から始める（`renderDelayNs`。60Hz で 約 4.2ms。vsync オンのときだけ、拍かどうかは問わない）。
+    拍（sync・表と裏の入れ替え）は swap の直後のまま打ち、描画スレッドだけが `beforeRendering` で待つ（`waitRenderStart`。
+    今の時刻が一番近い vblank の 0.5ms 前〜25% 後なら 25% 後まで。高分解能の待機タイマー。vblank の格子は GUI スレッドの `vblankGrid` が渡す）。
+    GUI スレッドと engine は止まらず、描画スレッドはどのみち swap で vblank まで止まるので、その待ちを前に回すだけ。
+    vblank の直後にすぐ描いて swap を積むと、10bit のウィンドウ（R10G10B10A2。NVIDIA の Deep color の経路。SDR の画面合成は 8bit なので、
+    SDR で 10bit を出せるのはこの経路だけ）で、ウィンドウの一部（ダイアログ・操作バー・ヒストグラム）が抜けた画面や前の画面が混ざって出る
+    ちらつきが起きた（8bit のウィンドウ・拍なしでは起きない。UI の大きな変化やヒストグラム ON で出やすい）。拍で起こした描画だけを待たせて
+    いたときは、ダイアログを開いた直後（GUI が止まった後に Qt 自身が起こす描画）にまだ少し出た。拍そのものを遅らせると engine の
+    描き始めも遅れ、16K 10bit の vsync オンで 52fps に落ちた。ドライバの振る舞いを避ける対策で、仕組みは分かっていない（根治ではない）。
+    診断: `CUDA_VIEWER_RENDER_DELAY=<%>`（0〜45。0 で待たない）。
     swap の通知を処理する前にもう次の sync が済んでいれば（`beforeSynchronizing` で数える `syncGen_` が swap の時点と違う）拍は打たない。
     打つと描画スレッドの swap（次の vblank まで）が終わるまで GUI スレッドが待ち、その間に溜まった次の swap の通知に応えてまた待つ…と
     1 つずれたまま毎周期約 16ms 止まり続け（CSV の `kick_max_ms` 約 16ms・`swap_to_gui_max_ms` 約 17ms）、コマの受け取りが

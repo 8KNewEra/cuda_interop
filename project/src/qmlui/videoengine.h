@@ -146,9 +146,9 @@ public:
     void noteBeforeSync();
     // QQuickWindow::afterRendering（swap の直前。描画スレッド）から: 描き終えたフェンス（displayDoneFence_）を張り、
     //   swap にかかった時間を測る起点を記録する
-    void noteAfterRendering();
+    void noteAfterRendering(QQuickWindow* w);
     // QQuickWindow::beforeRendering から（描画スレッド。計測: 描画が GPU で始まった時刻）
-    void noteBeforeRendering();
+    void noteBeforeRendering(QQuickWindow* w);
 
     // ---- 表示の計測（画面に出たフレーム。性能 HUD と CSV ログ）----
     //   upload しただけでは画面に出たとは限らない（入れ替える前に次のコマで裏を上書きすると出ない）。
@@ -277,7 +277,8 @@ private:
     qint64 rsCpuBeginNs_ = -1, rsOffsetNs_ = 0, rsCalibNs_ = 0;
     bool   renderStampInit();
     GLuint renderStamp();
-    qint64 renderStampRead(GLuint q);
+    qint64 renderStampRead(GLuint q, bool wait = false);
+    std::atomic<bool> renderStampsOn_{false};   // 描画スレッドの GPU 計測（CSV を開いたときだけ）
 
     void waitScreenshotSaved();
 
@@ -436,6 +437,12 @@ private:
     qint64 nextReleaseNs_ = 0;         // 次に描くコマの分（setNextRelease）
     std::atomic<bool> frontReset_{false};   // reset で表を消す（次の sync で）
     std::atomic<quint64> syncGen_{0};     // 描画スレッドの sync の回数（noteBeforeSync）
+    // 表と裏を入れ替えてよい sync（その回数）。映像とヒストグラムの item を両方 update() した直後に、次の sync を指す
+    //   （armSwap）。それ以外の sync（片方の item だけが描き直される回・ウィンドウの再表示など拍の外の描画）では入れ替えない。
+    //   片方だけで入れ替えると、もう片方のノードが裏に回った組（engine が次のコマを書いている）を貼ったまま描かれ、
+    //   前のコマや書きかけのコマが一瞬出ていた（アプリの切り替え・UI の操作で、vsync オンのとき）
+    std::atomic<quint64> swapArmedGen_{0};
+    void armSwap() { swapArmedGen_.store(syncGen_.load() + 1); }
     std::atomic<quint64> renderGen_{0};   // 描画スレッドの swap の回数（retireGl の消してよい時期）
     struct RetiredGl { GLuint tex = 0, fb = 0; quint64 gen = 0; };
     std::vector<RetiredGl> retiredGl_;
@@ -449,6 +456,9 @@ private:
     std::vector<double> swapRatioSamples_;
     int    swapBlocksMode_ = -1;
     void   noteSwapBlocking(double ratio);
+    static qint64 renderDelayNs(double perNs);   // 描画を始める時刻の vblank からの遅れ（vsync オン）
+    mutable std::atomic<qint64> gridAnchorNs_{0}, gridPerNs_{0};   // vblank の格子（vblankGrid が書き、描画スレッドの waitRenderStart が読む）
+    void waitRenderStart();                      // 描画スレッド（noteBeforeRendering）
     double diagTargetFps_ = 0, diagCapFps_ = 0;
     bool   diagOver_ = false;
     double uploadCpuEmaMs_ = 2.0;

@@ -25,7 +25,13 @@
 #include <stdexcept>
 #include <cmath>
 #include <algorithm>
+#include <thread>
 #include <gpuimg/gpuimg.hpp>
+#include <QLoggingCategory>
+#include <QKeyEvent>
+
+// 診断: 拍・入れ替えの記録（QT_LOGGING_RULES="cuda.pacing=true"。qt.scenegraph.renderloop と並べて読む）
+Q_LOGGING_CATEGORY(lcPacing, "cuda.pacing", QtWarningMsg)
 
 VideoEngine* VideoEngine::s_instance = nullptr;
 
@@ -422,8 +428,19 @@ bool VideoEngine::syncFront()
         front_.shown = ShownFrame{};
     }
     if (!pending_) return false;
+    // 両方の item が描き直される sync だけ（armSwap）。sync の回数が数えられない構成（noteBeforeSync が来ない）では見ない
+    {
+        const quint64 gen = syncGen_.load();
+        if (gen != 0 && swapArmedGen_.load() != gen) {
+            qCDebug(lcPacing) << "syncFront hold: not armed gen" << gen << "armed" << swapArmedGen_.load();
+            return false;
+        }
+    }
     const qint64 now = mono_now_ns();
-    if (releaseAtNs_ > 0 && now < releaseAtNs_) return false;   // まだ出す時刻ではない（表示のペース）
+    if (releaseAtNs_ > 0 && now < releaseAtNs_) {   // まだ出す時刻ではない（表示のペース）
+        qCDebug(lcPacing) << "syncFront hold: release in ms" << (releaseAtNs_ - now) / 1e6;
+        return false;
+    }
 
     const Front old = front_;
     front_.valid    = true;
@@ -456,6 +473,8 @@ bool VideoEngine::syncFront()
         displayDoneFence_ = nullptr;
     }
     pending_ = false;
+    qCDebug(lcPacing) << "syncFront SWAP gen" << syncGen_.load() << "frame" << front_.shown.frameNo
+                      << "tex" << front_.dispTex << "backFreeFence" << (backFreeFence_ != nullptr);
     emit backFreed();          // 描画スレッドから。受け手は Queued
     return true;
 }
@@ -493,12 +512,12 @@ GLuint VideoEngine::renderStamp()
 }
 
 // 描画スレッドのクエリを読む（まだなら -1）。読んだら消す
-qint64 VideoEngine::renderStampRead(GLuint q)
+qint64 VideoEngine::renderStampRead(GLuint q, bool wait)
 {
     if (!q || !rsGetQueryUi64_) return -1;
     QOpenGLExtraFunctions* f = QOpenGLContext::currentContext()->extraFunctions();
-    GLuint avail = 0;
-    f->glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &avail);
+    GLuint avail = wait ? 1 : 0;   // wait: GL_QUERY_RESULT が出るまで待つ
+    if (!wait) f->glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &avail);
     qint64 r = -1;
     if (avail) {
         GLuint64 t = 0;
@@ -510,10 +529,46 @@ qint64 VideoEngine::renderStampRead(GLuint q)
 }
 
 // QQuickWindow::beforeRendering（描画スレッド。sync の後、描画の前）から呼ぶ
-void VideoEngine::noteBeforeRendering()
+// 描画スレッド: vblank の直後なら、vblank から renderDelayNs 経つまで描き始めない（renderDelayNs の理由）。
+//   vblank の格子は GUI スレッドの vblankGrid が渡す（gridAnchorNs_ / gridPerNs_）
+//   高分解能の待機タイマーで寝て、残り 0.3ms 未満は譲りながら待つ（Sleep は既定で 15.6ms 刻みなので使わない）
+#if defined(_WIN32) && !defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002   // Windows 10 1803 以降。古い SDK 向け（作れなければ譲りながら待つ）
+#endif
+void VideoEngine::waitRenderStart()
+{
+    // vsync オンのときだけ（vsync オフはちらつかない。待つと最大速度が落ちる）。拍かどうか（Qt 自身が起こした描画か）は問わない
+    if (!g_vsync_paced) return;
+    const qint64 per = gridPerNs_.load();
+    const qint64 anchor = gridAnchorNs_.load();
+    if (per <= 0 || anchor <= 0) return;
+    qint64 t = mono_now_ns();
+    const qint64 nearVb = anchor + qint64(std::llround(double(t - anchor) / double(per))) * per;   // 一番近い vblank
+    const qint64 d = renderDelayNs(double(per));
+    // その vblank の 0.5ms 前〜遅れの時刻の間なら、遅れの時刻まで待つ（それ以外は vblank から十分離れている）
+    if (t - nearVb < -500000 || t - nearVb >= d) {
+        qCDebug(lcPacing) << "renderStart no wait, from vblank ms" << (t - nearVb) / 1e6;
+        return;
+    }
+    const qint64 at = nearVb + d;
+    qCDebug(lcPacing) << "renderStart wait ms" << (at - t) / 1e6 << "from vblank ms" << (t - nearVb) / 1e6;
+#ifdef _WIN32
+    static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (timer && at - t > 300000) {
+        LARGE_INTEGER due;
+        due.QuadPart = -LONGLONG((at - t - 200000) / 100);   // 100ns 単位・相対。少し手前で起きる
+        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            WaitForSingleObject(timer, 100);
+    }
+#endif
+    while ((t = mono_now_ns()) < at) std::this_thread::yield();
+}
+
+void VideoEngine::noteBeforeRendering(QQuickWindow* w)
 {
     QOpenGLContext* cur = QOpenGLContext::currentContext();
     if (!cur || cur == ctx_) return;
+    waitRenderStart();   // 描画は vblank の少し後から（10bit のウィンドウのちらつき止め。renderDelayNs）
     const qint64 now = mono_now_ns();
     if (renderStampInit() && now - rsCalibNs_ > 1000000000LL) {   // GPU の時計と mono_now_ns の差（1 秒ごと）
         GLint64 g = 0;
@@ -522,30 +577,47 @@ void VideoEngine::noteBeforeRendering()
         rsOffsetNs_ = rsCalibNs_ - qint64(g);
     }
     if (rsQs_) cur->extraFunctions()->glDeleteQueries(1, &rsQs_);
-    rsQs_ = renderStamp();
+    if (renderStampsOn_.load()) {   // 計測はログを取っているときだけ。描画の始まり（ここまでにためたコマンドも先に GL へ出す）
+        if (w) w->beginExternalCommands();
+        rsQs_ = renderStamp();
+        if (w) w->endExternalCommands();
+    } else {
+        rsQs_ = 0;
+    }
     rsCpuBeginNs_ = now;
 }
 
-void VideoEngine::noteAfterRendering()
+// QQuickWindow::afterRendering（描画スレッド。swap の前）: このフレームの描画を全部含むフェンス（表から外した組に engine が書く前に待つ）
+//   Qt 6 の OpenGL（RHI）は描画をコマンドとしてためておき、endFrame（swap の直前）でまとめて GL に出す。afterRendering の時点では
+//   このフレームの描画はまだ GL に出ていないので、そのままフェンスを置くとフレームの描画より前に入ってすぐ通る。以前はそうなっていて、
+//   engine がまだ描画スレッドが読んでいる組（表から外したばかり）へ次のコマを書いていた（vsync オン・表示のペースで、ウィンドウの
+//   一部が抜けたり前のコマが出たりするちらつき）。beginExternalCommands でためていたコマンドを先に GL へ出させてから置く。
+//   swap の後（frameSwapped）に置くと、vsync オンではフェンスが次の vblank まで終わらず engine が待たされる（3.1 の経緯）ので使わない
+void VideoEngine::noteAfterRendering(QQuickWindow* w)
 {
+    qCDebug(lcPacing) << "afterRendering gen" << syncGen_.load();
     afterRenderNs_.store(mono_now_ns());
     QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (cur && cur != ctx_) {
-        if (rsQe_) cur->extraFunctions()->glDeleteQueries(1, &rsQe_);
-        rsQe_ = renderStamp();
-        QOpenGLExtraFunctions* f = cur->extraFunctions();
-        GLsync s = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        f->glFlush();
+    if (!cur || cur == ctx_) return;
+    if (w) w->beginExternalCommands();   // ためていたこのフレームの描画を GL へ出す
+    QOpenGLExtraFunctions* f = cur->extraFunctions();
+    if (rsQe_) { f->glDeleteQueries(1, &rsQe_); rsQe_ = 0; }
+    if (renderStampsOn_.load()) rsQe_ = renderStamp();   // 計測（CSV の rnd_*）: 描画の終わり
+    GLsync s = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    f->glFlush();
+    {
         QMutexLocker lock(&fenceMutex_);
         if (displayDoneFence_) f->glDeleteSync(displayDoneFence_);
         displayDoneFence_ = s;
     }
+    if (w) w->endExternalCommands();
 }
 
 // QQuickWindow::beforeSynchronizing（描画スレッド。sync の始め）から呼ぶ。拍の重複を避けるための sync の回数
 void VideoEngine::noteBeforeSync()
 {
-    syncGen_.fetch_add(1);
+    const quint64 g = syncGen_.fetch_add(1) + 1;
+    qCDebug(lcPacing) << "beforeSync gen" << g << "armed" << swapArmedGen_.load() << "inKick" << inKick_;
 }
 
 // engine の処理の GPU の時刻（計測）を読む。serial より古いもの（画面に出なかったコマ）は捨てる。GUI スレッド・engine のコンテキスト
@@ -592,6 +664,7 @@ void VideoEngine::deleteGpuQ(const GpuQ& q)
 void VideoEngine::onRenderThreadSwapped()
 {
     renderGen_.fetch_add(1);
+    qCDebug(lcPacing) << "frameSwapped gen" << syncGen_.load();
 
     // 計測は GUI スレッドで（front_ を書くのは sync だけなので、ここで読んでよい）
     const qint64 now   = mono_now_ns();
@@ -613,7 +686,9 @@ void VideoEngine::onRenderThreadSwapped()
 void VideoEngine::kickPresent()
 {
     if (!pending_ && !heartbeat_) return;
-    emit presentRequested();
+    emit presentRequested();   // 映像とヒストグラムの item が update()（同期の接続）
+    armSwap();                 // → 次の sync で入れ替えてよい
+    qCDebug(lcPacing) << "kick begin gen" << syncGen_.load() << "pending" << pending_ << "deferredUI" << deferredUpdate_;
     if (presentWindow_) {
         inKick_ = true;
         deferredUpdate_ = false;   // この sync で UI の変更もまとめて描く
@@ -627,6 +702,7 @@ void VideoEngine::kickPresent()
         kickSumMs_ += ms;
         if (ms > kickMaxMs_) kickMaxMs_ = ms;
         inKick_ = false;
+        qCDebug(lcPacing) << "kick end gen" << syncGen_.load() << "blocked ms" << ms;
     }
 }
 
@@ -641,6 +717,13 @@ void VideoEngine::kickPresent()
 // ==============================================================
 void VideoEngine::setHeartbeat(bool on)
 {
+    // 診断: CUDA_VIEWER_HEARTBEAT=0 で拍を使わない（出す時刻の待ち・先に裏へ描く・入れ替えの制限は残る）
+    static const bool heartbeatOff = [] {
+        const bool off = qEnvironmentVariable("CUDA_VIEWER_HEARTBEAT").trimmed() == "0";
+        if (off) qDebug() << "[VideoEngine] 拍を使わない（CUDA_VIEWER_HEARTBEAT=0。診断用）";
+        return off;
+    }();
+    if (heartbeatOff) on = false;
     if (heartbeat_ == on) return;
     heartbeat_ = on;
     lastKickNs_ = 0;
@@ -657,6 +740,27 @@ void VideoEngine::setHeartbeat(bool on)
 // swap が vblank まで止まるか（拍を打ってから swap が戻るまで ÷ 周期）。120 回ぶんの中央値で決め、変わったらログに出す
 //   止まる（0.5 以上）: ドライバの強制 vsync など。拍は swap の直後に打つ
 //   止まらない: アプリ任せ・G-SYNC・全画面の独立フリップなど。拍は次の vblank の 1ms 後に打つ（空回り止め）
+// 拍の描画を始める時刻の vblank からの遅れ。既定は周期の 25%（60Hz で 約 4.2ms）
+//   拍（sync・表と裏の入れ替え）は swap の直後に打つ（engine は裏が空いたらすぐ次のコマを描ける）が、描画スレッドが GL に描いて
+//   swap を積むのはこの時刻まで待つ（noteBeforeRendering。描画スレッドだけが待ち、GUI スレッドと engine は止まらない。
+//   どのみち描画スレッドは swap で vblank まで止まるので、その待ちを前に回すだけ）。
+//   swap が戻った直後（vblank の直後）にすぐ描いて swap を積むと、10bit のウィンドウ（R10G10B10A2。NVIDIA は 8bit と別の経路で
+//   画面合成へ渡す）で、ウィンドウの一部（ダイアログ・操作バー・ヒストグラム）が抜けた画面や前の画面が混ざって出るちらつきが
+//   起きた（8bit のウィンドウ・拍なしでは起きない）。拍そのものを遅らせると engine の描き始めも遅れ、16K 10bit で 52fps に落ちた
+//   診断: CUDA_VIEWER_RENDER_DELAY=<周期に対する %>（0〜45。0 で待たない）
+qint64 VideoEngine::renderDelayNs(double perNs)
+{
+    static const double pct = [] {
+        bool ok = false;
+        const double v = qEnvironmentVariable("CUDA_VIEWER_RENDER_DELAY").trimmed().toDouble(&ok);
+        // 上限 45%: 描画（CPU 約 2ms・GPU 約 1〜2ms）が次の vblank に間に合う範囲
+        const double p = ok ? std::clamp(v, 0.0, 45.0) : 25.0;
+        qDebug().noquote() << QString("[VideoEngine] 描画を始める時刻: vblank の %1% 後（vsync オン）%2").arg(p).arg(ok ? "（CUDA_VIEWER_RENDER_DELAY）" : "");
+        return p;
+    }();
+    return qint64(perNs * pct / 100.0);
+}
+
 void VideoEngine::noteSwapBlocking(double ratio)
 {
     swapRatioSamples_.push_back(ratio);
@@ -677,7 +781,16 @@ void VideoEngine::noteSwapBlocking(double ratio)
 
 bool VideoEngine::eventFilter(QObject* obj, QEvent* ev)
 {
+    // 診断: Ctrl+Shift+M でログに印（ちらついた瞬間を記録と突き合わせる。CUDA_VIEWER_LOG_FILE と一緒に使う）
+    if (obj == presentWindow_ && ev->type() == QEvent::KeyPress) {
+        const auto* ke = static_cast<QKeyEvent*>(ev);
+        if (ke->key() == Qt::Key_M && (ke->modifiers() & Qt::ControlModifier) && (ke->modifiers() & Qt::ShiftModifier)) {
+            qDebug().noquote() << QString("[mark] 印（t_ms = %1）").arg(logT0Ns_ > 0 ? (mono_now_ns() - logT0Ns_) / 1e6 : -1.0, 0, 'f', 1);
+            return true;
+        }
+    }
     if (obj == presentWindow_ && ev->type() == QEvent::UpdateRequest && heartbeat_ && !inKick_) {
+        qCDebug(lcPacing) << "UpdateRequest held";
         deferredUpdate_ = true;            // 次の拍で描く
         return true;
     }
@@ -932,6 +1045,7 @@ void VideoEngine::reset()
     prevVblankIdx_    = -1;
     prevVblankNs_     = 0;
     emit frameReady();
+    armSwap();                 // 表を消す sync で両方の item が描き直される
     emit histogramChanged();
 }
 
@@ -1149,6 +1263,9 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     }
     publishFrameFence();
     emit frameReady();
+    // 出してよい時刻を待たないコマ: 両方の item が frameReady で update() した → 次の sync で入れ替えてよい
+    //   （時刻を待つコマは kickPresent が armSwap する）
+    if (!waitingRelease()) armSwap();
 
     // 出してよい時刻を待つコマ: 普段は拍（swap の直後の kickPresent）が拾う。swap が来ないとき（描画が止まっていた）の保険に、
     //   時刻の 1/4 周期後にもタイマーで拾わせる（そのときまだ裏に残っていれば）
@@ -1184,7 +1301,11 @@ void VideoEngine::logGridChange(int src, double perNs) const
 bool VideoEngine::vblankGrid(qint64& vbNs, double& perNs) const
 {
     // ウィンドウがあるモニターの vblank（VblankClock）。メインと違うリフレッシュのモニターでも正しい
-    if (VblankClock::instance().grid(vbNs, perNs)) { lastGridSrc_ = 1; logGridChange(1, perNs); return true; }
+    if (VblankClock::instance().grid(vbNs, perNs)) {
+        lastGridSrc_ = 1; logGridChange(1, perNs);
+        gridAnchorNs_.store(vbNs); gridPerNs_.store(qint64(perNs));   // 描画スレッドへ（waitRenderStart）
+        return true;
+    }
     lastGridSrc_ = -1;
 #ifdef Q_OS_WIN
     static const LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
@@ -1197,7 +1318,7 @@ bool VideoEngine::vblankGrid(qint64& vbNs, double& perNs) const
     vbNs  = qint64((long long)(q / fq) * 1000000000LL + (long long)(q % fq) * 1000000000LL / fq);
     perNs = double(ti.qpcRefreshPeriod) * 1e9 / double(fq);
     const bool ok = perNs >= 3e6 && perNs <= 50e6;
-    if (ok) lastGridSrc_ = 0;
+    if (ok) { lastGridSrc_ = 0; gridAnchorNs_.store(vbNs); gridPerNs_.store(qint64(perNs)); }
     logGridChange(ok ? 0 : -1, ok ? perNs : 0);
     return ok;
 #else
@@ -1245,6 +1366,10 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
     //   swap がすぐ戻る環境（ドライバの垂直同期がアプリ任せ・G-SYNC・全画面の独立フリップなど）では、そのまま打つと
     //   「swap → すぐ sync → swap …」と空回りする。拍を打ってから周期の半分も経たずに swap が戻ったら、次の vblank の 1ms 後に打つ。
     //   swap が vblank まで止まる環境と同じく、sync は vblank の直後に 1 回になり、コマが出る vblank も揃う
+    if (g_vsync_paced && !heartbeat_) {   // 描画スレッドの待ち（waitRenderStart）が使う vblank の格子を新しくしておく
+        qint64 vb0 = 0; double per0 = 0;
+        vblankGrid(vb0, per0);
+    }
     if (heartbeat_ && syncGen_.load() == syncGenAtSwap) {
         qint64 vb = 0; double per = 0;
         const bool grid = vblankGrid(vb, per);
@@ -1310,7 +1435,9 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                                 "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
                                 "hist_gpu_ms,disp_prio\n";
                 logT0Ns_ = now;
-                qDebug() << "[VideoEngine] 表示のログ:" << path;
+                renderStampsOn_.store(true);
+                qDebug().noquote() << QString("[VideoEngine] 表示のログ: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
+                                      .arg(path).arg(now / 1e6, 0, 'f', 3);
             } else {
                 qWarning() << "[VideoEngine] 表示のログを開けません:" << path;
                 presentLogFile_.reset();
