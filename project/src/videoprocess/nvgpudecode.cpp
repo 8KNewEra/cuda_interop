@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QVariantMap>
 #include <algorithm>
+#include <cmath>
 
 extern "C" {
 #include <libavutil/hwcontext_cuda.h>
@@ -73,6 +74,10 @@ bool nvgpudecode::initialized_ffmpeg()
 {
     //最初にGPU設定
     cudaSetDevice(g_openglDeviceID);
+
+    // リング 8 段（基底は 6）。GUI がリフレッシュより速い再生でデータが揃うのを待つコマを 3 枚まで持つため（max_decode_ahead）。
+    //   勘定: 未受け取り 3 ＋ GUI の GPU 処理中 2 ＋ デコード中 1 = 6 ≦ 8
+    ringSize = 8;
 
     packet = av_packet_alloc();
     if (!packet) { Error_String = "メモリ不足（av_packet_alloc）"; return false; }
@@ -288,11 +293,13 @@ bool nvgpudecode::initialized_ffmpeg()
         //   "cuvid decode callback error" で落ちる。
         //   0 を明示するのも「追加ゼロ」という明示指示になるので外す。
         //
-        //   アプリが hw_frames を ringSize(=6) 枚保持しても、
+        //   アプリが hw_frames を ringSize(=8) 枚保持しても、
         //   既定 25 枚のプールに対しては十分余裕がある。
         //   どうしても枚数を明示したい場合は extra_hw_frames ではなく
         //   cuvid の surfaces を使うこと（extra_hw_frames とは併用しない）:
         //     av_dict_set_int(&opts, "surfaces", ringSize + 20, 0);
+        //   ★ リングを 8 段にした（GUI が 3 枚まで持つ。max_decode_ahead）ので、プールの余裕を保つため surfaces を明示する
+        av_dict_set_int(&opts, "surfaces", ringSize + 20, 0);
 
         ret = avcodec_open2(dec.codec_ctx, dec.decoder, &opts);
         av_dict_free(&opts);
@@ -651,6 +658,17 @@ void nvgpudecode::record_decode_ready()
     if (dec_sync_by_event && ringNo < (int)decode_ready_ev.size() && decode_ready_ev[ringNo]
         && cudaEventRecord(decode_ready_ev[ringNo], xfer_stream_) == cudaSuccess) {
         Frame.decode_ready = decode_ready_ev[ringNo];
+        // 揃った時刻（can_skip_for_display の見込みに使う）。前にこの段で測った分は先に拾う
+        if (!readyStamps_) readyStamps_.reset(new ReadyStamp[ringSize]);
+        harvestDataLatency();
+        ReadyStamp& st = readyStamps_[ringNo];
+        st.readyNs.store(0);
+        st.publishNs.store(mono_now_ns());
+        if (cudaLaunchHostFunc(xfer_stream_, [](void* p) { static_cast<std::atomic<int64_t>*>(p)->store(mono_now_ns()); },
+                               &st.readyNs) != cudaSuccess) {
+            cudaGetLastError();
+            st.publishNs.store(0);
+        }
     } else {
         cudaGetLastError();
         cudaStreamSynchronize(xfer_stream_);
@@ -1491,6 +1509,20 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
         mismatch_skips_ = 0;
     }
 
+    // ★ 表示に回らないコマは送らない（vsync オンのリフレッシュより速い再生で、表示の待ち行列にコマが待っているとき）。
+    //   デコードは済んでいる（HEVC は前のコマを参照するので飛ばせない）。別 GPU からの転送（圧縮を含む）・表示用 GPU での
+    //   組み立て・GUI への受け渡しを、このコマの全タイルまとめてやめ、番号と再生位置だけ進める。
+    //   以前は表示の直前（PlayerController::decode_view）で捨てていたので、捨てるコマも表示用 GPU へ流れ込み続け
+    //   （16K 10bit・4 GPU・圧縮なしで約 26GB/s）、表示の GPU の処理が vblank に間に合わずデコードの上限が 60 に下がっていた。
+    //   判断はこのスレッドが 1 コマに 1 回だけ行うので、タイルごとに割れることはない。CUDA_VIEWER_DECODE_SKIP=0 で使わない
+    if (got && can_skip_for_display()) {
+        advance_frame_no(vd[0].hw_frames[ringNo]->best_effort_timestamp);
+        ringNo++;
+        if (ringNo >= ringSize) ringNo = 0;
+        if (decode_skipped_ < 65535) ++decode_skipped_;
+        return;
+    }
+
     // ★ 下で Frame を書き換える（タイルのポインタ・番号）。転送に失敗して「前のコマを再送」するときは
     //   この写しへ戻してから送る。戻さないと、表示用 GPU のタイルは新しいコマ、別 GPU のタイルはまだ届いて
     //   いない面（圧縮転送なら展開前の面）を指したまま、前のコマの decode_ready で送ってしまう
@@ -1611,7 +1643,60 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     }
 
     stamp_frame_times();   // 表示の計測
+    Frame.decode_skipped = uint16_t(decode_skipped_);
+    decode_skipped_ = 0;
     emit send_decode_image(Frame,false,video_reverse_flag);
+    Frame.decode_skipped = 0;   // 前のコマの再送（resend_last_frame）で二重に数えない
+}
+
+// 測れた「送ってから揃うまで」を見込み（指数移動平均）に入れる
+void nvgpudecode::harvestDataLatency()
+{
+    if (!readyStamps_) return;
+    for (int i = 0; i < ringSize; i++) {
+        ReadyStamp& st = readyStamps_[i];
+        const int64_t p = st.publishNs.load(), r = st.readyNs.load();
+        if (p <= 0 || r <= 0) continue;
+        const double l = double(r - p);
+        st.publishNs.store(0);   // 拾った
+        if (l < 0 || l > 500e6) continue;
+        dataLatencyNs_ = dataLatencyNs_ > 0 ? dataLatencyNs_ * 0.8 + l * 0.2 : l;
+    }
+}
+
+// 表示に回らないコマとして送らずに捨ててよいか（publish_decode_frame）
+//   リフレッシュより速い再生では、データが表示用 GPU に揃ったコマのうち一番新しいものが、揃った後の最初の vblank の直後
+//   （表と裏の入れ替え）に裏に描かれて次に出る（PlayerController::tryPresent）。このコマのデータが揃う見込みの時刻（今 ＋ 揃うまでの
+//   時間）の後の最初の vblank より前に、次のコマのデータも揃う見込み（今 ＋ デコードの間隔 × 1.25 ＋ 揃うまでの時間 × 1.25 ＋ 1.5ms）なら、
+//   このコマはどのみち次のコマに置き換えられて出ないので送らない。収まらないかもしれなければ送る（迷ったら送る）。
+//   以前の条件（待ち行列にコマがあれば送らない）は、待っていたコマが裏に回った直後に次に出すコマが無く（新しく
+//   デコード・転送するので間に合わない）表示が 50fps に落ち、それを見たデコードの上限が等倍まで下がっていた。
+//   順方向の通常再生の流れのコマだけ。シーク直後・コマ送り / 戻し・逆再生・エンコード中・一時停止は必ず送る
+bool nvgpudecode::can_skip_for_display()
+{
+    const int64_t now = mono_now_ns();
+    if (lastPublishNs_ > 0) {   // デコードの間隔の見込み（送らなかったコマも数える。長い止まりは混ぜない）
+        const double dt = double(now - lastPublishNs_);
+        if (dt > 0 && dt < 200e6)
+            publishIntervalNs_ = publishIntervalNs_ > 0 ? publishIntervalNs_ * 0.8 + dt * 0.2 : dt;
+    }
+    lastPublishNs_ = now;
+
+    static const bool enabled = qEnvironmentVariable("CUDA_VIEWER_DECODE_SKIP").trimmed() != "0";
+    if (!enabled) return false;
+    if (!g_decode_skip_active.load(std::memory_order_acquire)) return false;
+    if (!g_display_back_busy.load(std::memory_order_acquire)) return false;   // 裏が空いている: 届けばすぐ描かれて出る
+    if (!video_play_flag.load() || video_reverse_flag.load()) return false;
+    if (seek_flag || high_res_slider_flag || go1frame_flag || back1frame_flag.load()) return false;
+    if (encode_state.load() != STATE_NOT_ENCODE) return false;
+    const int64_t per    = g_vblank_period_ns.load(std::memory_order_acquire);
+    const int64_t anchor = g_vblank_anchor_ns.load(std::memory_order_acquire);
+    if (per <= 0 || anchor <= 0 || publishIntervalNs_ <= 0) return false;
+    harvestDataLatency();
+    const int64_t readyThis = now + int64_t(dataLatencyNs_);
+    const int64_t swapAt    = anchor + int64_t(std::ceil(double(readyThis - anchor) / double(per))) * per;   // このコマが出るはずの入れ替え
+    const int64_t readyNext = now + int64_t(publishIntervalNs_ * 1.25 + dataLatencyNs_ * 1.25) + 1500000;
+    return readyNext < swapAt;
 }
 
 //高精度シーク

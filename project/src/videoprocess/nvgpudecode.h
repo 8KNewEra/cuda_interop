@@ -107,6 +107,22 @@ protected:
     // pts 不一致で publish を見送った連続回数。
     //   見送り続けると再生が止まるので、上限を超えたら警告して通す。
     int mismatch_skips_ = 0;
+    // 表示に回らないコマを送らない（g_display_queue_busy）。次に送るコマの decode_skipped に載せる
+    int  decode_skipped_ = 0;
+    int64_t lastPublishNs_ = 0;   // 前のコマを揃えた時刻（デコードの間隔の見込み）
+    double  publishIntervalNs_ = 0;   // デコードの間隔の見込み（指数移動平均）
+    bool can_skip_for_display();
+    // 送ってから表示用 GPU にデータが揃うまでの時間（転送のストリームに時刻を書く処理を積んで測る。リングの段ごと）
+    struct ReadyStamp { std::atomic<int64_t> publishNs{0}; std::atomic<int64_t> readyNs{0}; };
+    std::unique_ptr<ReadyStamp[]> readyStamps_;
+    double dataLatencyNs_ = 0;    // 指数移動平均（0 = まだ測れていない）
+    void harvestDataLatency();
+public:
+    // リング 8 段なので、リフレッシュより速い再生の最中（g_decode_skip_active）は GUI が 3 枚まで持てる
+    //   （データが揃った一番新しいコマを選ぶため。デコーダはコマ N を送る前に N-2 のデータが揃うのを待つ = 3 枚あれば
+    //   揃ったコマが必ず 1 枚ある）。それ以外（等倍・一時停止・コマ送りなど）は従来どおり 2 枚
+    int max_decode_ahead() const override { return g_decode_skip_active.load(std::memory_order_acquire) ? 3 : 2; }
+private:
     static const int kMaxMismatchSkips = 8;
 
     // 累計の不一致回数

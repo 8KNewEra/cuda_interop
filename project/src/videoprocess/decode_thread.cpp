@@ -569,14 +569,14 @@ void decode_thread::get_decode_audio()
 //   リング 6 段に対し 未受け取り ≦ 2 ＋ GUI の GPU 処理中 2 ＋ デコード中 1 = 5。上限を上げるならリングも増やすこと
 //   CUDA_VIEWER_DECODE_AHEAD=0（または 1）で従来の 1:1
 // ==============================================================
-int decode_thread::decode_ahead_limit()
+int decode_thread::decode_ahead_limit() const
 {
-    static const int n = [] {
+    static const int env = [] {
         bool ok = false;
         const int v = qEnvironmentVariableIntValue("CUDA_VIEWER_DECODE_AHEAD", &ok);
-        return ok ? std::clamp(v, 0, 2) : 2;
+        return ok ? std::clamp(v, 0, 3) : 3;
     }();
-    return n;
+    return std::min(env, max_decode_ahead());
 }
 
 bool decode_thread::can_decode_ahead() const

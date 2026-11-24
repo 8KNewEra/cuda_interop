@@ -48,6 +48,11 @@ PlayerController::PlayerController(QObject* parent)
     presentTimer_.setSingleShot(true);
     presentTimer_.setInterval(100);
     connect(&presentTimer_, &QTimer::timeout, this, [this] { tryPresent(true); });
+    // リフレッシュより速い再生: データが揃うのを見直す（docs/DECODE_CORE.md 3.6）
+    readyPollTimer_.setSingleShot(true);
+    readyPollTimer_.setInterval(1);
+    readyPollTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&readyPollTimer_, &QTimer::timeout, this, [this] { tryPresent(false); });
 
     // videoInfo / gpus の作り置きを捨てる合図（QML の接続より先に張るので、QML が読む前に進む）
     connect(this, &PlayerController::infoChanged,  this, [this] { ++infoGen_; });
@@ -961,7 +966,9 @@ void PlayerController::stop_decode_thread()
 
     // 表示のペースの待ち行列は捨てる（デコーダごと止めるので返事は要らない）
     presentTimer_.stop();
+    readyPollTimer_.stop();
     presentQueue_.clear();
+    syncDecodeSkip();
     nextIdealNs_ = 0;
     lastPresentedVNs_ = 0;
     if (engine_) engine_->setHeartbeat(false);
@@ -1054,17 +1061,20 @@ void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
 
     // ---- 表示のペース: 安定した順方向の通常再生は待ち行列へ（裏が空いたら tryPresent が次のコマを裏に描く）----
     if (updatePacing()) {
-        // リフレッシュより速い再生: 待ち行列は一番新しい 1 枚だけ（新しいコマが届いたら、まだ出していない前のコマは
-        //   upload せずに捨てて返事をする）。デコードは再生速度の刻み（fps_thread）で進み、デコーダが追いつかなければ
-        //   上限の速さで回る（vsync オフと同じ）。表示は vblank ごとに、そのとき一番新しいコマを出す
-        ++capArrivals_;                                       // デコードの速さ（notePresentedForCap）
+        // リフレッシュより速い再生: 表示は vblank ごとに「データが揃った一番新しいコマ」を出す（揃っていないコマは裏に描かない）。
+        //   それより古いコマは upload せずに捨てて返事をする。デコードは再生速度の刻み（fps_thread）で進み、デコーダが
+        //   追いつかなければ上限の速さで回る（vsync オフと同じ）。データの遅れ（約 20ms）は待ち行列の 3 枚とリング 8 段で吸収する
+        // デコーダが送らずに捨てたコマ（表示に回らないコマ。g_display_queue_busy）もデコードの速さと捨てた数に入れる
+        capArrivals_ += 1 + Frame.decode_skipped;             // デコードの速さ（notePresentedForCap）
         if (decodeCapFps_ > 0 && !capApplied_) applyDecodeCap();   // 一時停止・シークの明け: 覚えた上限を戻す
-        if (overRefresh_ && !presentQueue_.empty()) {
-            int d = 0;
-            for (const VideoFrame& old : presentQueue_) d += 1 + old.paced_dropped;
-            for (size_t i = 0; i < presentQueue_.size(); ++i) replyDecode(false);
-            presentQueue_.clear();
-            Frame.paced_dropped = uint8_t(std::min(d, 255));
+        Frame.paced_dropped = uint8_t(std::min<int>(Frame.decode_skipped, 255));
+        if (overRefresh_) {
+            // データが揃ったコマから出す。待ち行列は「揃った一番新しいコマ」とそれより新しい未着のコマ（最大 3 枚。
+            //   デコーダの先行の上限 = nvgpudecode::max_decode_ahead）。古いコマは pruneOverRefreshQueue が捨てて返事をする
+            presentQueue_.push_back(Frame);
+            pruneOverRefreshQueue();
+            tryPresent();   // 終わりに syncDecodeSkip
+            return;
         }
         if (presentQueue_.size() >= 2) {
             // デコードの先行は 2 枚までなので来ないはず。来たら古い方を捨てて枠を守る
@@ -1073,9 +1083,10 @@ void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
             replyDecode();
         }
         presentQueue_.push_back(Frame);
-        tryPresent();
+        tryPresent();   // 終わりに syncDecodeSkip
         return;
     }
+    syncDecodeSkip();
     // 待ち行列を使わない経路（一時停止・シーク・逆再生・エンコード・高速再生など）へ移るときは空ける。
     //   一時停止のコマ（pause = true）は入力テクスチャを描き直すだけなので、待っていた最後のコマを出しておく
     flushPresentQueue(pause_flag && encode_state == STATE_NOT_ENCODE);
@@ -1196,7 +1207,53 @@ bool PlayerController::updatePacing()
     }
     if (on && engine_) engine_->setPacingDiag(VideoInfo.fps * (speed() > 0 ? speed() : 1.0), decodeCapFps_, overRefresh_);
     if (!on && engine_) engine_->setPacingDiag(0, 0, false);
+    pacingOn_ = on;
+    syncDecodeSkip();
     return on;
+}
+
+bool PlayerController::frameDataReady(const VideoFrame& f)
+{
+    if (!f.decode_ready) return true;
+    const cudaError_t e = cudaEventQuery(f.decode_ready);
+    if (e == cudaSuccess) return true;
+    if (e != cudaErrorNotReady) { cudaGetLastError(); return true; }   // 調べられない: 待たずに出す（upload が GPU で待つ）
+    return false;
+}
+
+// 待ち行列のうち、データが揃った一番新しいコマより古いコマを捨てて返事をする（揃ったコマが先頭に来る）。
+//   揃ったコマが 1 枚も無ければ何も捨てない（どれが先に揃うか分からないので、新しい順に 3 枚まで残す）
+void PlayerController::pruneOverRefreshQueue()
+{
+    int r = -1;
+    for (int i = int(presentQueue_.size()) - 1; i >= 0; --i)
+        if (frameDataReady(presentQueue_[size_t(i)])) { r = i; break; }
+    auto dropFront = [this] {
+        const VideoFrame old = presentQueue_.front();
+        presentQueue_.pop_front();
+        replyDecode(false);   // 次のデコードは促さない（刻みに任せる）
+        if (!presentQueue_.empty()) {
+            const int d = presentQueue_.front().paced_dropped + 1 + old.paced_dropped;
+            presentQueue_.front().paced_dropped = uint8_t(std::min(d, 255));
+        }
+    };
+    for (int i = 0; i < r; ++i) dropFront();
+    while (presentQueue_.size() > 3) dropFront();   // 来ないはず（デコーダの先行は 3 枚まで）
+}
+
+void PlayerController::syncDecodeSkip()
+{
+    const bool active = pacingOn_ && overRefresh_ && g_vsync_paced && run_decode_thread;
+    if (active && engine_) {
+        qint64 vb = 0; double per = 0;
+        if (engine_->vblankGrid(vb, per) && per > 0) {
+            g_vblank_anchor_ns.store(vb, std::memory_order_release);
+            g_vblank_period_ns.store(int64_t(per), std::memory_order_release);
+        }
+    }
+    // 裏に出すのを待っているコマがある（engine の裏が埋まっている、または待ち行列にある）
+    g_display_back_busy.store(active && (!presentQueue_.empty() || (engine_ && !engine_->backFree())), std::memory_order_release);
+    g_decode_skip_active.store(active, std::memory_order_release);
 }
 
 
@@ -1204,12 +1261,26 @@ bool PlayerController::updatePacing()
 //   force: 裏が空かないまま 100ms 経った（最小化などで描画が止まっている）。まだ出ていないコマを上書きして進める
 void PlayerController::tryPresent(bool force)
 {
-    if (presentQueue_.empty() || !engine_ || !run_decode_thread) { presentTimer_.stop(); return; }
+    struct SkipSync { PlayerController* p; ~SkipSync() { p->syncDecodeSkip(); } } skipSync{this};   // 待ち行列が変わる
+    if (presentQueue_.empty() || !engine_ || !run_decode_thread) { presentTimer_.stop(); readyPollTimer_.stop(); return; }
     if (!engine_->backFree() && !force) {
         if (!presentTimer_.isActive()) presentTimer_.start();
         return;
     }
     presentTimer_.stop();
+
+    // リフレッシュより速い再生: データが揃ったコマが無ければ待つ（1ms おきに見直す）。揃っていないコマを裏に描くと、
+    //   表示の GPU の処理がデータを待って vblank に遅れ（入れ替えを見送って同じ絵が続き 30fps）、それを見たデコードの上限が
+    //   等倍まで下がっていた（16K 10bit・4 GPU・圧縮なしでデータが揃うのは送ってから約 19ms、多いと 29ms 後）
+    if (overRefresh_) {
+        pruneOverRefreshQueue();
+        if (presentQueue_.empty()) return;
+        if (!force && !frameDataReady(presentQueue_.front())) {
+            if (!readyPollTimer_.isActive()) readyPollTimer_.start();
+            return;
+        }
+        readyPollTimer_.stop();
+    }
 
     const qint64 now = mono_now_ns();
     qint64 vb = 0; double per = 0;
@@ -1239,7 +1310,7 @@ void PlayerController::tryPresent(bool force)
         //   待ち行列の一番新しいコマ（decode_view が 1 枚だけにしている）を出す
         V = Vmin;
         if (lastPresentedVNs_ > 0) V = std::max(V, lastPresentedVNs_ + iper);
-        dropped = presentQueue_.front().paced_dropped;
+        dropped = presentQueue_.front().paced_dropped;   // 先頭 = 揃った一番新しいコマ（pruneOverRefreshQueue）
     } else {
         if (nextIdealNs_ == 0) {
             // 起点 = 届いた時刻 ＋ 遅延（1 コマ、ただし 25ms か 2 コマの短い方以上）。待ち行列は 2 コマまでなので長くしすぎない
@@ -1435,6 +1506,7 @@ void PlayerController::applyDecodeCap()
 void PlayerController::flushPresentQueue(bool showNewest)
 {
     presentTimer_.stop();
+    readyPollTimer_.stop();
     // 表示のペースを抜ける（一時停止・シーク・逆再生・エンコードなど）: 刻みの上限を外す（覚えた値は残し、再生に戻ったら使う）
     if (capApplied_ && fpsstream) {
         fpsstream->change_speed(VideoInfo.fps * g_AppSettings.video_speed_ratio);
@@ -1444,7 +1516,7 @@ void PlayerController::flushPresentQueue(bool showNewest)
     if (engine_) engine_->setHeartbeat(false);   // 拍をやめる（止めていた UI の更新を描く）
     nextIdealNs_ = 0;
     lastPresentedVNs_ = 0;
-    if (presentQueue_.empty()) { flushDeferredUi(); return; }
+    if (presentQueue_.empty()) { syncDecodeSkip(); flushDeferredUi(); return; }
     if (showNewest && engine_ && run_decode_thread) {
         const VideoFrame f = presentQueue_.back();
         showFrame(f);
@@ -1453,6 +1525,7 @@ void PlayerController::flushPresentQueue(bool showNewest)
     }
     for (size_t i = 0; i < presentQueue_.size(); ++i) replyDecode(false);   // 待ち行列を使わない経路へ移るので刻みに戻す
     presentQueue_.clear();
+    syncDecodeSkip();
     flushDeferredUi();
 }
 

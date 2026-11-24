@@ -111,8 +111,10 @@ sequenceDiagram
 
 - `processFrame` を呼んでよいのは刻み（再生タイマー、またはエンコード中の自己駆動）と `receve_decode_flag` の再投入だけ。
   1 表示フレームに 2 回デコードするとリングを追い越し、GUI が変換中の面を上書きする。
-- **先行**: 順方向の通常再生だけ、GUI の未受け取り（`inflight_frames`）が 2 未満なら受け取りを待たずに次の刻みでもデコードする
-  （`can_decode_ahead`、`CUDA_VIEWER_DECODE_AHEAD=0` で 1:1）。一時停止はボタンより 1 コマ後で止まる。
+- **先行**: 順方向の通常再生だけ、GUI の未受け取り（`inflight_frames`）が上限未満なら受け取りを待たずに次の刻みでもデコードする
+  （`can_decode_ahead`）。上限 = `decode_ahead_limit()` = min(`CUDA_VIEWER_DECODE_AHEAD`（既定 3、0〜3）, `max_decode_ahead()`)。
+  `max_decode_ahead()` は既定 2、NVDEC はリフレッシュより速い再生の最中（`g_decode_skip_active`）だけ 3（3.6。リング 8 段）。
+  `CUDA_VIEWER_DECODE_AHEAD=0`（または 1）で 1:1。一時停止はボタンより 1 コマ後で止まる。
 - **表示のペース（QML 版）**: 安定した順方向の通常再生は、GUI が受け取ったコマをすぐ出さず、vblank に合わせて出したときに返事をする（3.6）。
 - **エンコード中**: タイマーを切り、「1 枚受け取ったら 1 枚デコード」で自己駆動（`receve_decode_flag` の `self_drive`）。先行しない。
 - **シーク**: スライダー・1 コマ送り / 戻し・高精度シークは `high_res_seek_frame`（経路ごと）。重い間は `heavy_process_signal(false)` で操作を止める。
@@ -123,11 +125,12 @@ sequenceDiagram
 
 | `src_mode` | 送り手 | 中身 |
 |---|---|---|
-| `SRC_NV12_TILE` | nvgpudecode | タイルごとの `d_y / d_uv / pitch`（NV12 か P010）、`tile_count`・`tile_w`・`tile_h`、`decode_ready`（GPU の完了イベント）、圧縮転送の `tile_packed[] / packed_delta` |
+| `SRC_NV12_TILE` | nvgpudecode | タイルごとの `d_y / d_uv / pitch`（NV12 か P010）、`tile_count`・`tile_w`・`tile_h`、`decode_ready`（GPU の完了イベント）、圧縮転送の `tile_packed[] / packed_delta`、表示に回らないとして送らなかった前のコマ数 `decode_skipped`（3.6） |
 | `SRC_YUV_PLANE` | cpudecode / avidecode | `d_plane[3] / plane_pitch[3]`、`plane_format`（`YUVFMT_*`）、10bit BE の `plane_is_be` |
 
-- ポインタの有効期間は、送り手のリングが一周するまで（NVDEC: `hw_frames` 6 段、CPU 系: `YuvPlaneRing` 3 面）。
-- 同時に使うのは「GUI の未受け取り ≦ 2 ＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）＋ デコード中 1 = 5」で、6 段に収まる。
+- ポインタの有効期間は、送り手のリングが一周するまで（NVDEC: `hw_frames` 8 段、CPU 系: `YuvPlaneRing` 3 面）。
+- 同時に使うのは「GUI の未受け取り ≦ 先行の上限 ＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）＋ デコード中 1」。
+  NVDEC は 3 ＋ 2 ＋ 1 = 6 で 8 段に収まる（cuvid の `surfaces` = リング ＋ 20）。CPU 系は先行 2 のまま。
   リングや先行の上限を変えるときはこの式を守る（NVDEC のリングを増やすなら cuvid の `surfaces` も）。
 
 ### 3.4 音声
@@ -180,6 +183,7 @@ sequenceDiagram
     swap が戻る。そのまま打つと「swap → すぐ sync → swap …」と空回りするので、次の vblank の 1ms 後に打つ（`heartbeatTimer_`。空回り止め）。
     swap が vblank まで止まる環境と同じく sync は vblank の直後に 1 回になり、コマが出る vblank も揃う。どちらの環境かは拍から swap が
     戻るまでの時間の中央値（120 回ぶん）で決め、変わったらログに出す（`noteSwapBlocking`）。
+    【既定では使わない（`CUDA_VIEWER_RENDER_DELAY` の既定 0）。ちらつきの原因は GPU の処理が終わっていないコマを出していたことで、`syncFront` で対処した（IMG_PROCESS_CORE.md 3.3）。以下は原因が分かる前の対症療法の記録で、最後の整理で消す】
     描画は vblank の直後ではなく、周期の 25% 後から始める（`renderDelayNs`。60Hz で 約 4.2ms。vsync オンのときだけ、拍かどうかは問わない）。
     拍（sync・表と裏の入れ替え）は swap の直後のまま打ち、描画スレッドだけが `beforeRendering` で待つ（`waitRenderStart`。
     今の時刻が一番近い vblank の 0.5ms 前〜25% 後なら 25% 後まで。高分解能の待機タイマー。vblank の格子は GUI スレッドの `vblankGrid` が渡す）。
@@ -245,10 +249,33 @@ sequenceDiagram
     （vsync ではなく GPU 待ち。swap interval 0 でも同じ）し、その間に届いた 2 コマを続けて upload して 1 枚目が出ないまま上書きされ、
     無駄な変換で GPU がさらに重くなって画面に出るのは 60fps に張り付いていた（HUD の描画 fps 約 120 は upload の数）。
 - **リフレッシュより速い再生**（1 コマが vblank の 0.95 倍より短い）は理想の時刻を使わない。**デコードは再生速度の刻み**（`fps_thread`）に
-  任せ、デコーダが追いつかなければその上限の速さで回る（vsync オフと同じ進み方）。表示は vblank ごとに、そのとき一番新しいコマを 1 枚出す。
-  - 待ち行列は 1 枚だけ。新しいコマが届いたら、まだ出していない前のコマは upload せずに捨てて返事をする（`decode_view`。返事は
-    次のデコードを促さない = 刻みに任せる。促すと再生速度より速くデコードしてしまう）。リングの勘定（未受け取り ≦ 2）は変わらない。
-    CSV の `dropped` は、このコマの前に捨てた数。
+  任せ、デコーダが追いつかなければその上限の速さで回る（vsync オフと同じ進み方）。表示は vblank ごとに、そのとき**データが揃った**
+  一番新しいコマを 1 枚出す。
+  - **データが揃ったコマだけを出す**: 待ち行列は「揃った一番新しいコマ」とそれより新しい未着のコマ（最大 3 枚 = 先行の上限）。
+    揃ったかは `decode_ready` を待たずに調べる（`PlayerController::frameDataReady` = `cudaEventQuery`）。それより古いコマは upload せずに
+    捨てて返事をする（`pruneOverRefreshQueue`。返事は次のデコードを促さない = 刻みに任せる。促すと再生速度より速くデコードしてしまう）。
+    裏が空いても揃ったコマが無ければ 1ms おきに見直す（`readyPollTimer_`）。CSV の `dropped` は、このコマの前に捨てた数（デコーダが送らずに
+    捨てた数を含む）。
+    - 以前は一番新しいコマを揃ったかどうかによらずすぐ裏に描いていた。16K 10bit・4 GPU・圧縮なしではデータが揃うのが送ってから約 19ms
+      （多いと 29ms）後で、表示の GPU の処理がデータを待って vblank に遅れ（表示側の揃うまで待つ仕組み（IMG_PROCESS_CORE）が同じ絵を続けて出す）、
+      それを見たデコードの上限が等倍まで下げていた。遅れを待ち行列の 3 枚で吸収し、揃ったものから出す。
+  - **表示しないコマを送らない**: 一番新しいコマを出す方式で、どのみち次のコマに置き換えられて出ないコマは、デコーダが別 GPU からの転送
+    （圧縮を含む）・表示用 GPU での組み立て・GUI への受け渡しをせずに捨て、番号と再生位置だけ進める（`nvgpudecode::publish_decode_frame` /
+    `can_skip_for_display`。デコード自体は続ける。HEVC は前のコマを参照するため）。
+    - 判断: このコマのデータが揃う見込みの時刻（今 ＋ データの遅れ）の次の vblank に、次のコマのデータが揃う見込み（今 ＋（デコードの間隔 ＋
+      データの遅れ）× 1.25 ＋ 1.5ms）が間に合うなら、このコマは次のコマに置き換えられて出ないので送らない。間に合わないかもしれなければ送る。
+      データの遅れは送ってから `decode_ready` までの時間（`record_decode_ready` が `cudaLaunchHostFunc` で揃った時刻を書き、`harvestDataLatency`
+      が指数移動平均にする）。デコードの間隔も指数移動平均。
+      表示の裏が空いている（`g_display_back_busy` が偽。届けばすぐ描かれて必ず出る）ときも送る。
+    - GUI が書く値（`PlayerController::syncDecodeSkip`。待ち行列・裏の状態が変わるたび）: `g_decode_skip_active`（vsync オンの
+      リフレッシュより速い再生の最中）、`g_display_back_busy`、`g_vblank_anchor_ns / g_vblank_period_ns`（vblank の格子）。
+    - 捨てた数は次に送るコマの `VideoFrame::decode_skipped` に載せ、デコードの速さ（上限の判断）と `dropped` に足す。
+    - 以前は表示の直前で捨てていたので、捨てるコマも表示用 GPU へ流れ込み続け（16K 10bit・4 GPU・圧縮なしで約 26GB/s）、表示の GPU の処理が
+      vblank に間に合わずデコードの上限が 60 に下がっていた（進み 71.5 → 60 コマ/秒）。
+    - 最初に入れた条件（待ち行列にコマがあれば送らない）は、待っていたコマが裏に回った直後に次に出すコマが無く（新しくデコード・転送するので
+      間に合わない）表示が 50fps に落ち、それを見たデコードの上限が等倍まで下げていた。
+    判断はデコードのスレッドが 1 コマに 1 回だけ行うので、タイルごとに割れない。シーク直後・コマ送り / 戻し・逆再生・エンコード中・一時停止・
+    vsync オフは必ず送る。`CUDA_VIEWER_DECODE_SKIP=0` で使わない（診断用）。
   - 再生の速さ = min(選んだ再生速度, デコーダの上限)。表示はリフレッシュの速さ（60Hz なら 60fps）。1 vblank に進むコマ数は
     揃わない（8K 120fps の 2 倍速でデコード約 150fps なら 2 と 3 が混ざる）。動きの速さが揃うことより、選んだ再生速度
     （届かなければデコーダの上限）で回ることを優先する。
@@ -485,7 +512,7 @@ decode_thread::processFrame
 
 - 別 GPU の cuvid は、その GPU の FFmpeg デバイスコンテキスト（`primary_ctx=1`、`remote_hw_ctx`）で開く。
   Runtime API と同じ primary context なので、Runtime のイベントで順序を取れる。
-- 転送の準備（`alloc_remote_tile`）はそのタイルの最初のコマで行う。転送先リングは `hw_frames` と同じ段数（`ringSize` = 6）。
+- 転送の準備（`alloc_remote_tile`）はそのタイルの最初のコマで行う。転送先リングは `hw_frames` と同じ段数（`ringSize` = 8）。
   書く前に engine がその枠を読み終えたのを待つ（5.3 の `wait_slot_consumed`）。
 
 ### 8.5 転送
@@ -566,8 +593,8 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 
 ### 8.7 同期とバッファの関係（壊さないための条件）
 
-- `hw_frames` / `r_y` / `r_uv` / 詰めたまま渡す展開先のリング（6 段。`ringNo` で同じ段を使う）: 同時に使うのは GUI の未受け取り ≦ 2 ＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）
-  ＋ デコード中 1 = 5。先行の上限を上げるならリングも増やす。超えるとログに `RING OVERRUN`（防ぐ仕組みは無い）。
+- `hw_frames` / `r_y` / `r_uv` / 詰めたまま渡す展開先のリング（8 段。`ringNo` で同じ段を使う）: 同時に使うのは GUI の未受け取り ≦ 3（先行の上限）＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）
+  ＋ デコード中 1 = 6。先行の上限を上げるならリングも増やす。超えるとログに `RING OVERRUN`（防ぐ仕組みは無い）。
 - メインメモリの枠（`kStage` = 3）: 再利用は前回の取り込み完了（`h2d_ev_[s]`）を待つ（圧縮なしは別 GPU の既定ストリーム、
   圧縮ありは組のストリームで待つ）。
 - 圧縮ありの別 GPU 側: 組 k を使う前に、既定ストリームに組 k の前回の完了（`k.done`）を待たせる。
@@ -576,7 +603,8 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 
 ### 8.8 デコードの先行（decode_thread）
 
-- 順方向の通常再生だけ、GUI の未受け取り（`inflight_frames`）が 2 未満なら受け取りを待たずに次の刻みでもデコードする。
+- 順方向の通常再生だけ、GUI の未受け取り（`inflight_frames`）が上限（`decode_ahead_limit()`。通常 2、NVDEC のリフレッシュより速い再生で 3）
+  未満なら受け取りを待たずに次の刻みでもデコードする。
   1:1 だと 1 コマの周期が「デコード待ち ＋ GUI の受け取り・描画」の合計になる。
 - エンコード中・一時停止・逆再生・コマ送り・シークでは使わない。一時停止はボタンより 1 コマ後で止まる（コマ送り・戻しは正確に ±1）。
 - `CUDA_VIEWER_DECODE_AHEAD=0`（または 1）で従来の 1:1。
@@ -605,7 +633,7 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 | 重み | `GPUInfo::decode_weight`、ini の GPU グループ `decode_weight` |
 | 転送の圧縮 | `g_AppSettings.decode_xfer_codec`（`none` / `ans` / `cascaded` / `bitcomp`、既定 `ans`）、ini `Decode/xfer_codec` |
 | 差分 | `g_AppSettings.decode_xfer_delta`（既定 true）、ini `Decode/xfer_delta` |
-| `CUDA_VIEWER_DECODE_AHEAD` | 0 / 1 でデコードの先行を切る |
+| `CUDA_VIEWER_DECODE_AHEAD` | デコードの先行の上限（既定 3、0〜3。経路ごとの上限 `max_decode_ahead()` との小さい方）。0 / 1 で切る |
 
 ### 8.11 実測
 
@@ -664,5 +692,4 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 
 - タイルの割り振りをビットレート（デコードの重さの目安）で均す（NVDEC の偏り対策。計算上 約 235fps）
 - デコード設定で「受け持ちタイル数 < NVDEC の基数」の GPU に注意を出す
-- 高 fps 再生のときだけ先行 2 コマ（リング 8 段が必要。等倍では音ズレが目立つので条件付きで）
 - 前処理を 2 次元の予測にして圧縮率を上げる（取り込みが軽くなる）

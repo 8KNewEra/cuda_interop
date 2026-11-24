@@ -259,7 +259,9 @@ protected:
     std::atomic<int> inflight_frames{0};
 
     // デコードの先行（GUI の未受け取りが上限未満なら次へ進む）
-    static int decode_ahead_limit();
+    //   上限 = min(CUDA_VIEWER_DECODE_AHEAD, max_decode_ahead())。リングの勘定: 未受け取り ＋ GUI の GPU 処理中 2 ＋ デコード中 1 ≦ ringSize
+    int decode_ahead_limit() const;
+    virtual int max_decode_ahead() const { return 2; }   // リング 6 段の経路（CPU・AVI）
     bool can_decode_ahead() const;
 };
 

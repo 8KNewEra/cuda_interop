@@ -294,6 +294,14 @@ private:
     qint64  lastPresentedVNs_ = 0;      // 最後に裏に描いたコマを出す vblank（同じ vblank に 2 枚出さない）
     // リフレッシュより速い再生（目標 fps > 画面のリフレッシュ）: デコードは刻みに任せ、vblank ごとに一番新しいコマを 1 枚出す
     bool    overRefresh_ = false;
+    bool    pacingOn_ = false;          // 最後の updatePacing の結果
+    // 表示に回らないコマをデコーダが送らずに捨ててよいか（g_display_queue_busy）を今の状態に合わせる
+    //   vsync オンのリフレッシュより速い再生で、待ち行列にまだ出していないコマがあるとき true
+    void    syncDecodeSkip();
+    // リフレッシュより速い再生: データが表示用 GPU に揃ったコマだけを出す候補にする（docs/DECODE_CORE.md 3.6）
+    static bool frameDataReady(const VideoFrame& f);   // decode_ready を待たずに調べる（無ければ揃っている）
+    void    pruneOverRefreshQueue();                   // 揃った一番新しいコマより古いコマを捨てる（新しい未着のコマは残す）
+    QTimer  readyPollTimer_;                           // 揃っていないコマしか無いとき 1ms おきに見直す
     // その間のデコードの上限（表示を落とさないための余裕。notePresentedForCap）
     double  decodeCapFps_ = 0;          // 刻みの上限（0 = 選んだ再生速度のまま）
     qint64  capTargetDurNs_ = 0;        // 上限を決めたときの選んだ再生速度の 1 コマ（変わったら取り直す）

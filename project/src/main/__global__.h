@@ -27,6 +27,16 @@ inline int     g_vsync_swap_interval = 1;
 inline bool    g_vsync_paced         = true;
 inline QString g_vsync_text;            // 動画情報・ログ用（例「オン（ドライバ: アプリの設定 → 既定）」）
 
+// 表示に回らないコマを表示用 GPU へ送らない（docs/DECODE_CORE.md 3.6「表示しないコマを送らない」）
+//   PlayerController（GUI）が書き、デコードのスレッド（nvgpudecode::can_skip_for_display）が読む。
+//   g_decode_skip_active: vsync オンのリフレッシュより速い再生（一番新しいコマを出す）の最中
+//   g_display_back_busy : 表示の裏に出すのを待っているコマがある（空いていれば次に届いたコマはすぐ裏に描かれて必ず出る）
+//   g_vblank_anchor_ns / g_vblank_period_ns: vblank の格子（mono_now_ns の時計）
+inline std::atomic<bool>    g_decode_skip_active{false};
+inline std::atomic<bool>    g_display_back_busy{false};
+inline std::atomic<int64_t> g_vblank_anchor_ns{0};
+inline std::atomic<int64_t> g_vblank_period_ns{0};
+
 // fps_thread が最後に刻んだ時刻（mono_now_ns。decode_thread がフレームに写す。表示の計測用）
 inline std::atomic<int64_t> g_last_tick_ns{0};
 #define STATE_NOT_ENCODE 0
@@ -477,6 +487,7 @@ struct VideoFrame {
     int64_t t_wake_ns         = 0;   // 表示のペース: 実際に upload を始めた時刻（presentTick。swap 待ちの延長の後）
     uint8_t pend_waits        = 0;   // 表示のペース: 前のコマの swap 待ちで 1ms 延ばした回数
     uint8_t paced_dropped     = 0;   // 表示のペース: このコマを出す前に、同じ vblank に重なって upload せず捨てたコマの数
+    uint16_t decode_skipped   = 0;   // このコマの前に、デコーダが表示に回らないとして送らずに捨てたコマの数（g_display_queue_busy）
 };
 
 //UI表示CPUダウンロード用

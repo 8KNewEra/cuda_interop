@@ -798,7 +798,9 @@ void VideoEngine::setHeartbeat(bool on)
 // swap が vblank まで止まるか（拍を打ってから swap が戻るまで ÷ 周期）。120 回ぶんの中央値で決め、変わったらログに出す
 //   止まる（0.5 以上）: ドライバの強制 vsync など。拍は swap の直後に打つ
 //   止まらない: アプリ任せ・G-SYNC・全画面の独立フリップなど。拍は次の vblank の 1ms 後に打つ（空回り止め）
-// 拍の描画を始める時刻の vblank からの遅れ。既定は周期の 25%（60Hz で 約 4.2ms）
+// 拍の描画を始める時刻の vblank からの遅れ。既定は 0（待たない）。診断用に残している（最後の整理で消す予定）
+//   ちらつきの本当の原因は、GPU の処理が終わっていないコマを表に入れて vblank に遅れて出していたこと（syncFront で対処）。
+//   以下はその原因が分かる前に入れた対症療法の経緯
 //   拍（sync・表と裏の入れ替え）は swap の直後に打つ（engine は裏が空いたらすぐ次のコマを描ける）が、描画スレッドが GL に描いて
 //   swap を積むのはこの時刻まで待つ（noteBeforeRendering。描画スレッドだけが待ち、GUI スレッドと engine は止まらない。
 //   どのみち描画スレッドは swap で vblank まで止まるので、その待ちを前に回すだけ）。
@@ -812,7 +814,7 @@ qint64 VideoEngine::renderDelayNs(double perNs)
         bool ok = false;
         const double v = qEnvironmentVariable("CUDA_VIEWER_RENDER_DELAY").trimmed().toDouble(&ok);
         // 上限 45%: 描画（CPU 約 2ms・GPU 約 1〜2ms）が次の vblank に間に合う範囲
-        const double p = ok ? std::clamp(v, 0.0, 45.0) : 25.0;
+        const double p = ok ? std::clamp(v, 0.0, 45.0) : 0.0;   // 既定は待たない（原因は vblank に遅れるコマを出していたこと。syncFront で対処済み）
         qDebug().noquote() << QString("[VideoEngine] 描画を始める時刻: vblank の %1% 後（vsync オン）%2").arg(p).arg(ok ? "（CUDA_VIEWER_RENDER_DELAY）" : "");
         return p;
     }();
