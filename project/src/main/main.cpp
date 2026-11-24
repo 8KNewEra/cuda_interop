@@ -23,6 +23,7 @@
 #include <QQuickWindow>
 #include <QQuickStyle>
 #include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QDebug>
 #include <cstring>
 #include <algorithm>
@@ -184,7 +185,15 @@ static int runQmlUi(QApplication& app)
                 eng->noteBeforeSync();
         }, Qt::DirectConnection);
         // swap したことを engine に伝える（描画スレッド。表示の計測と拍）
+        // 診断: CUDA_VIEWER_SWAP_FINISH=1 で swap の直後にこのウィンドウの GPU の仕事が終わるまで待つ（glFinish）。
+        //   ドライバの待ち行列（PresentMon の MsUntilDisplayed 約 60ms）を 1 枚に抑えたとき、重い処理（ガウシアン 9x9）での
+        //   UI のちらつきが消えるかを見る。最後のリファクタで外すか、本実装に置き換える
+        static const bool swapFinish = qEnvironmentVariableIntValue("CUDA_VIEWER_SWAP_FINISH") == 1;
+        if (swapFinish) qDebug() << "[diag] CUDA_VIEWER_SWAP_FINISH=1: swap の直後に glFinish";
         QObject::connect(window, &QQuickWindow::frameSwapped, window, [] {
+            if (swapFinish) {
+                if (QOpenGLContext* c = QOpenGLContext::currentContext()) c->functions()->glFinish();
+            }
             if (VideoEngine* eng = VideoEngine::instance())
                 eng->onRenderThreadSwapped();
         }, Qt::DirectConnection);
@@ -203,9 +212,19 @@ static int runQmlUi(QApplication& app)
             if (VideoEngine* eng = VideoEngine::instance())
                 eng->noteBeforeRendering(window);
         }, Qt::DirectConnection);
+        // 診断: CUDA_VIEWER_PRESWAP_FINISH=1 で swap の前に、このフレームの描画が GPU で終わるまで待つ（glFinish）。
+        //   ちらつきが「描き終わる前の絵（映像だけ描いてパネルがまだ）が画面に出ている」なら消えるはず
+        //   （OpenGL を DXGI のスワップチェーン経由で出す経路で、描画の完了を待たずに出している疑い）。最後のリファクタで外す
+        static const bool preSwapFinish = qEnvironmentVariableIntValue("CUDA_VIEWER_PRESWAP_FINISH") == 1;
+        if (preSwapFinish) qDebug() << "[diag] CUDA_VIEWER_PRESWAP_FINISH=1: swap の前に glFinish";
         QObject::connect(window, &QQuickWindow::afterRendering, window, [window] {
             if (VideoEngine* eng = VideoEngine::instance())
                 eng->noteAfterRendering(window);
+            if (preSwapFinish) {
+                window->beginExternalCommands();   // ためていたこのフレームの描画を GL へ出させる
+                if (QOpenGLContext* c = QOpenGLContext::currentContext()) c->functions()->glFinish();
+                window->endExternalCommands();
+            }
         }, Qt::DirectConnection);
 
 #ifdef CUDA_VIEWER_DISPLAY_VERIFY
