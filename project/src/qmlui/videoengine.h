@@ -161,13 +161,24 @@ public:
     // 実際の vblank の格子。vbNs = 直近の vblank の時刻（mono_now_ns と同じ物差し）、perNs = 周期。取れなければ false
     bool   vblankGrid(qint64& vbNs, double& perNs) const;   // ウィンドウのモニター（VblankClock）→ 測れなければ DWM
     // 裏が空いているか（前に描いたコマがもう表に入った）。空いていないうちに upload すると、まだ出ていないコマを上書きする
-    bool   backFree() const { return !pending_; }
+    // 裏が空いている（前のコマが表に入った）。診断 CUDA_VIEWER_UPLOAD_AFTER_RENDER=1 では、表に入れた sync の描画を
+    //   GL へ出し終えるまで（noteAfterRendering）空いていないことにする（次のコマの重い処理を、この vblank のウィンドウの描画より後に積む）
+    bool   backFree() const { return !pending_ && !backRenderPending_.load(); }
+    static bool uploadAfterRender();
+    static int  procBands();       // 診断 CUDA_VIEWER_PROC_BANDS
+    // 描画スレッドが swap している最中（afterRendering の終わり〜frameSwapped）。この間 engine は GL を呼ばない
+    //   （swap の排他。docs/IMG_PROCESS_CORE.md）。GUI スレッドは upload をこの間は見送り、swapReturned で見直す
+    bool swapInProgress() const { return inSwap_.load(std::memory_order_acquire); }
+    static bool swapExclusive();
     // 裏のコマが出してよい時刻を待っているか（その間は item を描き直させない。時刻になったら kickPresent が描かせる）
     bool   waitingRelease() const { return pending_ && releaseAtNs_ > mono_now_ns(); }
     // 次の upload / rerender で描くコマを出してよい時刻（mono_now_ns。0 = すぐ）。1 回の描画で使い捨て
     void   setNextRelease(qint64 releaseAtNs) { nextReleaseNs_ = releaseAtNs; }
     // upload にかかる CPU の時間の移動平均（ms。表示のペースが「今から間に合う vblank」を見積もる）
     double uploadCpuMs() const { return uploadCpuEmaMs_; }
+    // upload を始めてから、そのコマの GPU の処理（変換・フィルタ・ヒストグラム）が終わるまで（ms。画面に出たコマの直近 32 枚の最大。
+    //   測れていなければ -1）。計測（CSV の ready_lat_ms）。表示のペースには使っていない（docs/IMG_PROCESS_CORE.md）
+    double readyLatencyMs() const { return readyLatMaxMs_; }
     // 映像を出すウィンドウ（main.cpp が渡す）
     void   setPresentWindow(QQuickWindow* w);   // kickPresent の UpdateRequest の宛先。拍の間の UpdateRequest をここで止める
     // 拍（表示のペースの最中だけ）: ウィンドウの UpdateRequest を止め、swap の直後に 1 回だけ sync する（videoengine.cpp）
@@ -193,6 +204,7 @@ signals:
     //   swapMaxMs = 前のコマからの swap の最長、guiLagMs = swap の通知が GUI スレッドに届くまでの最長
     void framePresented(qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs);
     void backFreed();                 // 裏のコマが表に入り、裏が空いた（描画スレッドから出る。受け手は Queued）
+    void swapReturned();              // 描画スレッドの swap が戻った（GUI スレッド。onFrameSwapped の終わり）
     void presentRequested();          // 出してよい時刻を待つコマがある。VideoItem / HistogramItem は update する
     void histogramChanged();
     void pickUpdated();               // スポイトの値が新しいフレームの分に更新された
@@ -460,10 +472,18 @@ private:
     static qint64 renderDelayNs(double perNs);   // 描画を始める時刻の vblank からの遅れ（vsync オン）
     mutable std::atomic<qint64> gridAnchorNs_{0}, gridPerNs_{0};   // vblank の格子（vblankGrid が書き、描画スレッドの waitRenderStart が読む）
     void waitRenderStart();                      // 描画スレッド（noteBeforeRendering）
+    std::atomic<bool> inSwap_{false};             // 描画スレッドが swap している最中（swap の排他）
+    bool renderHoldsSwap_ = false;               // 描画スレッドだけが触る（swap の排他の錠を持っている）
     bool renderHoldsGlSerial_ = false;           // 描画スレッドだけが触る（CUDA_VIEWER_GL_SERIALIZE の診断）
     double diagTargetFps_ = 0, diagCapFps_ = 0;
     bool   diagOver_ = false;
     double uploadCpuEmaMs_ = 2.0;
+    std::atomic<bool> backRenderPending_{false};   // 表に入れた sync の描画をまだ GL へ出していない（診断 UPLOAD_AFTER_RENDER）
+    static constexpr int kReadyLatN = 32;
+    double readyLat_[kReadyLatN] = {};
+    int    readyLatCount_ = 0, readyLatPos_ = 0;
+    double readyLatMaxMs_ = -1.0;
+    void   noteReadyLatency(double ms);
     // GUI スレッドが止まった所の計測（CSV）。前のコマが出てからこのコマが出るまで
     double upWaitMs_ = -1, upMapMs_ = -1;   // 今の upload の分（FBO_Rendering が rendered_ に移す）
     double kickMaxMs_ = 0, kickSumMs_ = 0;  // kickPresent の sync で止まった時間

@@ -62,6 +62,43 @@ struct EngineGlSerialLock {   // engine（GUI スレッド）の GL の処理の
 };
 }
 
+// swap の排他: 描画スレッドの swap（afterRendering の終わり〜frameSwapped）と、engine（GUI スレッド）の GL の処理を重ねない。
+//   threaded の描画で、描画スレッドが swap（NVIDIA の OpenGL を DXGI のスワップチェーン経由で出す経路）している最中に engine が
+//   GL を呼ぶと、重い処理（16K のガウシアン 9x9）のときに UI の上に映像が重なる絵が出ていた（ちらつき）。
+//   切り分け: basic（1 スレッド）と CUDA_VIEWER_GL_SERIALIZE=2（swap も含めて交互）で消え、=1（描画だけ交互）では消えない。
+//   GPU の負荷・GL を積む順番（帯に分ける・upload を遅らせる）・ドライバの待ち行列（glFinish）では変わらなかった。
+//   また swap 中の engine の GL は vblank まで（約 16ms）止められていた（CSV の up_fbo_ms の 16ms）。
+//   GUI スレッドは swap の最中に upload を始めない（PlayerController::tryPresent が swapReturned まで見送る）ので、
+//   錠で待つのは描画スレッドが engine の upload（約 0.5ms）を待つ側だけ。vsync オンだけ。CUDA_VIEWER_SWAP_EXCLUSIVE=0 で切る（診断）
+static QRecursiveMutex s_swapMutex;
+bool VideoEngine::swapExclusive()
+{
+    static const bool on = [] {
+        bool ok = false;
+        const int v = qEnvironmentVariableIntValue("CUDA_VIEWER_SWAP_EXCLUSIVE", &ok);
+        const bool r = !(ok && v == 0);
+        if (!r) qDebug() << "[VideoEngine] swap の排他を使わない（CUDA_VIEWER_SWAP_EXCLUSIVE=0。診断用）";
+        return r;
+    }();
+    return on && g_vsync_paced;
+}
+namespace {
+struct EngineSwapLock {   // engine（GUI スレッド）の GL の処理の間。描画スレッドの swap が終わるまで待つ（普通は待たない）
+    bool held = false;
+    EngineSwapLock() {
+        if (!VideoEngine::swapExclusive()) return;
+        held = s_swapMutex.tryLock(100);   // 描画スレッドが止まっていても固まらない
+        if (!held) {
+            static int warned = 0;
+            if (warned++ < 3) qWarning() << "[VideoEngine] swap の排他: 100ms 待っても swap が終わらないので進める";
+        }
+    }
+    ~EngineSwapLock() { if (held) s_swapMutex.unlock(); }
+    EngineSwapLock(const EngineSwapLock&) = delete;
+    EngineSwapLock& operator=(const EngineSwapLock&) = delete;
+};
+}
+
 VideoEngine* VideoEngine::s_instance = nullptr;
 
 // 画像保存の形式（GLWidget の同名関数と同じ）
@@ -530,7 +567,8 @@ bool VideoEngine::syncFront()
     pending_ = false;
     qCDebug(lcPacing) << "syncFront SWAP gen" << syncGen_.load() << "frame" << front_.shown.frameNo
                       << "tex" << front_.dispTex << "backFreeFence" << (backFreeFence_ != nullptr);
-    emit backFreed();          // 描画スレッドから。受け手は Queued
+    if (uploadAfterRender()) backRenderPending_.store(true);   // backFreed はこの描画を GL へ出した後（noteAfterRendering）
+    else emit backFreed();     // 描画スレッドから。受け手は Queued
     return true;
 }
 
@@ -623,6 +661,11 @@ void VideoEngine::noteBeforeRendering(QQuickWindow* w)
 {
     QOpenGLContext* cur = QOpenGLContext::currentContext();
     if (!cur || cur == ctx_) return;
+    if (renderHoldsSwap_) {   // swap の排他: 前の swap の frameSwapped が来なかった（来ないことはないはずだが、固まらないように）
+        renderHoldsSwap_ = false;
+        inSwap_.store(false, std::memory_order_release);
+        s_swapMutex.unlock();
+    }
     waitRenderStart();   // 描画は vblank の少し後から（10bit のウィンドウのちらつき止め。renderDelayNs）
     if (glSerializeMode() > 0 && !renderHoldsGlSerial_) { s_glSerialMutex.lock(); renderHoldsGlSerial_ = true; }   // 診断
     const qint64 now = mono_now_ns();
@@ -654,7 +697,7 @@ void VideoEngine::noteAfterRendering(QQuickWindow* w)
     qCDebug(lcPacing) << "afterRendering gen" << syncGen_.load();
     afterRenderNs_.store(mono_now_ns());
     QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (!cur || cur == ctx_) return;
+    if (!cur || cur == ctx_) { if (backRenderPending_.exchange(false)) emit backFreed(); return; }
     if (w) w->beginExternalCommands();   // ためていたこのフレームの描画を GL へ出す
     QOpenGLExtraFunctions* f = cur->extraFunctions();
     if (rsQe_) { f->glDeleteQueries(1, &rsQe_); rsQe_ = 0; }
@@ -667,7 +710,42 @@ void VideoEngine::noteAfterRendering(QQuickWindow* w)
         displayDoneFence_ = s;
     }
     if (w) w->endExternalCommands();
+    // 診断 UPLOAD_AFTER_RENDER: 表に入れた sync の描画を GL へ出したので、次のコマを積んでよい
+    if (backRenderPending_.exchange(false)) emit backFreed();
     if (glSerializeMode() == 1 && renderHoldsGlSerial_) { renderHoldsGlSerial_ = false; s_glSerialMutex.unlock(); }   // 診断
+    // swap の排他: この後 Qt が swap する。frameSwapped まで engine に GL を呼ばせない（engine が upload 中なら終わるまで待つ）
+    if (swapExclusive() && !renderHoldsSwap_) {
+        s_swapMutex.lock();
+        renderHoldsSwap_ = true;
+        inSwap_.store(true, std::memory_order_release);
+    }
+}
+
+// 診断: CUDA_VIEWER_UPLOAD_AFTER_RENDER=1 で、次のコマの upload（重い処理を GPU に積む）を、表に入れた sync の描画を GL へ出した後にする。
+//   表示のペースでは裏が空く（sync で表に入る）とすぐ次のコマを upload していて、その vblank のウィンドウの描画と、次のコマの重い処理
+//   （16K のガウシアン 9x9 で約 20ms）が毎回同時に GPU に積まれていた。CUDA_VIEWER_PACING=0 でちらつきが大きく減ったのはこれが
+//   効いている疑い。最後のリファクタで外すか本実装にする
+// 診断: CUDA_VIEWER_PROC_BANDS=N（2..64）でフィルタのパスを N 本の帯に分けて描く（FBO_Rendering）。最後のリファクタで外すか本実装にする
+int VideoEngine::procBands()
+{
+    static const int bands = [] {
+        bool ok = false;
+        const int v = qEnvironmentVariableIntValue("CUDA_VIEWER_PROC_BANDS", &ok);
+        const int k = ok ? std::clamp(v, 1, 64) : 1;
+        if (k > 1) qDebug() << "[diag] CUDA_VIEWER_PROC_BANDS=" << k << ": フィルタのパスを帯に分けて描く";
+        return k;
+    }();
+    return bands;
+}
+
+bool VideoEngine::uploadAfterRender()
+{
+    static const bool on = [] {
+        const bool v = qEnvironmentVariableIntValue("CUDA_VIEWER_UPLOAD_AFTER_RENDER") == 1;
+        if (v) qDebug() << "[diag] CUDA_VIEWER_UPLOAD_AFTER_RENDER=1: 次のコマの upload を、表に入れた描画を GL へ出した後にする";
+        return v;
+    }();
+    return on;
 }
 
 // QQuickWindow::beforeSynchronizing（描画スレッド。sync の始め）から呼ぶ。拍の重複を避けるための sync の回数
@@ -681,7 +759,9 @@ void VideoEngine::noteBeforeSync()
 VideoEngine::ProcGpu VideoEngine::takeProcGpu(quint64 serial)
 {
     ProcGpu r;
-    if (gpuQs_.empty() || !makeCurrent()) return r;
+    if (gpuQs_.empty()) return r;
+    EngineSwapLock swapLock;       // swap の排他（GL のクエリを読む）
+    if (!makeCurrent()) return r;
     while (!gpuQs_.empty() && gpuQs_.front().serial <= serial) {
         const GpuQ q = gpuQs_.front();
         gpuQs_.pop_front();
@@ -709,6 +789,19 @@ VideoEngine::ProcGpu VideoEngine::takeProcGpu(quint64 serial)
     return r;
 }
 
+// upload を始めてから GPU の処理が終わるまで（ms）の直近 32 枚の最大（計測。CSV の ready_lat_ms）。1 回の外れ値は 100ms で頭打ち
+void VideoEngine::noteReadyLatency(double ms)
+{
+    if (!(ms > 0)) return;
+    ms = std::min(ms, 100.0);
+    readyLat_[readyLatPos_] = ms;
+    readyLatPos_ = (readyLatPos_ + 1) % kReadyLatN;
+    if (readyLatCount_ < kReadyLatN) ++readyLatCount_;
+    double m = 0;
+    for (int i = 0; i < readyLatCount_; ++i) m = std::max(m, readyLat_[i]);
+    readyLatMaxMs_ = m;
+}
+
 void VideoEngine::deleteGpuQ(const GpuQ& q)
 {
     if (q.qs)  glDeleteQueries(1, &q.qs);
@@ -720,6 +813,11 @@ void VideoEngine::deleteGpuQ(const GpuQ& q)
 // QQuickWindow::frameSwapped（描画スレッド）から呼ぶ
 void VideoEngine::onRenderThreadSwapped()
 {
+    if (renderHoldsSwap_) {   // swap の排他: swap が戻った
+        renderHoldsSwap_ = false;
+        inSwap_.store(false, std::memory_order_release);
+        s_swapMutex.unlock();
+    }
     if (renderHoldsGlSerial_) { renderHoldsGlSerial_ = false; s_glSerialMutex.unlock(); }   // 診断（モード 2。1 の取りこぼしも）
     renderGen_.fetch_add(1);
     qCDebug(lcPacing) << "frameSwapped gen" << syncGen_.load();
@@ -934,6 +1032,7 @@ void VideoEngine::setInteropNonBlocking(bool nb)
 void VideoEngine::upload(const VideoFrame& Frame)
 {
     if (!initialize_completed_flag) return;
+    EngineSwapLock swapLock;       // swap の排他（makeCurrent より前。GL を呼ぶ前に）
     if (!makeCurrent()) return;
     EngineGlSerialLock glSerial;   // 診断（CUDA_VIEWER_GL_SERIALIZE）
 
@@ -1080,6 +1179,7 @@ void VideoEngine::rerender(const VideoFrame& Frame)
 {
     // 裏の組がまだ無い（入れ替えた直後の空の組）ときは FBO_Rendering が作る
     if (!initialize_completed_flag || width_ <= 0 || height_ <= 0 || !inputTextureID) return;
+    EngineSwapLock swapLock;       // swap の排他
     if (!makeCurrent()) return;
     EngineGlSerialLock glSerial;   // 診断（CUDA_VIEWER_GL_SERIALIZE）
     FBO_Rendering(Frame);
@@ -1094,6 +1194,9 @@ void VideoEngine::reset()
     histReadTaken_ = histReadNext_;
     // 表示の計測も次のファイルへ持ち越さない
     rendered_ = presented_ = ShownFrame{};
+    readyLatCount_ = readyLatPos_ = 0;   // 別のファイル・解像度: GPU の処理の重さを測り直す
+    readyLatMaxMs_ = -1.0;
+    backRenderPending_.store(false);
     pending_       = false;     // 裏のコマは出さない
     releaseAtNs_   = 0;
     nextReleaseNs_ = 0;
@@ -1189,7 +1292,21 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
         glUniform2f(passes[i]->loc_texelSize, 1.0f / width_, (i == 0 ? 1.0f : -1.0f) / height_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, srcTex);
-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+        if (const int nb = procBands(); nb > 1) {
+            // 診断 CUDA_VIEWER_PROC_BANDS=N: 上下 N 本の帯に分けて描き、帯ごとに GPU へ出す（glFlush）。1 つの大きな描画
+            //   （16K のガウシアン 9x9 で約 20ms）の間、ウィンドウの描画が GPU の順番待ちで vblank に遅れるのを、帯の切れ目で
+            //   割り込めるようにする狙い。結果は帯に分けない場合と同じ（パスの中の画素は互いに読まない）
+            glEnable(GL_SCISSOR_TEST);
+            for (int b = 0; b < nb; ++b) {
+                const int y0 = height_ * b / nb, y1 = height_ * (b + 1) / nb;
+                glScissor(0, y0, width_, y1 - y0);
+                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+                glFlush();
+            }
+            glDisable(GL_SCISSOR_TEST);
+        } else {
+            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+        }
         srcTex = toFbo ? fboTextureID : tempTextureID;
         toFbo  = !toFbo;
     }
@@ -1432,6 +1549,10 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
         qint64 vb0 = 0; double per0 = 0;
         vblankGrid(vb0, per0);
     }
+    // swap の排他: 拍の sync の前に錠を取り、sync（裏が空く）→ 次のコマの upload（swapReturned → tryPresent）を済ませてから放す。
+    //   描画スレッドは sync の後の描画を終えて swap に入る前（afterRendering）にこの錠を待つので、upload が swap と重ならず、
+    //   GUI スレッドも swap を待たない。拍の外（描画スレッドが swap 中）なら取れないので取らない（tryPresent が swap の最中を見送る）
+    const bool swapLocked = swapExclusive() && s_swapMutex.tryLock();
     if (heartbeat_ && syncGen_.load() == syncGenAtSwap) {
         qint64 vb = 0; double per = 0;
         const bool grid = vblankGrid(vb, per);
@@ -1445,6 +1566,8 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
             kickPresent();
         }
     }
+    if (swapExclusive()) emit swapReturned();   // 同じスレッドの接続: その場で tryPresent（錠を持ったまま upload）
+    if (swapLocked) s_swapMutex.unlock();
 
     // swap の回数と時間は同じフレームの描き直しも数える（二重に描いていないか、swap が止まっていないか）
     const double swapMs = afterRender > 0 ? (now - afterRender) / 1e6 : -1.0;
@@ -1453,6 +1576,9 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
 
     // 同じフレームの描き直し（UI だけの更新・ズーム・出す時刻待ち）は表示として数えない
     if (painted.serial == 0 || painted.serial == presented_.serial) return;
+    // このコマの GPU の処理が終わった時刻（計測。ログを取っていなくても毎回読む: readyLatencyMs）
+    const ProcGpu procH = takeProcGpu(painted.serial);
+    if (procH.gpuEndNs > 0 && painted.uploadNs > 0) noteReadyLatency((procH.gpuEndNs - painted.uploadNs) / 1e6);
     const double intervalMs = lastPresentNs_ >= 0 ? (now - lastPresentNs_) / 1e6 : -1.0;
     const double uploadIvMs = (lastPresentNs_ >= 0 && presented_.uploadNs >= 0 && painted.uploadNs >= 0)
                               ? (painted.uploadNs - presented_.uploadNs) / 1e6 : -1.0;
@@ -1495,7 +1621,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                                 "miss,target_fps,cap_fps,over,"
                                 "proc_q_ms,proc_gpu_ms,proc_end_to_sync_ms,proc_end_to_v_ms,rnd_q_ms,rnd_gpu_ms,rnd_end_to_v_ms,"
                                 "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
-                                "hist_gpu_ms,disp_prio,not_ready\n";
+                                "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms\n";
                 logT0Ns_ = now;
                 renderStampsOn_.store(true);
                 qDebug().noquote() << QString("[VideoEngine] 表示のログ: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
@@ -1542,7 +1668,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
         // GPU の時刻（計測）: 処理（engine）は画面に出たこのコマの分を読む。狙った vblank V = 出してよい時刻 ＋ 1 周期 ＋ 0.5ms
         //   （表示のペースのコマだけ。PlayerController::tryPresent）。差は正なら間に合っている余裕、負なら遅れ
         auto gpuSpan = [](qint64 a, qint64 b) { return (a > 0 && b > 0) ? (b - a) / 1e6 : -9999.0; };
-        const ProcGpu proc = takeProcGpu(f.serial);
+        const ProcGpu& proc = procH;
         // コマのデータが揃った時刻・変換が終わった時刻（CPU のコールバック。upload したコマだけ）
         qint64 hsReady = -1, hsConv = -1;
         if (f.upSeq > 0) {
@@ -1574,7 +1700,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                      << num(gpuSpan(f.emitNs, hsReady)) << ',' << num(gpuSpan(hsReady, hsConv)) << ','
                      << num(gpuSpan(hsReady, targetV)) << ',' << (interopNonBlocking_ ? 1 : 0) << ','
                      << num(proc.histGpuMs) << ','
-                     << displayPrio_ << ',' << notReadyHolds_.exchange(0) << '\n';
+                     << displayPrio_ << ',' << notReadyHolds_.exchange(0) << ',' << num(readyLatMaxMs_) << '\n';
         if (++presentLogLines_ % 120 == 0) presentLog_->flush();
         prevTickNs_    = f.tickNs;
         prevVblankIdx_ = vbIdx;
@@ -1779,6 +1905,7 @@ void VideoEngine::pickIssue(int frameNo)
 
 QVariantMap VideoEngine::pickResult()
 {
+    EngineSwapLock swapLock;       // swap の排他（GL の読み出し）
     pickCollect();
     return pickX_ < 0 ? QVariantMap() : pickResult_;
 }
@@ -2272,6 +2399,7 @@ void VideoEngine::abortEncode(const char* what, cudaError_t err)
 
 void VideoEngine::encode_mode(int flag)
 {
+    EngineSwapLock swapLock;       // swap の排他
     encode_state = flag;
 
     if (flag == STATE_ENCODING && save_encoder == nullptr) {

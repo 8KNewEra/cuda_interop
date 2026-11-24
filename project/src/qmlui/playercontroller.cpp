@@ -151,6 +151,8 @@ bool PlayerController::initialize()
             }, Qt::QueuedConnection);
     // 表示のペース: 裏のコマが表に入った（描画スレッドの sync から）。次のコマを裏に描いておく
     connect(engine_, &VideoEngine::backFreed, this, [this] { tryPresent(); }, Qt::QueuedConnection);
+    // swap の排他: swap の最中で見送った upload を、swap が戻ったら見直す（同じ GUI スレッド）
+    connect(engine_, &VideoEngine::swapReturned, this, [this] { if (!presentQueue_.empty()) tryPresent(); });
     connect(engine_, &VideoEngine::pickUpdated,      this, &PlayerController::pickChanged);
 
     // フィルタ係数。変わったら次の描画でシェーダへ送る（一時停止中も同じフレームを描き直す）
@@ -1281,6 +1283,10 @@ void PlayerController::tryPresent(bool force)
         return;
     }
     readyPollTimer_.stop();
+    // swap の排他: 描画スレッドが swap している最中は upload を始めない（engine の GL が swap と重なると、重い処理のときに
+    //   UI の上に映像が重なる絵が出た。待つと GUI スレッドが vblank まで止まって映像ががくがくする）。swap が戻ったら
+    //   swapReturned で見直す（VideoEngine::swapExclusive）
+    if (!force && engine_->swapInProgress()) return;
 
     const qint64 now = mono_now_ns();
     qint64 vb = 0; double per = 0;
@@ -1300,6 +1306,10 @@ void PlayerController::tryPresent(bool force)
     engine_->setHeartbeat(true);   // 拍: sync を swap の直後の 1 回にまとめる（VideoEngine::setHeartbeat）
     // 今から描いて間に合う一番早い vblank: upload（CPU）を終えてから最初の vblank の次。
     //   出してよい時刻（V の 1 つ前の vblank の直前）を upload の後に置けば、その vblank の直後の拍の sync で表に入り V に出る
+    //   （GPU の処理が間に合わなければ表示側が入れ替えを見送り、次の sync で入る）。
+    //   測った GPU の処理の時間（VideoEngine::readyLatencyMs）で V を決める案は試して戻した: 16K のガウシアン 9x9 で約 33ms と
+    //   2 周期ちょうどの境目にあり、余裕を足すと 3 周期ごと（20fps）に落ちた（見送りに任せると 30fps）。再生開始の外れ値で
+    //   数秒 4fps にもなった。値は CSV の ready_lat_ms に残す
     const qint64 ready = now + qint64(engine_->uploadCpuMs() * 1e6) + 500000;
     const qint64 Vmin  = vb + qint64(std::ceil(double(ready - vb) / per) * per) + iper;
 
@@ -1447,7 +1457,11 @@ void PlayerController::notePresentedForCap(qint64 presentNs, int missCls, double
     //   リフレッシュちょうどにする。通常のペース（理想の時刻・待ち行列 2 枚）は進みがリフレッシュ以下の前提で、その間（16K 10bit で
     //   61.2fps）に止まると届く数が表示を上回り続けて、あふれ・30fps のまま戻らなかった
     if (cap > 0 && refreshHz > 0 && cap < refreshHz / 0.95) cap = refreshHz;
-    if (cap != decodeCapFps_) {
+    // 変わったときだけ掛け直す。リフレッシュの測り値は 59.99 / 60.00 と揺れるので、1% 未満の差は同じとみなす
+    //   （揺れのたびに掛け直してペースを組み直し、ログも毎秒 2 行出ていた）
+    const bool capChanged = (cap > 0) != (decodeCapFps_ > 0)
+                            || (cap > 0 && std::abs(cap - decodeCapFps_) > decodeCapFps_ * 0.01);
+    if (capChanged) {
         decodeCapFps_ = cap;
         qDebug() << "[PlayerController] リフレッシュより速い再生: デコードの上限" << (cap > 0 ? qRound(cap) : 0)
                  << "fps（届いた" << qRound(arrive) << "fps、表示の取りこぼし" << qRound(missRatio * 100) << "%）";

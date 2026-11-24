@@ -113,6 +113,23 @@ flowchart LR
     描画スレッドの描画が GPU 上でそれを待って狙った vblank に遅れ、10bit のウィンドウ（NVIDIA の Deep color の経路）で 8bit と 10bit の絵が
     ずれて前後のフレームが場所ごとに混ざって見えた（UI が変わった所がちらつく。転送の圧縮なしで表示用 GPU が混むと 3 割のフレームが遅れていた。
     vsync オフ・全画面・8bit のウィンドウでは出ない）。CSV の `not_ready` が見送った回数。
+    ただしこれで防げるのは「描画がエンジンの処理を待って遅れる」ことだけで、表示用 GPU そのものが埋まると（16K にガウシアン 9x9 など）
+    描画が GPU の順番待ちで遅れ、同じ症状が出る。
+  - **swap の排他**（vsync オン）: 描画スレッドの swap（afterRendering の終わり〜frameSwapped）と、engine（GUI スレッド）の GL の処理を
+    重ねない（錠 `s_swapMutex`、`VideoEngine::swapExclusive`）。threaded の描画で swap（NVIDIA の OpenGL を DXGI のスワップチェーン経由で
+    出す経路）の最中に engine が GL を呼ぶと、重い処理（16K のガウシアン 9x9）のときに UI の上に映像が重なる絵が出ていた。
+    切り分け: basic（1 スレッド）と `CUDA_VIEWER_GL_SERIALIZE=2`（swap も含めて交互）で消え、`=1`（描画だけ交互）では消えない。
+    GPU の負荷・GL を積む順番（帯に分ける・upload を遅らせる）・ドライバの待ち行列（glFinish）では変わらなかった。swap 中の engine の GL は
+    vblank まで止められてもいた（CSV の `up_fbo_ms` の 16ms）。
+    - 並び: swap が戻る → GUI スレッドが錠を取る（`onFrameSwapped`）→ 拍の sync（裏が空く）→ `swapReturned` → `tryPresent` が次のコマを
+      upload → 錠を放す。描画スレッドは sync の後の描画を終えて swap に入る前（`noteAfterRendering` の終わり）に錠を待つ。
+      GUI スレッドは swap を待たない（`=2` は GUI が swap を待って映像ががくがくした）。swap の最中に `tryPresent` が呼ばれたら
+      upload を見送り（`swapInProgress`）、次の `swapReturned` で見直す。待つのは描画スレッドが upload（約 0.5ms）を待つ側だけ。
+    - engine の GL の入口（`upload` / `rerender` / `takeProcGpu` / `pickResult` / `encode_mode`）が錠を取る（`EngineSwapLock`。100ms で諦めて進む）。
+      `CUDA_VIEWER_SWAP_EXCLUSIVE=0` で切る（診断）。
+  - upload から GPU の処理が終わるまでの時間（画面に出たコマごとに GL タイムスタンプで測る。直近 32 枚の最大 = `readyLatencyMs`、
+    CSV の `ready_lat_ms`）は計測だけ。これで「今描いて間に合う一番早い vblank」を決める案は試して戻した（16K のガウシアン 9x9 で約 33ms と
+    2 周期ちょうどの境目にあり、余裕を足すと 3 周期ごと = 20fps に落ちた。見送りに任せると 30fps。再生開始の外れ値で数秒 4fps にもなった）。
   - 入れ替えるのは、映像とヒストグラムの item を両方 `update()` した直後の sync だけ（`armSwap` が次の sync の回数を覚え、`syncFront` が照らす）。
     `armSwap` するのは `kickPresent`（`presentRequested` の直後）、出してよい時刻を待たないコマの `frameReady` の直後、`reset`。
     片方の item だけが描き直される sync（UI の操作・アプリの切り替えでウィンドウが再表示されたときなど拍の外の描画）で入れ替えると、
@@ -370,7 +387,8 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
   `interop_nb`（1 = 変換のストリームが non-blocking）、
   `hist_gpu_ms`（ヒストグラムのコンピュートシェーダの GPU の時間。GL タイムスタンプ。ON のときだけ）、
   `disp_prio`（変換の CUDA ストリームの優先度。最高は負の値、0 = 既定）、
-  `not_ready`（前の行からこの行までに、裏のコマの GPU の処理が終わっておらず入れ替えを見送った sync の数。vsync オン）。
+  `not_ready`（前の行からこの行までに、裏のコマの GPU の処理が終わっておらず入れ替えを見送った sync の数。vsync オン）、
+  `ready_lat_ms`（upload を始めてから、そのコマの GPU の処理が終わるまでの直近 32 枚の最大。`VideoEngine::readyLatencyMs`。計測だけ）。
   - 受け渡しの内訳: 刻み（`fps_thread` が `g_last_tick_ns` に記録）→ デコード開始（`processFrame`）→ 送出（`stamp_frame_times`）
     → GUI の受け取り（`decode_view` の先頭）→ upload の先頭。時刻は `VideoFrame::t_*`（`mono_now_ns`。QPC の ns でスレッドをまたいで比べられる）。
     `tick_interval_ms` は前に出たフレームの刻みとの差。受け取り待ち（`drop_flag`）で遅れたデコードは `tick_to_begin_ms` に出る。
