@@ -593,7 +593,11 @@ void decode_thread::receve_decode_flag(){
     if (inflight_frames.load() > 0)
         --inflight_frames;
 
-    if(decode_state==STATE_WAIT_DECODE_FLAG){
+    // 未受け取りが今の先行の上限を下回ったときだけ次のデコードへ進む（1:1 の経路は上限 1 と同じ）。
+    //   上限は途中で下がる（NVDEC: リフレッシュより速い再生の 3 → 通常の 2。max_decode_ahead）。以前は返事のたびに
+    //   無条件で進めていたので、下がった後も 3 枚先行したまま定着し、GUI の待ち行列（2 枚）が届くたびにあふれて
+    //   揃ったコマから捨てられ、表示が約 10fps に落ちていた（16K 10bit・4 GPU・圧縮なしで 4 倍速 → 1 倍速）
+    if(decode_state==STATE_WAIT_DECODE_FLAG && inflight_frames.load() < std::max(1, decode_ahead_limit())){
         decode_state = STATE_DECODE_READY;
     }
 

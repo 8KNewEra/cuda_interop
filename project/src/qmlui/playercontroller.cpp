@@ -1078,9 +1078,10 @@ void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
         }
         if (presentQueue_.size() >= 2) {
             // デコードの先行は 2 枚までなので来ないはず。来たら古い方を捨てて枠を守る
+            //   （リフレッシュより速い再生から移った直後は 3 枚あり得る）。返事は次のデコードを促さない
             qWarning() << "[PlayerController] 表示の待ち行列があふれた。古いコマを捨てる FrameNo =" << presentQueue_.front().FrameNo;
             presentQueue_.pop_front();
-            replyDecode();
+            replyDecode(false);
         }
         presentQueue_.push_back(Frame);
         tryPresent();   // 終わりに syncDecodeSkip
@@ -1269,18 +1270,17 @@ void PlayerController::tryPresent(bool force)
     }
     presentTimer_.stop();
 
-    // リフレッシュより速い再生: データが揃ったコマが無ければ待つ（1ms おきに見直す）。揃っていないコマを裏に描くと、
-    //   表示の GPU の処理がデータを待って vblank に遅れ（入れ替えを見送って同じ絵が続き 30fps）、それを見たデコードの上限が
-    //   等倍まで下がっていた（16K 10bit・4 GPU・圧縮なしでデータが揃うのは送ってから約 19ms、多いと 29ms 後）
-    if (overRefresh_) {
-        pruneOverRefreshQueue();
-        if (presentQueue_.empty()) return;
-        if (!force && !frameDataReady(presentQueue_.front())) {
-            if (!readyPollTimer_.isActive()) readyPollTimer_.start();
-            return;
-        }
-        readyPollTimer_.stop();
+    // データが揃ったコマだけを裏に描く（どちらのペースでも）。揃っていなければ待つ（1ms おきに見直す）。
+    //   揃っていないコマを裏に描くと、表示の GPU の処理がデータを待って vblank に遅れ（入れ替えを見送って同じ絵が続き 30fps、
+    //   10bit ではちらつく）、それを見たデコードの上限が等倍まで下がっていた（16K 10bit・4 GPU・圧縮なしでデータが揃うのは
+    //   送ってから約 30ms 後）。通常のペースに漏れていて、上限が掛かって通常のペースに移ると 30fps・ちらつきのまま戻らなかった
+    if (overRefresh_) pruneOverRefreshQueue();
+    if (presentQueue_.empty()) return;
+    if (!force && !frameDataReady(presentQueue_.front())) {
+        if (!readyPollTimer_.isActive()) readyPollTimer_.start();
+        return;
     }
+    readyPollTimer_.stop();
 
     const qint64 now = mono_now_ns();
     qint64 vb = 0; double per = 0;
@@ -1314,8 +1314,9 @@ void PlayerController::tryPresent(bool force)
     } else {
         if (nextIdealNs_ == 0) {
             // 起点 = 届いた時刻 ＋ 遅延（1 コマ、ただし 25ms か 2 コマの短い方以上）。待ち行列は 2 コマまでなので長くしすぎない
+            //   データが揃うのを待った（今 = 揃った後）なら今から。届いてから揃うまでの遅れの分、起点を後ろにずらす
             const qint64 recv = presentQueue_.front().t_recv_ns > 0 ? presentQueue_.front().t_recv_ns : now;
-            nextIdealNs_ = recv + std::max<qint64>(pacedFrameDurNs_, std::min<qint64>(25000000, 2 * pacedFrameDurNs_));
+            nextIdealNs_ = std::max(now, recv + std::max<qint64>(pacedFrameDurNs_, std::min<qint64>(25000000, 2 * pacedFrameDurNs_)));
         }
         // 理想の時刻に一番近い vblank。ただし前に出した vblank より後（同じ vblank に 2 枚出さない）、
         //   今から間に合う一番早い vblank 以降（遅れているときは V も今に合わせ、次のコマの理想の時刻も V に収まれば先頭を捨てる。
@@ -1323,9 +1324,12 @@ void PlayerController::tryPresent(bool force)
         V = vb + qint64(std::round(double(nextIdealNs_ - vb) / per) * per);
         if (lastPresentedVNs_ > 0 && V < lastPresentedVNs_ + iper / 2) V = lastPresentedVNs_ + iper;
         if (V < Vmin) V = Vmin;
-        while (presentQueue_.size() >= 2 && nextIdealNs_ + pacedFrameDurNs_ <= V + iper / 2) {
+        //   次のコマもデータが揃っているときだけ捨てる（揃っていないコマを裏に描かない）。
+        //   捨てたコマの返事は次のデコードを促さない（促すと、捨てるたびにデコードが増え、届く数が表示を上回り続けた）
+        while (presentQueue_.size() >= 2 && nextIdealNs_ + pacedFrameDurNs_ <= V + iper / 2
+               && frameDataReady(presentQueue_[1])) {
             presentQueue_.pop_front();
-            replyDecode();
+            replyDecode(false);
             nextIdealNs_ += pacedFrameDurNs_;
             ++dropped;
         }
@@ -1439,6 +1443,10 @@ void PlayerController::notePresentedForCap(qint64 presentNs, int missCls, double
         capProbeAfterNs_ = now + 2000000000LL;   // 戻した後は 2 秒様子を見る
         if (cap >= target) { cap = 0; capProbing_ = false; }
     }
+    // 上限が「リフレッシュより速い再生」の判定（1 コマが vblank の 0.95 倍より短い = リフレッシュ ÷ 0.95 より速い）に届かないなら
+    //   リフレッシュちょうどにする。通常のペース（理想の時刻・待ち行列 2 枚）は進みがリフレッシュ以下の前提で、その間（16K 10bit で
+    //   61.2fps）に止まると届く数が表示を上回り続けて、あふれ・30fps のまま戻らなかった
+    if (cap > 0 && refreshHz > 0 && cap < refreshHz / 0.95) cap = refreshHz;
     if (cap != decodeCapFps_) {
         decodeCapFps_ = cap;
         qDebug() << "[PlayerController] リフレッシュより速い再生: デコードの上限" << (cap > 0 ? qRound(cap) : 0)
