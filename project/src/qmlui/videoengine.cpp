@@ -33,6 +33,35 @@
 // 診断: 拍・入れ替えの記録（QT_LOGGING_RULES="cuda.pacing=true"。qt.scenegraph.renderloop と並べて読む）
 Q_LOGGING_CATEGORY(lcPacing, "cuda.pacing", QtWarningMsg)
 
+// 診断: engine（GUI スレッド）と Qt の描画スレッドの GL の処理を交互にする（CUDA_VIEWER_GL_SERIALIZE）
+//   0 = しない（既定）、1 = 描画スレッドの描画（beforeRendering〜afterRendering）と engine の処理を交互に、
+//   2 = swap も含めて交互に（beforeRendering〜frameSwapped。basic と同じ並び。fps は落ちる）
+//   10bit のウィンドウのちらつき（threaded にしてから出る。main ブランチの basic では出ない）の切り分け用
+static QMutex s_glSerialMutex;
+static int glSerializeMode()
+{
+    static const int mode = [] {
+        bool ok = false;
+        const int v = qEnvironmentVariable("CUDA_VIEWER_GL_SERIALIZE").trimmed().toInt(&ok);
+        const int m = ok ? std::clamp(v, 0, 2) : 0;
+        if (m) qDebug().noquote() << QString("[VideoEngine] GL の処理を交互にする: %1（CUDA_VIEWER_GL_SERIALIZE。診断用）")
+                                     .arg(m == 1 ? "描画と engine" : "描画・swap と engine");
+        return m;
+    }();
+    return mode;
+}
+namespace {
+struct EngineGlSerialLock {   // engine（GUI スレッド）の GL の処理の間
+    bool held = false;
+    explicit EngineGlSerialLock() { if (glSerializeMode() > 0) { s_glSerialMutex.lock(); held = true; } }
+    ~EngineGlSerialLock() {
+        if (!held) return;
+        if (QOpenGLContext* cur = QOpenGLContext::currentContext()) cur->functions()->glFlush();   // 持っている間に GPU へ出す
+        s_glSerialMutex.unlock();
+    }
+};
+}
+
 VideoEngine* VideoEngine::s_instance = nullptr;
 
 // 画像保存の形式（GLWidget の同名関数と同じ）
@@ -441,6 +470,32 @@ bool VideoEngine::syncFront()
         qCDebug(lcPacing) << "syncFront hold: release in ms" << (releaseAtNs_ - now) / 1e6;
         return false;
     }
+    // vsync オン: 裏のコマの GPU の処理（engine の frameFence）が終わっていなければ入れ替えない（今の表をもう一度出す）
+    //   終わっていないコマを入れると、描画スレッドの描画が GPU 上でそれを待ち、狙った vblank に遅れる。
+    //   10bit のウィンドウ（NVIDIA の Deep color の経路）は vblank に遅れた画面で 8bit と 10bit の絵がずれ、前後のフレームが
+    //   場所ごとに混ざって見えた（ダイアログ・性能表示など UI が変わった所がちらつく）。転送の圧縮なしで表示用 GPU が
+    //   混むと 3 割のフレームが遅れていた。vsync オフは狙う vblank がないので待たない（最大速度を落とさない）
+    if (g_vsync_paced) {
+        bool ready = true;
+        QOpenGLContext* cur = QOpenGLContext::currentContext();
+        if (cur && cur != ctx_) {
+            QMutexLocker lock(&fenceMutex_);
+            if (frameFence_) {
+                const GLenum st = cur->extraFunctions()->glClientWaitSync(frameFence_, 0, 0);
+                ready = (st == GL_ALREADY_SIGNALED || st == GL_CONDITION_SATISFIED);
+            }
+        }
+        if (!ready) {
+            notReadyHolds_.fetch_add(1);
+            qCDebug(lcPacing) << "syncFront hold: back frame GPU not done";
+            if (!heartbeat_) {   // 拍がないときは自分で描き直しを頼む（拍があれば次の拍で見直す）
+                QMetaObject::invokeMethod(this, [this] {
+                    QTimer::singleShot(1, this, [this] { if (pending_) kickPresent(); });
+                }, Qt::QueuedConnection);
+            }
+            return false;
+        }
+    }
 
     const Front old = front_;
     front_.valid    = true;
@@ -569,6 +624,7 @@ void VideoEngine::noteBeforeRendering(QQuickWindow* w)
     QOpenGLContext* cur = QOpenGLContext::currentContext();
     if (!cur || cur == ctx_) return;
     waitRenderStart();   // 描画は vblank の少し後から（10bit のウィンドウのちらつき止め。renderDelayNs）
+    if (glSerializeMode() > 0 && !renderHoldsGlSerial_) { s_glSerialMutex.lock(); renderHoldsGlSerial_ = true; }   // 診断
     const qint64 now = mono_now_ns();
     if (renderStampInit() && now - rsCalibNs_ > 1000000000LL) {   // GPU の時計と mono_now_ns の差（1 秒ごと）
         GLint64 g = 0;
@@ -611,6 +667,7 @@ void VideoEngine::noteAfterRendering(QQuickWindow* w)
         displayDoneFence_ = s;
     }
     if (w) w->endExternalCommands();
+    if (glSerializeMode() == 1 && renderHoldsGlSerial_) { renderHoldsGlSerial_ = false; s_glSerialMutex.unlock(); }   // 診断
 }
 
 // QQuickWindow::beforeSynchronizing（描画スレッド。sync の始め）から呼ぶ。拍の重複を避けるための sync の回数
@@ -663,6 +720,7 @@ void VideoEngine::deleteGpuQ(const GpuQ& q)
 // QQuickWindow::frameSwapped（描画スレッド）から呼ぶ
 void VideoEngine::onRenderThreadSwapped()
 {
+    if (renderHoldsGlSerial_) { renderHoldsGlSerial_ = false; s_glSerialMutex.unlock(); }   // 診断（モード 2。1 の取りこぼしも）
     renderGen_.fetch_add(1);
     qCDebug(lcPacing) << "frameSwapped gen" << syncGen_.load();
 
@@ -875,6 +933,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
 {
     if (!initialize_completed_flag) return;
     if (!makeCurrent()) return;
+    EngineGlSerialLock glSerial;   // 診断（CUDA_VIEWER_GL_SERIALIZE）
 
     // 変換のストリーム: デコーダが枠の使い回しを待つコマ（consumed 付き）なら non-blocking、そうでなければ blocking
     setInteropNonBlocking(Frame.consumed != nullptr);
@@ -1020,6 +1079,7 @@ void VideoEngine::rerender(const VideoFrame& Frame)
     // 裏の組がまだ無い（入れ替えた直後の空の組）ときは FBO_Rendering が作る
     if (!initialize_completed_flag || width_ <= 0 || height_ <= 0 || !inputTextureID) return;
     if (!makeCurrent()) return;
+    EngineGlSerialLock glSerial;   // 診断（CUDA_VIEWER_GL_SERIALIZE）
     FBO_Rendering(Frame);
 }
 
@@ -1433,7 +1493,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                                 "miss,target_fps,cap_fps,over,"
                                 "proc_q_ms,proc_gpu_ms,proc_end_to_sync_ms,proc_end_to_v_ms,rnd_q_ms,rnd_gpu_ms,rnd_end_to_v_ms,"
                                 "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
-                                "hist_gpu_ms,disp_prio\n";
+                                "hist_gpu_ms,disp_prio,not_ready\n";
                 logT0Ns_ = now;
                 renderStampsOn_.store(true);
                 qDebug().noquote() << QString("[VideoEngine] 表示のログ: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
@@ -1512,7 +1572,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                      << num(gpuSpan(f.emitNs, hsReady)) << ',' << num(gpuSpan(hsReady, hsConv)) << ','
                      << num(gpuSpan(hsReady, targetV)) << ',' << (interopNonBlocking_ ? 1 : 0) << ','
                      << num(proc.histGpuMs) << ','
-                     << displayPrio_ << '\n';
+                     << displayPrio_ << ',' << notReadyHolds_.exchange(0) << '\n';
         if (++presentLogLines_ % 120 == 0) presentLog_->flush();
         prevTickNs_    = f.tickNs;
         prevVblankIdx_ = vbIdx;

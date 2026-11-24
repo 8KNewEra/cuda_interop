@@ -108,6 +108,11 @@ flowchart LR
     （今までと同じ順序。メンバ変数の名前もそのまま）。一時停止中の画像保存は `rerender` で裏に描き直したものを読む。
   - 入れ替えは描画スレッドの sync（`VideoItem` / `HistogramItem::updatePaintNode` の最初に `syncFront`）。GUI スレッドは sync の間止まっているので、
     メンバ変数と `front_` をそのまま入れ替えてよい。`front_` を書くのは sync だけ（`reset` は `frontReset_` を立てて次の sync に任せる）。
+  - vsync オンでは、裏のコマの GPU の処理（engine の `frameFence`）が終わっていなければ入れ替えない（`glClientWaitSync` を待たずに調べる。
+    終わっていなければ今の表をもう一度出し、次の拍で見直す。拍がないときは 1ms 後に描き直しを頼む）。終わっていないコマを入れると、
+    描画スレッドの描画が GPU 上でそれを待って狙った vblank に遅れ、10bit のウィンドウ（NVIDIA の Deep color の経路）で 8bit と 10bit の絵が
+    ずれて前後のフレームが場所ごとに混ざって見えた（UI が変わった所がちらつく。転送の圧縮なしで表示用 GPU が混むと 3 割のフレームが遅れていた。
+    vsync オフ・全画面・8bit のウィンドウでは出ない）。CSV の `not_ready` が見送った回数。
   - 入れ替えるのは、映像とヒストグラムの item を両方 `update()` した直後の sync だけ（`armSwap` が次の sync の回数を覚え、`syncFront` が照らす）。
     `armSwap` するのは `kickPresent`（`presentRequested` の直後）、出してよい時刻を待たないコマの `frameReady` の直後、`reset`。
     片方の item だけが描き直される sync（UI の操作・アプリの切り替えでウィンドウが再表示されたときなど拍の外の描画）で入れ替えると、
@@ -364,7 +369,8 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
   （揃ってから変換が終わるまで）、`ready_to_v_ms`（揃ってから狙った vblank V まで。負なら V の時点でデータが揃っていない）、
   `interop_nb`（1 = 変換のストリームが non-blocking）、
   `hist_gpu_ms`（ヒストグラムのコンピュートシェーダの GPU の時間。GL タイムスタンプ。ON のときだけ）、
-  `disp_prio`（変換の CUDA ストリームの優先度。最高は負の値、0 = 既定）。
+  `disp_prio`（変換の CUDA ストリームの優先度。最高は負の値、0 = 既定）、
+  `not_ready`（前の行からこの行までに、裏のコマの GPU の処理が終わっておらず入れ替えを見送った sync の数。vsync オン）。
   - 受け渡しの内訳: 刻み（`fps_thread` が `g_last_tick_ns` に記録）→ デコード開始（`processFrame`）→ 送出（`stamp_frame_times`）
     → GUI の受け取り（`decode_view` の先頭）→ upload の先頭。時刻は `VideoFrame::t_*`（`mono_now_ns`。QPC の ns でスレッドをまたいで比べられる）。
     `tick_interval_ms` は前に出たフレームの刻みとの差。受け取り待ち（`drop_flag`）で遅れたデコードは `tick_to_begin_ms` に出る。

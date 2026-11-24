@@ -18,7 +18,7 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 
 ## 1. 起動とビルド
 
-- 表示まわりの検証用の環境変数: `CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の始まりの待ち・描画・swap の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_HEARTBEAT=0`（表示のペースのうち拍だけを切る。診断用）、`CUDA_VIEWER_RENDER_DELAY=<%>`（描画を始める時刻の vblank からの遅れ。vsync オンのとき。既定 25。診断用）、
+- 表示まわりの検証用の環境変数: `CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の始まりの待ち・描画・swap の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_HEARTBEAT=0`（表示のペースのうち拍だけを切る。診断用）、`CUDA_VIEWER_GL_SERIALIZE=1|2`（engine と描画スレッドの GL の処理を交互にする。2 は swap も含む。10bit のウィンドウのちらつきの切り分け用）、`CUDA_VIEWER_RENDER_DELAY=<%>`（描画を始める時刻の vblank からの遅れ。vsync オンのとき。既定 25。診断用）、
   `QSG_RENDER_LOOP=basic`（描画を GUI スレッドに戻す。既定は threaded）。`CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`DECODE_CORE.md` 3.6）。
   中身は `DECODE_CORE.md` 3.6 と `IMG_PROCESS_CORE.md` 13.1。
 - `--qml` 引数、または環境変数 `CUDA_VIEWER_UI=qml` で Qt Quick 版。なしなら従来の Widgets 版（`MainWindow` / `GLWidget`）。

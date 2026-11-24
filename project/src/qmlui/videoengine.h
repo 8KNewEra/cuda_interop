@@ -443,6 +443,7 @@ private:
     //   前のコマや書きかけのコマが一瞬出ていた（アプリの切り替え・UI の操作で、vsync オンのとき）
     std::atomic<quint64> swapArmedGen_{0};
     void armSwap() { swapArmedGen_.store(syncGen_.load() + 1); }
+    std::atomic<int> notReadyHolds_{0};   // 裏のコマの GPU の処理が終わっておらず入れ替えなかった sync の数（CSV の not_ready）
     std::atomic<quint64> renderGen_{0};   // 描画スレッドの swap の回数（retireGl の消してよい時期）
     struct RetiredGl { GLuint tex = 0, fb = 0; quint64 gen = 0; };
     std::vector<RetiredGl> retiredGl_;
@@ -459,6 +460,7 @@ private:
     static qint64 renderDelayNs(double perNs);   // 描画を始める時刻の vblank からの遅れ（vsync オン）
     mutable std::atomic<qint64> gridAnchorNs_{0}, gridPerNs_{0};   // vblank の格子（vblankGrid が書き、描画スレッドの waitRenderStart が読む）
     void waitRenderStart();                      // 描画スレッド（noteBeforeRendering）
+    bool renderHoldsGlSerial_ = false;           // 描画スレッドだけが触る（CUDA_VIEWER_GL_SERIALIZE の診断）
     double diagTargetFps_ = 0, diagCapFps_ = 0;
     bool   diagOver_ = false;
     double uploadCpuEmaMs_ = 2.0;
