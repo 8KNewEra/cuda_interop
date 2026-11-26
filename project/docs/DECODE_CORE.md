@@ -171,11 +171,12 @@ sequenceDiagram
   以前は GUI スレッドで描いていて（basic）、vsync オンのウィンドウ表示では swap が前のコマが画面に出るまで止まることがあり、
   目標がリフレッシュ以上の再生（60Hz で 2 倍速・4 倍速、120Hz で 120 超え）が 54〜56fps / 110〜116fps に張り付いていた。
   upload の時刻を細かく合わせる調整（upload→swap の見込み、前の vblank より前に始めない、等）でも環境ごとに崩れたので、作りを変えた。
-- engine は表示の組（fbo・tempfbo・ヒストグラムのプロット先・その CUDA の登録）を **2 組**持つ（`IMG_PROCESS_CORE.md` 3.3）。
-  engine は「裏」にだけ書き、描画スレッドは「表」だけを貼る。入れ替えは sync（`VideoItem::updatePaintNode` → `VideoEngine::syncFront`）。
+- engine は表示の組（fbo・tempfbo・ヒストグラムのプロット先・その CUDA の登録）を **2〜4 組の輪**で持つ（表示用 GPU の空きメモリで決める。
+  `IMG_PROCESS_CORE.md` 3.3）。engine は「裏」にだけ書き、書き終えたコマは「処理済み」に並べ、描画スレッドは「表」だけを貼る。
+  表へ入れるのは sync（`VideoItem::updatePaintNode` → `VideoEngine::syncFront`）。
 - 安定した順方向の通常再生（`render_active_`・一時停止でない・逆再生でない・エンコードしていない・シークの保持中でない）だけ、
-  `decode_view` は届いたコマを待ち行列 `presentQueue_` に置く。**裏が空いたら**（`VideoEngine::backFreed`。sync で入れ替えた直後）
-  `tryPresent` が次に出すコマを選んで裏に描いておき（`showFrame` → `upload` → 返事）、そのコマを出す vblank V と
+  `decode_view` は届いたコマを待ち行列 `presentQueue_` に置く。**書く組があり**（`VideoEngine::backFree`。無ければ `backFreed` = sync で表に入れた直後に再開）、
+  **処理を始める時刻**（出す sync の、処理に要る時間 `readySpanMs` 前）になったら `tryPresent` が次に出すコマを選んで処理しておき（`showFrame` → `upload` → 返事）、そのコマを出す vblank V と
   **出してよい時刻**（V の 1 つ前の vblank − 0.5ms。`VideoEngine::setNextRelease`）を付ける。
   - `syncFront` は出してよい時刻より前の sync では入れ替えない。映像とヒストグラムの item が両方描き直される sync でなければ入れ替えない（`armSwap`。IMG_PROCESS_CORE.md 3.3）。
   - **拍**（`VideoEngine::setHeartbeat`。表示のペースの最中だけ）: GUI スレッドから描画スレッドへの sync を vblank ごとに 1 回へまとめる。

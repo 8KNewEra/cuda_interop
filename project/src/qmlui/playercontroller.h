@@ -301,8 +301,7 @@ private:
     qint64  presentLoweredAtNs_ = 0;    // 最後に下げた時刻（その後すぐ遅れたら、下げたのが早すぎた）
     bool    presentMissRaised_ = false; // 今の間隔は予定の vblank に遅れて上げたもの（測り値では 1 つ下で足りる）
     int     presentFramesSinceRaise_ = 0;   // 上げてから画面に出たコマの数（上げる前に予定を決めたコマの遅れで重ねて上げない）
-    bool    dataWaited_ = false;        // 先頭のコマのデータが揃うのを待った（揃った時刻 = 揃ったと見た時刻。tryPresent）
-    int     presentEveryVblanks(double perNs, qint64 now);   // 測り値（VideoEngine::readySpanMs）から。下げるのはここだけ
+    int     presentEveryVblanks(double perNs, qint64 now);   // 測り値（VideoEngine::gpuWorkMs / renderGpuMs）から。下げるのはここだけ
     void    notePresentMiss(int missCls, qint64 now);        // 予定の vblank に遅れた（表示の実績）: すぐ 1 つ上げる
     void    setPresentInterval(int n, const QString& why, bool workChanged);
     // リフレッシュより速い再生（目標 fps > 画面のリフレッシュ）: デコードは刻みに任せ、vblank ごとに一番新しいコマを 1 枚出す
@@ -315,6 +314,7 @@ private:
     static bool frameDataReady(const VideoFrame& f);   // decode_ready を待たずに調べる（無ければ揃っている）
     void    pruneOverRefreshQueue();                   // 揃った一番新しいコマより古いコマを捨てる（新しい未着のコマは残す）
     QTimer  readyPollTimer_;                           // 揃っていないコマしか無いとき 1ms おきに見直す
+    QTimer  uploadAtTimer_;                            // リフレッシュより速い再生: 出す sync の処理に要る時間前に処理を始める
     // その間のデコードの上限（表示を落とさないための余裕。notePresentedForCap）
     double  decodeCapFps_ = 0;          // 刻みの上限（0 = 選んだ再生速度のまま）
     qint64  capTargetDurNs_ = 0;        // 上限を決めたときの選んだ再生速度の 1 コマ（変わったら取り直す）

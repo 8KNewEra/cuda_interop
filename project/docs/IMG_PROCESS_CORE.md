@@ -97,12 +97,13 @@ flowchart LR
 - 従来の経路（`CUDA_VIEWER_PRESENT=qt`）: render loop は `threaded`（`main.cpp` が `QSG_RENDER_LOOP=threaded`。シーングラフの描画と swap は描画スレッド）。
   engine（upload・処理パス・CUDA）は GUI スレッドのまま。描画スレッドが読むのは「表」の組だけ（3.3）なので、CPU 側の排他は
   「表を書くのは sync の間だけ」で足り、GPU 側の順序はフェンスで渡す。
-  - engine → 描画スレッド: 描き終えたら `frameFence`（`publishFrameFence`）。sync で `glWaitSync`（`waitFrameFence`）。
+  - engine → 描画スレッド: コマを描き終えたら、そのコマのフェンス（`makeFrameFence`。処理済みのコマが持つ）。表に入れたら `frameFence_` になり、
+    sync で `glWaitSync`（`waitFrameFence`）。
   - 描画スレッド → engine: 描くたびに `displayDoneFence`（`afterRendering` = swap の前。`noteAfterRendering`）。
     Qt 6 の OpenGL（RHI）は描画をためて endFrame でまとめて GL に出すので、`beginExternalCommands` でこのフレームの描画を先に GL へ
     出させてから置く（囲まずに置くとフェンスがフレームの描画より前に入ってすぐ通り、engine が描画スレッドの読んでいる組へ次のコマを書いて、
     vsync オンでウィンドウの一部が抜けたり前のコマが出たりしていた）。表から外した組の
-    `backFreeFence_` になり、engine はその組に書く前に待つ（`waitBackFree`。GPU 側で待つので CPU は止まらない）。
+    空きのフェンス（`SpareSlot::freeFence`）になり、engine はその組を裏にして書く前に待つ（`backFreeFence_` → `waitBackFree`。GPU 側で待つので CPU は止まらない）。
     swap の後（`frameSwapped`）に張ると、vsync オンではフェンスが画面の切り替え（次の vblank）まで終わらない。engine の GL の処理が
     それを待ち、次の upload の CUDA の map（GL の完了を待つ）で GUI スレッドが vblank まで止まって、コマの受け取りが 2 vblank 遅れ
     デコードの刻みを取りこぼしていた（60fps の素材が 55fps）。
@@ -131,15 +132,30 @@ flowchart LR
   ストリームの完了を待ってから破棄する。
 - GPU 上で同時に処理中のフレームは 2 まで（`kMaxFramesInFlight`。`frameDone` イベント）。
 
-### 3.3 表示の組（2 組。表と裏）
+### 3.3 表示の組（2〜4 組の輪。表・処理済み・裏・空き）
 
-- 表示に使う組 = `fbo` / `fboTextureID` / `tempfbo` / `tempTextureID` / `cudaResource2` / `cudaResource_screenshot` /
-  `histFbo` / `histTextureID` / `histSize_`。2 組あり、**メンバ変数が指すのが「裏」**（engine が書く組）、`front_` が「表」（描画スレッドが貼る組）。
+- 表示に使う組（`Slot`）= `fbo` / `fboTextureID` / `tempfbo` / `tempTextureID` / `cudaResource2` / `cudaResource_screenshot` /
+  `histFbo` / `histTextureID` / `histSize_`。**メンバ変数が指すのが「裏」**（engine が今書いている組）、`front_` が「表」（描画スレッドが貼る組）、
+  `ready_` が「処理済み」（書き終えて表を待つコマ。出す順）、`spare_` が「空き」（`videoengine_ring.cpp`）。
+  - **組の数**: ファイルを開いて最初のコマ（デコーダの枠などを確保した後）で、表示用 GPU の空きメモリ（`cudaMemGetInfo`。GL のテクスチャも
+    数える。`retireGl` でまだ消していない分は足す）から決める（`rebuildRing` / `decideRingSize`）。全体の 1 割は残し（ドライバ・画面合成と、
+    後から確保するエンコード・画像保存などの分）、2〜4 組。足りない分はその場で作る（再生の途中で 1GB 単位の確保をしない）。
+    ログ: `[VideoEngine] 処理済みのコマの組: N 組（…）`。1 組 = fbo ＋ tempfbo（16K の RGBA8 で約 0.5GB、RGBA16 で約 1.1GB）。
+  - **なぜ 3 組以上か**: 組が表と裏の 2 つだけだと、次のコマは「前のコマが表に入る sync」を待ってから処理を始めるので、
+    「裏が空く → GUI が upload → 変換 → 処理」の順番待ちが全部 1 周期に入っていないと毎 vblank 出せない。16K の 240Hz（1 周期 4.17ms）では
+    GPU の仕事は 1 コマ約 2.7ms（変換＋処理＋描画）なのに順番待ちを含めると約 5ms（GUI の待ち 1.1・upload 0.3・GPU の順番待ち 1.8・処理 0.7）で、
+    2 vblank ごと（120fps）だった（vsync オフなら 240fps）。3 組以上なら前のコマが表に入る前に次のコマを処理しておける。
+    4 組なら 3 周期分の順番待ちを吸える（360Hz でも 8.3ms）。
+  - **書く組**（`acquireBack`。`FBO_Rendering` の始め）: 裏 → 空き（描画スレッドが読み終えるのを GPU 側で待つ）→ 組の数に足りなければ作る →
+    どれも無ければ処理済みのうち一番古いコマを出さずに上書きする（CSV の `overwritten`）。書き終えたら処理済みへ（`commitBack`。そのコマのフェンス、
+    出してよい sync の回数・時刻を付ける）。表示のペースは `backFree()`（書く組がある）を見る。
   - 処理パス・表示専用パス・ヒストグラムのプロットは裏に描く。ヒストグラムの集計・画像保存・エンコード・スポイトも、書いた直後に裏を読む
     （今までと同じ順序。メンバ変数の名前もそのまま）。一時停止中の画像保存は `rerender` で裏に描き直したものを読む。
-  - 入れ替えは描画スレッドの sync（`VideoItem` / `HistogramItem::updatePaintNode` の最初に `syncFront`）。GUI スレッドは sync の間止まっているので、
-    メンバ変数と `front_` をそのまま入れ替えてよい。`front_` を書くのは sync だけ（`reset` は `frontReset_` を立てて次の sync に任せる）。
-  - vsync オンでは、裏のコマの GPU の処理（engine の `frameFence`）が終わっていなければ入れ替えない（`glClientWaitSync` を待たずに調べる。
+  - 表へ入れるのは描画スレッドの sync（`VideoItem` / `HistogramItem::updatePaintNode` の最初に `syncFront`）。GUI スレッドは sync の間止まっているので、
+    `front_` / `ready_` / `spare_` をそのまま動かしてよい。`front_` を書くのは sync だけ（`reset` は `frontReset_` を立てて次の sync に任せる）。
+    処理済みのうち、出してよい（sync の回数・時刻が来た）もので GPU の処理が終わった一番新しいコマを表に入れる。それより古い出してよいコマは
+    出さずに空きへ（出す時刻を過ぎた）。古い表は空きへ（最後の描画のフェンス付き）。
+  - vsync オンでは、コマの GPU の処理（そのコマのフェンス）が終わっていなければ表に入れない（`glClientWaitSync` を待たずに調べる。
     終わっていなければ今の表をもう一度出し、次の拍で見直す。拍がないときは 1ms 後に描き直しを頼む）。終わっていないコマを入れると、
     描画スレッドの描画が GPU 上でそれを待って狙った vblank に遅れ、10bit のウィンドウ（NVIDIA の Deep color の経路）で 8bit と 10bit の絵が
     ずれて前後のフレームが場所ごとに混ざって見えた（UI が変わった所がちらつく。転送の圧縮なしで表示用 GPU が混むと 3 割のフレームが遅れていた。
@@ -167,12 +183,16 @@ flowchart LR
     ずれると入る sync が前後し、3 vblank ごとに出すはずが再生を続けると 2 と 4 の交互になって映像ががくがくした（録画では正常。
     絵は正しく、出る vblank だけずれた）。時刻（sync G の半周期前）は CSV（`sync_late_ms` など）と保険のタイマー（sync G の 1/4 周期後）
     にだけ使う。デコーダの「送らずに捨てる」の見込み（`g_vblank_anchor_ns`）はまだ vblank の時計（見込みだけで、外れても表示は崩れない）。
-  - **表示の間隔**（何 vblank ごとに出すか。`PlayerController::presentEveryVblanks`）: 1 コマに要る時間（`VideoEngine::readySpanMs`。
-    裏が空いた sync から、そのコマの GPU の処理が終わるまで。データが揃ったのが裏が空いた後なら揃った時刻から = デコード・転送の待ちは
-    数えない。画面に出たコマの直近 64 枚の 99 パーセンタイル）が収まる一番小さい周期の数 N。決め打ちの余裕は足さない。
+  - **表示の間隔**（何 vblank ごとに出すか。`PlayerController::presentEveryVblanks`）: 表示用 GPU が N 周期でこなせる仕事に 1 コマの仕事が
+    収まる一番小さい N。1 コマの GPU の仕事 C（`VideoEngine::gpuWorkMs`。変換＋処理。直近 32 枚の 9 割）＋ N 回の描画（vblank ごとに 1 回。
+    `renderGpuMs` = R。直近 64 回の 9 割）≦ N 周期 → N ≧ C ÷（周期 − R）。決め打ちの余裕は足さない。順番待ちは入れない（組の輪で吸う）。
+  - **処理を始める時刻**（`tryPresent`）: 出す sync の、処理に要る時間（`VideoEngine::readySpanMs`。upload の始めから GPU の処理の終わりまで。
+    順番待ちを含む。画面に出たコマの直近 64 枚の 99 パーセンタイル）前。それより前なら待つ（`uploadAtTimer_`）。今すぐ処理すると処理済みのコマを
+    組の数だけ先に抱え、画面に出るまで（と UI のコマ番号との差）が遅れる。リフレッシュより速い再生では、待つ間に届いたもっと新しいコマを出せる。
+    今から間に合う一番早い sync（gMin）もこの時間で決める。
     取りこぼし（予定の vblank に出なかったコマ）は原因で分ける（`VideoEngine::classifyMiss`）:
     **処理**（GPU の処理が予定の sync に間に合わず入れ替えを見送り、表に入るのが遅れた。sync の回数で直接分かる）なら
-    すぐ 1 つ上げる（`notePresentMiss`。上げる前に予定を決めてあった 3 枚の遅れでは重ねて上げない）。
+    すぐ 1 つ上げる（`notePresentMiss`。上げる前に予定を決めて処理してあった組の数だけのコマの遅れでは重ねて上げない）。
     **表示側**（表に入った後に vblank を取りこぼした = その vblank に Present が間に合わない・描かなかった。自前の表示では
     **表示の実績** `PresentTimeline` が DXGI の表示の統計で、前のコマとの「実際の vblank の差」と「表に入った sync の差」を比べて分かる）と
     GUI の止まりは、間隔を広げても直らないので上げない（上げていた試作では、240Hz で 2 → 3 → 4 → 5 と上げても遅れが止まらず
@@ -181,23 +201,24 @@ flowchart LR
     経緯: 「間に合えば出す」だけでは、16K のガウシアン 9x9 ＋ 平均化 9x9（約 34ms）で 2 周期に収まる回と収まらない回が混ざり、
     2 vblank と 3 vblank が不規則に入れ替わって映像ががくがくした（固定すると 3 vblank ごと = 20fps で揃う）。その次の
     「GPU の仕事（`gpuWorkMs`）＋ 1ms が N 周期の 9 割」は、決め打ちの余裕のせいで 240Hz（1 周期 4.17ms）では GPU の仕事 2.3〜2.9ms が
-    1 と 2 の境目になり、間隔が 1 と 2 を行き来して 122fps だった（vsync オフなら 240fps）。`gpu_work_ms` は計測として残す。
-  - upload から GPU の処理が終わるまでの時間（画面に出たコマごとに GL タイムスタンプで測る。直近 32 枚の最大 = `readyLatencyMs`、
-    CSV の `ready_lat_ms`）は計測だけ。これで「今描いて間に合う一番早い vblank」を決める案は試して戻した（16K のガウシアン 9x9 で約 33ms と
-    2 周期ちょうどの境目にあり、余裕を足すと 3 周期ごと = 20fps に落ちた。見送りに任せると 30fps。再生開始の外れ値で数秒 4fps にもなった）。
+    1 と 2 の境目になり、間隔が 1 と 2 を行き来して 122fps だった（vsync オフなら 240fps）。「裏が空いてから処理が終わるまで（順番待ちを含む）」は
+    組が 2 つの作りでは正しかったが、順番待ちで約 5ms かかり 120fps だった（組の輪にした理由）。
+  - upload から GPU の処理が終わるまでの時間の最大（直近 32 枚 = `readyLatencyMs`、CSV の `ready_lat_ms`）は計測だけ。
+    以前、組が 2 つの作りでこれで「今描いて間に合う一番早い vblank」を決める案は戻した（16K のガウシアン 9x9 で約 33ms と 2 周期ちょうどの
+    境目にあり、余裕を足すと 3 周期ごと = 20fps に落ちた）。今は間隔を GPU の仕事で決め、この時間は処理を始める時刻にだけ使う（上の 2 項目）。
   - 入れ替えるのは、映像とヒストグラムの item を両方 `update()` した直後の sync だけ（`armSwap` が次の sync の回数を覚え、`syncFront` が照らす）。
     `armSwap` するのは `kickPresent`（`presentRequested` の直後）、出してよい時刻を待たないコマの `frameReady` の直後、`reset`。
     片方の item だけが描き直される sync（UI の操作・アプリの切り替えでウィンドウが再表示されたときなど拍の外の描画）で入れ替えると、
     もう片方のノードが裏に回った組（engine が次のコマを書いている）を貼ったまま描かれ、前のコマや書きかけのコマが一瞬出ていた（vsync オン）。
-  - 裏に出していないコマがある間は `pending_`。表示のペースは `backFree()` を見て、空くまで次のコマを描かない（`backFreed` で再開）。
-    すぐ出す経路（一時停止・シーク・vsync オフ）は上書きしてよい（最新のコマが出る。CSV の `overwritten`）。
+  - 表示のペースは `backFree()`（書く組がある）を見て、無ければ次のコマを描かない（`backFreed` = 表に入れて組が空いたで再開）。
+    すぐ出す経路（一時停止・シーク・vsync オフ）は上書きしてよい（処理済みの一番古いコマ。最新のコマが出る。CSV の `overwritten`）。
   - 出してよい時刻（`setNextRelease`）付きのコマは、その時刻より前の sync では入れ替えない（`DECODE_CORE.md` 3.6）。
-- 大きさ・形式が変わったら裏の組だけ作り直す（`createBackTargets`）。表は表示中なので触らず、入れ替えで裏に回ってきたときに
-  `FBO_Rendering` の先頭で作り直す（作ったときの大きさ・形式 `backW_` / `backH_` / `backRgba16_` が今と違えば）。
+- 大きさ・形式が変わったら表以外の組を作り直す（`rebuildRing`）。表は表示中なので触らず、空きに戻って裏にしたときに
+  `acquireBack` が作り直す（作ったときの大きさ・形式 `backW_` / `backH_` / `backRgba16_` が今と違えば）。
   ヒストグラムのプロット先も同じ（`drawHistogram` が `histFbo` の無い組・大きさの違う組を作り直す）。
 - 描画スレッドが貼っているかもしれないテクスチャは、すぐ消さずに `retiredGl_` に置き、表から外れて swap を 2 回過ぎてから消す
   （すぐ消すと名前が使い回され、item が別のテクスチャを貼ることがある）。FBO はコンテキスト間で共有されないのですぐ消す。
-- VRAM は fbo・tempfbo が 1 組ぶん増える（16K の RGBA16 で 1 枚約 1GB × 2）。
+- VRAM は fbo・tempfbo が組の数だけ要る（16K の RGBA16 で 1 組約 1.1GB。組の数は空きメモリで決める）。
 
 ## 4. 1 フレームの流れ
 

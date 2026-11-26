@@ -74,6 +74,7 @@ SOURCES += \
     $$PWD/src/main/driverprofile.cpp \
     $$PWD/src/main/mainwindow.cpp \
     $$PWD/src/qmlui/videoengine.cpp \
+    $$PWD/src/qmlui/videoengine_ring.cpp \
     $$PWD/src/qmlui/videoitem.cpp \
     $$PWD/src/qmlui/displayprobe.cpp \
     $$PWD/src/qmlui/perfmeter.cpp \
@@ -118,6 +119,7 @@ HEADERS += \
     $$PWD/src/main/mainwindow.h \
     $$PWD/src/main/driverprofile.h \
     $$PWD/src/qmlui/videoengine.h \
+    $$PWD/src/qmlui/recentsamples.h \
     $$PWD/src/qmlui/videoitem.h \
     $$PWD/src/qmlui/displayprobe.h \
     $$PWD/src/qmlui/perfmeter.h \

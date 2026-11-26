@@ -23,18 +23,25 @@
 //   描画は Qt Quick の描画スレッド（threaded render loop）。vsync の swap で止まるのは描画スレッドだけで、
 //   GUI スレッド（コマの受け取り・upload・UI）は止まらない。
 //
-//   表示に使う組（fbo・tempfbo・ヒストグラムのプロット先・その CUDA の登録）は 2 組ある:
-//     裏（メンバの fbo / fboTextureID / cudaResource2 / histFbo ... がそのまま指す）: engine が書く。
+//   表示に使う組（Slot: fbo・tempfbo・ヒストグラムのプロット先・その CUDA の登録）は 2〜4 組の輪（videoengine_ring.cpp）:
+//     裏（メンバの fbo / fboTextureID / cudaResource2 / histFbo ... がそのまま指す）: engine が今書いている組。
 //       ヒストグラムの集計・画像保存・エンコード・スポイトも、書いた直後にここを読む
+//     処理済み（ready_）: 書き終えて、まだ表に入っていないコマ（出す順）。書き終えたら裏から移す（commitBack）
 //     表（front_）: 描画スレッドが貼って表示する。engine は書かない
-//   入れ替えは sync の間（GUI スレッドが止まっている。VideoItem::updatePaintNode → syncFront）だけ。
-//   CPU 側の排他はこれで足りる（front_ を書くのは sync だけで、その間 GUI スレッドは止まっている）。
+//     空き（spare_）: 表から外れた組・出さずに捨てたコマの組。engine は次に書くときここから取る（acquireBack）
+//   組の数はファイルを開いたとき（解像度・形式が決まったとき）に表示用 GPU の空きメモリで決める（最大 4）。
+//   組が 2 つなら以前と同じ「表と裏」。3 つ以上あると、前のコマが表に入る前に次のコマを処理しておけるので、
+//   「表に入れる sync を待ってから次を処理する」順番待ちが 1 周期に収まらなくても毎 vblank 出せる
+//   （16K の 240Hz: GPU の仕事は 1 コマ約 2.7ms なのに、順番待ちを含めると 5ms かかり 120fps だった）
+//   表へ入れるのは sync の間（GUI スレッドが止まっている。VideoItem::updatePaintNode → syncFront）だけ。
+//   CPU 側の排他はこれで足りる（front_ / ready_ / spare_ を描画スレッドが触るのは sync だけで、その間 GUI スレッドは止まっている）。
 //   GPU 上の順序はフェンスで渡す:
-//     engine → 描画スレッド : 描き終えたら frameFence。sync で glWaitSync
-//     描画スレッド → engine : swap のたびに displayDoneFence。表から外した組の backFreeFence_ になり、
-//                            engine はその組に書く前に glWaitSync（CPU は待たない）
-//   表示のペース（PlayerController）は裏にコマを先に描いておき、出してよい時刻（releaseAt）を付ける。
-//   syncFront はその時刻より前の sync では入れ替えない（docs/DECODE_CORE.md 3.6）
+//     engine → 描画スレッド : コマを書き終えたら、そのコマのフェンス（ReadyFrame::fence）。表に入れたら frameFence_ になり、
+//                            描画スレッドは sync で glWaitSync
+//     描画スレッド → engine : swap のたびに displayDoneFence。表から外した組の空きのフェンス（SpareSlot::freeFence）になり、
+//                            engine はその組に書く前に glWaitSync（CPU は待たない。backFreeFence_）
+//   表示のペース（PlayerController）は出してよい sync の回数（releaseGen）を付けて先に処理しておく。
+//   syncFront はその sync より前には表に入れない（docs/DECODE_CORE.md 3.6）
 // ==============================================================
 
 #include "src/videoprocess/save_encode.h"
@@ -42,6 +49,7 @@
 #include "src/main/__global__.h"
 #include "src/main/glwidget.h"          // CudaObjRetireRing を共用する
 #include "src/qmlui/perfmeter.h"       // 性能 HUD の計測
+#include "src/qmlui/recentsamples.h"   // 直近の測り値の百分位
 
 #include <QObject>
 #include <QOpenGLContext>
@@ -128,7 +136,7 @@ public:
     quint64 frameSerial()     const { return frame_serial_; }
 
     // ---- 描画スレッドの sync から（VideoItem / HistogramItem::updatePaintNode。GUI スレッドは止まっている）----
-    //   syncFront: 裏に出してよいコマがあれば表と入れ替える（出してよい時刻より前の sync では入れ替えない）。
+    //   syncFront: 処理済みのコマのうち、出してよく GPU の処理も終わった一番新しいものを表に入れる（出してよい sync より前には入れない）。
     //   どちらの item から何回呼んでもよい（入れ替えは 1 回）。入れ替えたら backFreed を出す
     bool    syncFront();
     bool    frontValid()       const { return front_.valid; }
@@ -167,10 +175,12 @@ public:
     // ---- 表示のペース（PlayerController の待ち行列が使う）----
     // 実際の vblank の格子。vbNs = 直近の vblank の時刻（mono_now_ns と同じ物差し）、perNs = 周期。取れなければ false
     bool   vblankGrid(qint64& vbNs, double& perNs) const;   // ウィンドウのモニター（VblankClock）→ 測れなければ DWM
-    // 裏が空いているか（前に描いたコマがもう表に入った）。空いていないうちに upload すると、まだ出ていないコマを上書きする
-    // 裏が空いている（前のコマが表に入った）。診断 CUDA_VIEWER_UPLOAD_AFTER_RENDER=1 では、表に入れた sync の描画を
-    //   GL へ出し終えるまで（noteAfterRendering）空いていないことにする（次のコマの重い処理を、この vblank のウィンドウの描画より後に積む）
-    bool   backFree() const { return !pending_ && !backRenderPending_.load(); }
+    // 次のコマを書く組がある（裏・空き・まだ作っていない組のどれか）。無いうちに upload すると、まだ出ていない一番古いコマを上書きする。
+    //   診断 CUDA_VIEWER_UPLOAD_AFTER_RENDER=1 では、表に入れた sync の描画を GL へ出し終えるまで（noteAfterRendering）空いていない
+    //   ことにする（次のコマの重い処理を、この vblank のウィンドウの描画より後に積む）
+    bool   backFree() const { return !backRenderPending_.load() && (fbo != 0 || !spare_.empty() || slotsMade_ < ringSize_); }
+    int    ringSize() const { return ringSize_; }       // 組の数（2〜4。ファイルを開いたときに決める）
+    int    readyCount() const { return int(ready_.size()); }   // 処理済みで表を待つコマの数
     static bool uploadAfterRender();
     static int  procBands();       // 診断 CUDA_VIEWER_PROC_BANDS
     // 描画スレッドが swap している最中（afterRendering の終わり〜frameSwapped）。この間 engine は GL を呼ばない
@@ -182,9 +192,11 @@ public:
     static void setPresentOnGuiThread(bool on);
     // 表示の間隔の予定（何 vblank ごとに出すか。PlayerController::presentEveryVblanks）。取りこぼしはこの予定より遅れたときだけ数える
     void setPlannedPresentInterval(int vblanks) { plannedEvery_.store(vblanks < 1 ? 1 : vblanks); }
-    // 裏のコマが出してよい時刻を待っているか（その間は item を描き直させない。時刻になったら kickPresent が描かせる）
+    // 次に出すコマ（処理済みの先頭）が出してよい時刻を待っているか（その間は item を描き直させない。時刻になったら kickPresent が描かせる）
     bool   waitingRelease() const {
-        return pending_ && ((releaseAtGen_ > 0 && releaseAtGen_ > syncGen_.load() + 1) || releaseAtNs_ > mono_now_ns());
+        if (ready_.empty()) return false;
+        const ReadyFrame& r = ready_.front();
+        return (r.releaseAtGen > 0 && r.releaseAtGen > syncGen_.load() + 1) || r.releaseAtNs > mono_now_ns();
     }
     // 表示のペース（vsync オン）: 何回目の sync で表に入れてよいか（sync の回数で数える。時計を swap（拍の sync）に揃える。
     //   0 = 数えない）。setNextRelease の時刻は CSV と保険のタイマーにだけ使う
@@ -196,16 +208,16 @@ public:
     // upload にかかる CPU の時間の移動平均（ms。表示のペースが「今から間に合う vblank」を見積もる）
     double uploadCpuMs() const { return uploadCpuEmaMs_; }
     // upload を始めてから、そのコマの GPU の処理（変換・フィルタ・ヒストグラム）が終わるまで（ms。画面に出たコマの直近 32 枚の最大。
-    //   測れていなければ -1）。計測（CSV の ready_lat_ms）。表示のペースには使っていない（docs/IMG_PROCESS_CORE.md）
-    double readyLatencyMs() const { return readyLatMaxMs_; }
-    // 1 コマの GPU の仕事の時間（ms。変換＋GL の処理。待ち時間を含まない。直近 32 枚の 9 割の値。測れていなければ -1）。計測（CSV）
-    double gpuWorkMs() const { return gpuWorkP90Ms_; }
-    // 1 コマに要る時間（ms）: 裏が空いてから（データが揃ったのがそれより後ならそこから）、そのコマの GPU の処理が終わるまで。
-    //   画面に出たコマの直近 64 枚の 99 パーセンタイル。測れていなければ -1。
-    //   表示の間隔（何 vblank ごとに出すか。PlayerController::presentEveryVblanks）はこれが何周期に収まるかで決める
-    double readySpanMs() const { return readySpanP99Ms_; }
-    // 次の upload のコマのデータが揃った時刻（PlayerController が見た時刻。mono_now_ns。0 = 分からない）。1 回の upload で使い捨て
-    void   setNextReadySince(qint64 ns) { nextReadySinceNs_ = ns; }
+    //   測れていなければ -1）。計測（CSV の ready_lat_ms）
+    double readyLatencyMs() const { return readyLat_.percentile(1.0, 1); }
+    // 1 コマの GPU の仕事の時間（ms。変換＋GL の処理。待ち時間を含まない。直近 32 枚の 9 割の値。測れていなければ -1）。
+    //   表示の間隔（何 vblank ごとに出すか。PlayerController::presentEveryVblanks）はこれと renderGpuMs で決める
+    double gpuWorkMs() const { return gpuWork_.percentile(0.9, 8); }
+    // 1 回の描画（UI と映像を画面へ）の GPU の時間（ms。直近 64 回の 9 割の値。測れていなければ -1）。vblank ごとに掛かる
+    double renderGpuMs() const { return renderGpu_.percentile(0.9, 8); }
+    // 処理に要る時間（ms）: upload を始めてから、そのコマの GPU の処理が終わるまで（順番待ちを含む）。画面に出たコマの直近 64 枚の
+    //   99 パーセンタイル。測れていなければ -1。表示のペースは、出す sync のこの時間前に upload する（PlayerController::tryPresent）
+    double readySpanMs() const { return readySpan_.percentile(0.99, 16); }
     // 映像を出すウィンドウ（main.cpp が渡す）
     void   setPresentWindow(QQuickWindow* w);   // kickPresent の UpdateRequest の宛先。拍の間の UpdateRequest をここで止める
     // 拍（表示のペースの最中だけ）: ウィンドウの UpdateRequest を止め、swap の直後に 1 回だけ sync する（videoengine.cpp）
@@ -259,7 +271,6 @@ private:
     void setShaderUniform(int width, int height);
 
     void initCudaTexture(int width, int height);
-    void initTextureCuda(int width, int height);
     void initCudaScreenshot(int width, int height);
     void initCudaHist();
     void initHistTarget(const QSize& size);
@@ -277,9 +288,8 @@ private:
     static std::vector<int> make_nice_y_labels(int max_value);
 
     void waitBackFree();              // 自分のコンテキストで backFreeFence_ を待つ（裏に書く前）
-    void publishFrameFence();
-    void createBackTargets(int width, int height);   // 裏の fbo / tempfbo と CUDA の登録を作る（古いものは retireGl）
-    void retireGl(GLuint tex, GLuint fb);            // 描画スレッドが貼っているかもしれない GL の名前は後で消す
+    GLsync makeFrameFence();          // 書き終えたコマのフェンス（他のコンテキストが待てるよう flush する）
+    void retireGl(GLuint tex, GLuint fb, qint64 bytes = 0);   // 描画スレッドが貼っているかもしれない GL の名前は後で消す
     void collectRetiredGl();                         // 表から外れ、sync を 2 回過ぎたものを消す
     void kickPresent();                              // 待っているコマを sync に拾わせる（GUI スレッド）
     void setInteropNonBlocking(bool nb);             // 変換のストリームを blocking / non-blocking に（videoengine.cpp）
@@ -292,8 +302,6 @@ private:
                         const RenderGpu& rg, unsigned presentId);
     // 取りこぼしの判定と分類（onFrameSwapped）: 予定の vblank に出なかったか、なぜか（missCls。framePresented の説明）
     int  classifyMiss(double intervalMs, const ShownFrame& painted);
-    // 表示の間隔を決める測り値（readySpanMs）に、画面に出たコマ 1 枚の分を足す
-    void noteReadySpan(const ShownFrame& painted, qint64 procGpuEndNs);
     // engine の処理の GPU の時刻（計測）: FBO_Rendering の始め（CPU と GPU）と終わり（GPU）。-1 = なし
     struct ProcGpu { qint64 cpuStartNs = -1, gpuStartNs = -1, gpuEndNs = -1;
                      double histGpuMs = -1; };   // ヒストグラムのコンピュートシェーダの GPU の時間
@@ -322,7 +330,7 @@ private:
     bool   renderStampInit();
     GLuint renderStamp();
     qint64 renderStampRead(GLuint q, bool wait = false);
-    std::atomic<bool> renderStampsOn_{false};   // 描画スレッドの GPU 計測（CSV を開いたときだけ）
+    std::atomic<bool> renderStampsOn_{true};    // 描画スレッドの GPU 計測（表示の間隔に使うので常に。renderGpuMs）
 
     void waitScreenshotSaved();
 
@@ -455,16 +463,15 @@ private:
         quint64 releaseGen = 0;  // 表に入れてよい sync の回数（表示のペースの予定。0 = 予定なし）
         quint64 entryGen = 0;    // 実際に表に入った sync の回数
         bool    heldNotReady = false;   // GPU の処理が終わっておらず、入れ替えを見送った sync があった
-        qint64  readySinceNs = 0;   // データが揃った時刻（PlayerController が見た時刻。0 = 分からない）
         qint64  syncNs = 0;      // 表に入れた sync の時刻
         quint64 upSeq = 0;       // upload の通し番号（計測の hostStamps_。rerender は 0）
         // upload の内訳（計測。ms、-1 = なし）: 2 つ前のコマの GPU 待ち・入力テクスチャの map・FBO_Rendering・全体
         double  upWaitMs = -1, upMapMs = -1, upFboMs = -1, upTotalMs = -1;
     };
 
-    // ---- 表（描画スレッドが表示している組）。書くのは syncFront（sync の間）だけ ----
-    struct Front {
-        bool   valid = false;
+    // ---- 組（Slot）の輪（videoengine_ring.cpp。この見出しのコメントは先頭の説明）----
+    struct Slot {
+        bool   valid = false;                      // 表: 出すコマがある
         GLuint fbo = 0, fboTex = 0, tempfbo = 0, tempTex = 0;
         cudaGraphicsResource* res = nullptr;       // fboTex の登録（NVENC / ヒストグラム / スポイト）
         cudaGraphicsResource* resShot = nullptr;   // fboTex の登録（画像保存）
@@ -476,15 +483,42 @@ private:
         bool   histValid = false;
         ShownFrame shown;                          // このコマ（表示の計測）
     };
-    Front front_;
+    struct ReadyFrame {                            // 処理済みで、まだ表に入っていないコマ
+        Slot    slot;
+        GLsync  fence = nullptr;                   // このコマの GPU の処理（engine が書き終えた）
+        qint64  releaseAtNs = 0;                   // 出してよい時刻（0 = すぐ）
+        quint64 releaseAtGen = 0;                  // 表に入れてよい sync の回数（0 = 数えない）
+        bool    heldNotReady = false;              // GPU の処理が終わっておらず見送った sync があった
+    };
+    struct SpareSlot {                             // 空いている組
+        Slot   slot;
+        GLsync freeFence = nullptr;                // 描画スレッドがこの組を読み終えた（表から外したときの displayDoneFence）
+    };
+    Slot front_;                                   // 表（書くのは syncFront だけ）
+    std::deque<ReadyFrame> ready_;                 // 処理済み（出す順）
+    std::vector<SpareSlot> spare_;                 // 空き
+    std::vector<GLsync> deadFences_;               // 捨てたフェンス（engine のコンテキストで消す。deleteDeadFences）
+    int    ringSize_ = 2;                          // 組の数（decideRingSize）
+    int    slotsMade_ = 0;                         // 今ある組の数（表・処理済み・裏・空きの合計）
     // 裏の状態（fbo などのメンバが指す組）
     int    backW_ = 0, backH_ = 0; bool backRgba16_ = false;   // fbo / tempfbo を作ったときの大きさ・形式
     bool   backHistValid_ = false;     // 裏のヒストグラムのプロットがこのコマのものか
-    bool   pending_ = false;           // 裏に、まだ表に入っていないコマがある
-    qint64 releaseAtNs_ = 0;           // そのコマを出してよい時刻（0 = すぐ）
-    qint64 nextReleaseNs_ = 0;         // 次に描くコマの分（setNextRelease）
-    quint64 releaseAtGen_ = 0;         // そのコマを入れてよい sync の回数（0 = 数えない）
-    quint64 nextReleaseGen_ = 0;       // 次に描くコマの分（setNextReleaseGen）
+    qint64 nextReleaseNs_ = 0;         // 次に描くコマの出してよい時刻（setNextRelease）
+    quint64 nextReleaseGen_ = 0;       // 同・sync の回数（setNextReleaseGen）
+    // 輪の操作（videoengine_ring.cpp。engine のコンテキストで。syncFront だけは描画スレッドの sync）
+    Slot   takeBack();                             // 裏の組をメンバから外して返す（メンバは空になる）
+    void   putBack(const Slot& s);                 // 組を裏にする（メンバへ）
+    bool   createSlot(Slot& s, int width, int height);   // fbo / tempfbo と CUDA の登録を作る
+    void   destroySlot(Slot& s);                   // 組を消す（GL の名前は描画スレッドが読み終えてから: retireGl）
+    bool   acquireBack();                          // 書く組を用意する（裏 → 空き → 新しく作る → 一番古い処理済みを上書き）
+    void   commitBack(qint64 releaseAtNs, quint64 releaseAtGen);   // 書き終えた裏を処理済みへ
+    void   dropAllReady();                         // 処理済みのコマを出さずに空きへ（reset）
+    void   rebuildRing(int width, int height);     // 解像度・形式が決まった（ファイルを開いた）: 組の数を決めて作り直す
+    int    decideRingSize(qint64 bytesPerSlot) const;   // 表示用 GPU の空きメモリから（2〜4）
+    void   deleteDeadFences();
+    qint64 slotBytes(int width, int height, bool rgba16) const;
+    qint64 retiredBytes_ = 0;                      // retireGl でまだ消していない分（空きメモリに足して数える）
+    bool   ringDecided_ = false;                   // 今のファイルの組の数を決めた（reset で false）
     std::atomic<qint64> lastSyncNs_{0};
     std::atomic<bool> frontReset_{false};   // reset で表を消す（次の sync で）
     std::atomic<quint64> syncGen_{0};     // 描画スレッドの sync の回数（noteBeforeSync）
@@ -497,7 +531,7 @@ private:
     std::atomic<int> plannedEvery_{1};    // 表示の間隔の予定（vblank の数。setPlannedPresentInterval）
     std::atomic<int> notReadyHolds_{0};   // 裏のコマの GPU の処理が終わっておらず入れ替えなかった sync の数（CSV の not_ready）
     std::atomic<quint64> renderGen_{0};   // 描画スレッドの swap の回数（retireGl の消してよい時期）
-    struct RetiredGl { GLuint tex = 0, fb = 0; quint64 gen = 0; };
+    struct RetiredGl { GLuint tex = 0, fb = 0; quint64 gen = 0; qint64 bytes = 0; };
     std::vector<RetiredGl> retiredGl_;
     QTimer* releaseTimer_ = nullptr;   // 出してよい時刻の 1/4 周期後に、まだ裏に残っていれば kickPresent（拍が止まったときの保険）
     bool   heartbeat_ = false;         // 拍の最中（setHeartbeat）
@@ -519,26 +553,14 @@ private:
     bool   diagOver_ = false;
     double uploadCpuEmaMs_ = 2.0;
     std::atomic<bool> backRenderPending_{false};   // 表に入れた sync の描画をまだ GL へ出していない（診断 UPLOAD_AFTER_RENDER）
-    static constexpr int kReadyLatN = 32;
-    double readyLat_[kReadyLatN] = {};
-    int    readyLatCount_ = 0, readyLatPos_ = 0;
-    double readyLatMaxMs_ = -1.0;
-    void   noteReadyLatency(double ms);
-    static constexpr int kGpuWorkN = 32;
-    double gpuWork_[kGpuWorkN] = {};
-    int    gpuWorkCount_ = 0, gpuWorkPos_ = 0;
-    double gpuWorkP90Ms_ = -1.0;
-    void   noteGpuWork(double ms);
-    static constexpr int kReadySpanN = 64;
-    double readySpan_[kReadySpanN] = {};
-    int    readySpanCount_ = 0, readySpanPos_ = 0;
-    double readySpanP99Ms_ = -1.0;
-    qint64 nextReadySinceNs_ = 0;      // 次の upload の分（setNextReadySince）
+    RecentSamples<32> readyLat_;      // upload → GPU の処理の終わり（readyLatencyMs）
+    RecentSamples<32> gpuWork_;       // 1 コマの GPU の仕事（gpuWorkMs）
+    RecentSamples<64> renderGpu_;     // 1 回の描画の GPU の時間（renderGpuMs）
+    RecentSamples<64> readySpan_;     // 処理に要る時間（readySpanMs）
     // 表示の実績（自前の表示のときだけ。onPresentShown）
     PresentTimeline* timeline_ = nullptr;
     unsigned shownPresentId_ = 0;      // onPresentShown で受けた present の番号（onRenderThreadSwapped が onFrameSwapped へ渡す）
     int      lateFrames_ = 0;          // 表示側で vblank に遅れたと分かったコマのうち、まだ取りこぼしとして数えていない数
-    bool     backHeldNotReady_ = false;   // 裏のコマで、GPU の処理が終わっておらず入れ替えを見送った（syncFront）
     // GUI スレッドが止まった所の計測（CSV）。前のコマが出てからこのコマが出るまで
     double upWaitMs_ = -1, upMapMs_ = -1;   // 今の upload の分（FBO_Rendering が rendered_ に移す）
     double kickMaxMs_ = 0, kickSumMs_ = 0;  // kickPresent の sync で止まった時間
