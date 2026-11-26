@@ -9,9 +9,8 @@ import CudaViewer
 //   画面全体を覆うダイアログ: エンコード設定・画像保存設定・プロパティ
 //   C++ 側の窓口は context property（player / encoder / shotSettings）
 //
-//   載せ先は 2 通り（どちらも hostWindow に見える窓を渡す。最小化・最大化・全画面・閉じるはそこへ頼む）
-//     ・自前の表示（既定）: PresentHost（C++。QQuickRenderControl で描いて自前の DXGI スワップチェーンで出す）
-//     ・従来の Qt の窓（CUDA_VIEWER_PRESENT=qt）: Main.qml の ApplicationWindow
+//   載せ先は PresentHost（C++。QQuickRenderControl で描いて自前の DXGI スワップチェーンで出す）。
+//   hostWindow に見える窓を渡す（最小化・最大化・全画面・閉じるはそこへ頼む）。
 //   窓の大きさ・最小サイズ・タイトル・背景色は載せ先が持つ
 Page {
     id: win

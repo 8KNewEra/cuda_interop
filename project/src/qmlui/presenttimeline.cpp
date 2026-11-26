@@ -9,11 +9,6 @@ void PresentTimeline::noteStats(const DxgiSwapChain::Stats& s)
     statsValid_ = s.valid && s.shownPresent != 0;
     if (!statsValid_) return;
     if (s.shownPresent == latestShown_) return;   // 同じ present: 最初に見た vblank のまま
-    if (latestShown_ != 0 && s.shownPresent == latestShown_ + 1) {
-        ++pairs_;
-        if (int(s.shownVblank - latestVblank_) >= 2) ++held_;
-    }
-    latestVblank_ = s.shownVblank;
     shown_[shownPos_] = {s.shownPresent, s.shownVblank};
     shownPos_ = (shownPos_ + 1) % kShown;
     if (shownCount_ < kShown) ++shownCount_;
@@ -42,7 +37,8 @@ int PresentTimeline::resolve()
         if (prev_.valid) {
             const long long actual  = int(vb - prev_.vblank);
             const long long planned = qint64(f.gen) - qint64(prev_.gen);   // sync の差 = Present の差（拍の間）
-            if (actual > planned) ++late;
+            ++compared_;
+            if (actual > planned) { ++late; ++lateCount_; }
         }
         prev_ = {true, vb, f.gen};
     }

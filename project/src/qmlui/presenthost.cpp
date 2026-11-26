@@ -108,7 +108,7 @@ bool PresentHost::initialize(QString* error)
     return true;
 }
 
-// GL の文脈: engine・従来の経路と同じ既定フォーマットで、共有の文脈とつなぐ（engine のテクスチャをそのまま貼る）
+// GL の文脈: engine と同じ既定フォーマットで、共有の文脈とつなぐ（engine のテクスチャをそのまま貼る）
 bool PresentHost::createGl(QString* error)
 {
     ctx_ = new QOpenGLContext;
@@ -185,7 +185,7 @@ void PresentHost::requestFrame()
     if (slotAvailable_) scheduleRender();
 }
 
-// 合図（onSlot）のときは engine の swap の知らせ（onFrameSwapped → 拍）が先に積まれているので、拍があればそちらで描き、
+// 映像のコマと UI の更新は vblank の拍（VideoEngine::onVblankTick → kickPresent）でも描く。拍が先に描いていれば、
 // ここに来た時には描くものが残っていない
 void PresentHost::scheduleRender()
 {
@@ -197,7 +197,7 @@ void PresentHost::scheduleRender()
     }, Qt::QueuedConnection);
 }
 
-// engine の拍: 描けるならその場で（従来の「sync を頼んで待つ」と同じ順序）。描けなければ次の合図で
+// engine の拍: 描けるならその場で。描けなければ次の合図で
 void PresentHost::kick()
 {
     dirty_ = true;
@@ -267,13 +267,14 @@ void PresentHost::renderFrame()
         const qint64 t1 = mono_now_ns();
         renderMsMax_ = (std::max)(renderMsMax_, (t1 - t0) / 1e6);
         noteSlotToPresent(t1);
+        if (VideoEngine* eng = VideoEngine::instance()) eng->notePresentIssued();   // 次のコマの処理はこの描画の後に積む
     } else {
         dirty_ = true;   // 次の機会にもう一度
     }
     inRender_ = false;
 }
 
-// Qt Quick を canvas へ描く。engine への知らせ（noteBeforeSync など）は QQuickWindow のシグナルで出る（qmlapp.cpp）
+// Qt Quick を canvas へ描く。engine への知らせ（描画の前後）は QQuickWindow のシグナルで出る（qmlapp.cpp）
 bool PresentHost::drawScene()
 {
     if (!ctx_->makeCurrent(surface_)) return false;
@@ -345,7 +346,7 @@ void PresentHost::noteSlotToPresent(qint64 presentNs)
 }
 
 // 5 秒ごと: 何枚出したか、待ち行列の深さ（出るまで何回か）、1 枚の描画にかかった時間、
-//   表示側の遅れの手がかり（合図から Present まで・2 vblank 以上画面に残った present）
+//   表示側の遅れの手がかり（合図から Present まで・予定の vblank に遅れたコマ）
 void PresentHost::logStats()
 {
     const qint64 now = mono_now_ns();
@@ -356,15 +357,15 @@ void PresentHost::logStats()
     const DxgiSwapChain::Stats s = swapChain_.stats();
     const QString perSec = QString::number(presents_ / secs, 'f', 1);
     const QString render = QString::number(renderMsMax_, 'f', 1);
-    int pairs = 0, held = 0;
-    timeline_.takeHeldPresents(pairs, held);
+    int compared = 0, late = 0;
+    timeline_.takeLateCount(compared, late);
     const QString slot = QString("合図から Present まで 最大 %1 ms（1 周期超え %2 回）")
                          .arg(slotToPresentMaxMs_, 0, 'f', 1).arg(slotToPresentOver_);
     if (s.valid)
         qDebug().noquote() << QString("[present] %1 枚/秒、最後の present %2・画面に出た present %3（vblank %4、出るまで %5 回）、1 枚の描画 最大 %6 ms、"
-                                      "%7、2 vblank 以上残った present %8/%9")
+                                      "%7、予定の vblank に遅れたコマ %8/%9")
                               .arg(perSec).arg(s.lastPresent).arg(s.shownPresent).arg(s.shownVblank)
-                              .arg(int(s.lastPresent) - int(s.shownPresent)).arg(render, slot).arg(held).arg(pairs);
+                              .arg(int(s.lastPresent) - int(s.shownPresent)).arg(render, slot).arg(late).arg(compared);
     else
         qDebug().noquote() << QString("[present] %1 枚/秒、表示の統計なし（画面合成を通っている）、1 枚の描画 最大 %2 ms、%3").arg(perSec, render, slot);
     presents_ = 0;

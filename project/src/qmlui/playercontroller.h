@@ -24,6 +24,7 @@
 #include <deque>
 #include <vector>
 #include "src/main/__global__.h"
+#include "src/qmlui/recentsamples.h"
 
 class VideoEngine;
 class decode_thread;
@@ -297,12 +298,14 @@ private:
     int     presentEveryN_ = 1;
     void    resetDecodeCap();           // デコードの上限を忘れて取り直す（前提が変わった: 再生速度・1 コマの GPU の仕事）
     qint64  presentLowerSinceNs_ = 0;   // 下げてよい状態が続いている起点（下げるのは presentLowerWaitNs_ 続いてから）
-    qint64  presentLowerWaitNs_ = 1000000000LL;   // 下げるまで待つ長さ（下げた直後に遅れたら倍。最大 16 秒）
+    qint64  presentLowerWaitNs_ = 1000000000LL;   // 下げるまで待つ長さ（下げた後すぐ上げたら倍。最大 16 秒。noteIntervalRaise）
     qint64  presentLoweredAtNs_ = 0;    // 最後に下げた時刻（その後すぐ遅れたら、下げたのが早すぎた）
     bool    presentMissRaised_ = false; // 今の間隔は予定の vblank に遅れて上げたもの（測り値では 1 つ下で足りる）
     int     presentFramesSinceRaise_ = 0;   // 上げてから画面に出たコマの数（上げる前に予定を決めたコマの遅れで重ねて上げない）
     int     presentEveryVblanks(double perNs, qint64 now);   // 測り値（VideoEngine::gpuWorkMs / renderGpuMs）から。下げるのはここだけ
-    void    notePresentMiss(int missCls, qint64 now);        // 予定の vblank に遅れた（表示の実績）: すぐ 1 つ上げる
+    void    notePresentMiss(int missCls, qint64 now);        // 処理が予定の sync に間に合わなかった: すぐ 1 つ上げる
+    void    noteIntervalRaise(qint64 now);                   // 上げる前に: 下げたのが早すぎたら次に下げるまでの間を倍に
+    RecentSamples<32> expandMs_;                             // 展開の時間（圧縮転送。デコーダが測る。presentEveryVblanks）
     void    setPresentInterval(int n, const QString& why, bool workChanged);
     // リフレッシュより速い再生（目標 fps > 画面のリフレッシュ）: デコードは刻みに任せ、vblank ごとに一番新しいコマを 1 枚出す
     bool    overRefresh_ = false;
@@ -314,7 +317,8 @@ private:
     static bool frameDataReady(const VideoFrame& f);   // decode_ready を待たずに調べる（無ければ揃っている）
     void    pruneOverRefreshQueue();                   // 揃った一番新しいコマより古いコマを捨てる（新しい未着のコマは残す）
     QTimer  readyPollTimer_;                           // 揃っていないコマしか無いとき 1ms おきに見直す
-    QTimer  uploadAtTimer_;                            // リフレッシュより速い再生: 出す sync の処理に要る時間前に処理を始める
+    quint64 plannedGen_ = 0;                           // 処理を始める vblank を待っているコマの出す sync（tryPresent。vblankDrawIssued で見直す）
+    qint64  pickAnchorNs_ = 0;                         // 最後にコマを選んだ時刻の見込み（出す sync − 処理に要る時間。syncDecodeSkip）
     // その間のデコードの上限（表示を落とさないための余裕。notePresentedForCap）
     double  decodeCapFps_ = 0;          // 刻みの上限（0 = 選んだ再生速度のまま）
     qint64  capTargetDurNs_ = 0;        // 上限を決めたときの選んだ再生速度の 1 コマ（変わったら取り直す）
@@ -344,14 +348,14 @@ private:
 
     // ---- UI の定期更新を表示のペースの空き時間に寄せる（docs/DECODE_CORE.md 3.6）----
     //   性能 HUD（250ms）・動画情報（500ms）・推移の記録（1 秒）の通知は QML の評価と追加の描画を起こす。
-    //   表示のペースの最中は印だけ付け、コマの swap の直後（framePresented）にまとめて出す
+    //   表示のペースの最中は印だけ付け、コマが画面に入った直後（framePresented）にまとめて出す
     enum UiTick { UiPerf = 1, UiInfo = 2 };
     int     pendingUi_ = 0;
     int     infoTicks_ = 0;
     bool    pacingActive() const;       // 待ち行列にコマがあるか、裏のコマがまだ表に入っていない
     void    deferUi(int what);          // 表示のペースの最中なら印だけ、そうでなければすぐ出す
     void    emitUi(int what);
-    void    flushDeferredUi();          // 印の付いた通知を出す（swap の直後・待ち行列を空けたとき）
+    void    flushDeferredUi();          // 印の付いた通知を出す（コマが画面に入った直後・待ち行列を空けたとき）
 
     // videoInfo / gpus の作り置き（バインディングごとに作り直すと 1 回の通知で数 ms かかっていた）
     QVariantMap  buildVideoInfo() const;

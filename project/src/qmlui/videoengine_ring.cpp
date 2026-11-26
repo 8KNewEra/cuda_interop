@@ -3,8 +3,8 @@
 //   責任: 処理したコマを置く組を持ち回すこと。どの組に書くか（acquireBack）、書き終えたコマを処理済みへ（commitBack）、
 //   どのコマを表に入れるか（syncFront）、組の数をいくつにするか（rebuildRing / decideRingSize）
 //
-//   スレッド: syncFront は描画スレッドの sync（GUI スレッドは止まっている）。ほかは GUI スレッドで engine のコンテキストが
-//   カレントのとき。front_ / ready_ / spare_ を両方のスレッドが同時に触ることはない
+//   スレッド: すべて GUI スレッド（描画も PresentHost が GUI スレッドでする）。syncFront は描画の sync の中（PresentHost の文脈が
+//   カレント）、ほかは engine のコンテキストがカレントのとき
 // ==============================================================
 #include "src/qmlui/videoengine.h"
 
@@ -127,7 +127,7 @@ void VideoEngine::deleteDeadFences()
 }
 
 // ---- 書く組を用意する（FBO_Rendering の始め）----
-//   裏があればそれ。無ければ空き（描画スレッドが読み終えるのを GPU 側で待つ）→ まだ組の数に足りなければ作る →
+//   裏があればそれ。無ければ空き（描画が読み終えるのを GPU 側で待つ）→ まだ組の数に足りなければ作る →
 //   どれも無ければ、処理済みのうち一番古いコマを出さずに上書きする（以前の「裏を上書き」と同じ）
 bool VideoEngine::acquireBack()
 {
@@ -181,7 +181,7 @@ void VideoEngine::commitBack(qint64 releaseAtNs, quint64 releaseAtGen)
     ready_.push_back(r);
 }
 
-// 処理済みのコマを出さずに空きへ（ファイルを閉じた・シーク）。描画スレッドは読んでいないので空きのフェンスは要らない
+// 処理済みのコマを出さずに空きへ（ファイルを閉じた・シーク）。描画は読んでいないので空きのフェンスは要らない
 void VideoEngine::dropAllReady()
 {
     while (!ready_.empty()) {
@@ -259,9 +259,9 @@ void VideoEngine::rebuildRing(int width, int height)
 }
 
 // ==============================================================
-// 表へ入れる（描画スレッドの sync。GUI スレッドは止まっている）
+// 表へ入れる（描画の sync。VideoItem / HistogramItem::updatePaintNode）
 //   処理済みのコマ（出す順）のうち、出してよい（sync の回数・時刻が来た）もので、GPU の処理が終わった一番新しいものを表に入れる。
-//   それより古い出してよいコマは出さずに空きへ（出す時刻を過ぎている）。古い表は空きへ。描画スレッドがまだ読んでいるかもしれない
+//   それより古い出してよいコマは出さずに空きへ（出す時刻を過ぎている）。古い表は空きへ。描画（GPU）がまだ読んでいるかもしれない
 //   ので、最後の描画のフェンス（displayDoneFence_）を空きのフェンスにして、engine は書く前にそれを待つ
 // ==============================================================
 bool VideoEngine::syncFront()
@@ -272,12 +272,7 @@ bool VideoEngine::syncFront()
         front_.shown = ShownFrame{};
     }
     if (ready_.empty()) return false;
-    // 両方の item が描き直される sync だけ（armSwap）。sync の回数が数えられない構成（noteBeforeSync が来ない）では見ない
-    const quint64 gen = syncGen_.load();
-    if (gen != 0 && swapArmedGen_.load() != gen) {
-        qCDebug(lcPacing) << "syncFront hold: not armed gen" << gen << "armed" << swapArmedGen_.load();
-        return false;
-    }
+    const quint64 gen = syncGen_.load();   // vblank の拍の回数（onVblankTick）
     const qint64 now = mono_now_ns();
     int eligible = -1;   // 出してよい一番新しいコマ
     for (int i = 0; i < int(ready_.size()); ++i) {
@@ -292,7 +287,7 @@ bool VideoEngine::syncFront()
     }
     int pick = eligible;
     // vsync オン: GPU の処理（そのコマのフェンス）が終わっていないコマは入れない（今の表をもう一度出す）。
-    //   終わっていないコマを入れると、描画スレッドの描画が GPU 上でそれを待ち、狙った vblank に遅れる。
+    //   終わっていないコマを入れると、描画が GPU 上でそれを待ち、狙った vblank に遅れる。
     //   10bit のウィンドウ（NVIDIA の Deep color の経路）は vblank に遅れた画面で 8bit と 10bit の絵がずれ、前後のフレームが
     //   場所ごとに混ざって見えた。vsync オフは狙う vblank がないので待たない（最大速度を落とさない）
     if (g_vsync_paced) {
@@ -330,10 +325,10 @@ bool VideoEngine::syncFront()
     GLsync freeFence = nullptr;
     {
         QMutexLocker lock(&fenceMutex_);
-        freeFence = displayDoneFence_;   // 古い表を描画スレッドが読み終えた印
+        freeFence = displayDoneFence_;   // 古い表を描画が読み終えた印
         displayDoneFence_ = nullptr;
         if (frameFence_) deadFences_.push_back(frameFence_);
-        frameFence_ = r.fence;           // 描画スレッドはこれを待ってから貼る（waitFrameFence）
+        frameFence_ = r.fence;           // 描画はこれを待ってから貼る（waitFrameFence）
         frameFenceWaited_ = false;
     }
     if (front_.fbo) spare_.push_back({front_, freeFence});
@@ -346,7 +341,6 @@ bool VideoEngine::syncFront()
     front_.shown.heldNotReady = r.heldNotReady;
     qCDebug(lcPacing) << "syncFront SWAP gen" << gen << "frame" << front_.shown.frameNo << "tex" << front_.dispTex
                       << "ready left" << ready_.size() << "spare" << spare_.size();
-    if (uploadAfterRender()) backRenderPending_.store(true);   // backFreed はこの描画を GL へ出した後（noteAfterRendering）
-    else emit backFreed();     // 描画スレッドから。受け手は Queued
+    emit backFreed();          // 受け手は Queued
     return true;
 }

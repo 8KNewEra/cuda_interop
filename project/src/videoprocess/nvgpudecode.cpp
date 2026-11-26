@@ -1660,14 +1660,15 @@ void nvgpudecode::harvestDataLatency()
         const double l = double(r - p);
         st.publishNs.store(0);   // 拾った
         if (l < 0 || l > 500e6) continue;
+        if (dataLatencyNs_ > 0) dataLatencyDevNs_ = dataLatencyDevNs_ * 0.8 + std::abs(l - dataLatencyNs_) * 0.2;
         dataLatencyNs_ = dataLatencyNs_ > 0 ? dataLatencyNs_ * 0.8 + l * 0.2 : l;
     }
 }
 
 // 表示に回らないコマとして送らずに捨ててよいか（publish_decode_frame）
-//   リフレッシュより速い再生では、データが表示用 GPU に揃ったコマのうち一番新しいものが、揃った後の最初の vblank の直後
-//   （表と裏の入れ替え）に裏に描かれて次に出る（PlayerController::tryPresent）。このコマのデータが揃う見込みの時刻（今 ＋ 揃うまでの
-//   時間）の後の最初の vblank より前に、次のコマのデータも揃う見込み（今 ＋ デコードの間隔 × 1.25 ＋ 揃うまでの時間 × 1.25 ＋ 1.5ms）なら、
+//   出せる速さより速い再生では、データが表示用 GPU に揃ったコマのうち一番新しいものが、次にコマを選ぶ時刻（g_vblank_anchor_ns から
+//   g_vblank_period_ns = 出す間隔ごと。PlayerController::tryPresent）に選ばれて出る。このコマのデータが揃う見込みの時刻（今 ＋ 揃うまでの
+//   時間）の後の最初の選ぶ時刻より前に、次のコマのデータも揃う見込み（今 ＋ デコードの間隔 ＋ 揃うまでの時間 ＋ そのばらつきの 2 倍）なら、
 //   このコマはどのみち次のコマに置き換えられて出ないので送らない。収まらないかもしれなければ送る（迷ったら送る）。
 //   以前の条件（待ち行列にコマがあれば送らない）は、待っていたコマが裏に回った直後に次に出すコマが無く（新しく
 //   デコード・転送するので間に合わない）表示が 50fps に落ち、それを見たデコードの上限が等倍まで下がっていた。
@@ -1677,8 +1678,10 @@ bool nvgpudecode::can_skip_for_display()
     const int64_t now = mono_now_ns();
     if (lastPublishNs_ > 0) {   // デコードの間隔の見込み（送らなかったコマも数える。長い止まりは混ぜない）
         const double dt = double(now - lastPublishNs_);
-        if (dt > 0 && dt < 200e6)
+        if (dt > 0 && dt < 200e6) {
+            if (publishIntervalNs_ > 0) publishIntervalDevNs_ = publishIntervalDevNs_ * 0.8 + std::abs(dt - publishIntervalNs_) * 0.2;
             publishIntervalNs_ = publishIntervalNs_ > 0 ? publishIntervalNs_ * 0.8 + dt * 0.2 : dt;
+        }
     }
     lastPublishNs_ = now;
 
@@ -1695,7 +1698,11 @@ bool nvgpudecode::can_skip_for_display()
     harvestDataLatency();
     const int64_t readyThis = now + int64_t(dataLatencyNs_);
     const int64_t swapAt    = anchor + int64_t(std::ceil(double(readyThis - anchor) / double(per))) * per;   // このコマが出るはずの入れ替え
-    const int64_t readyNext = now + int64_t(publishIntervalNs_ * 1.25 + dataLatencyNs_ * 1.25) + 1500000;
+    // 次のコマが揃う見込みに足す余裕は、測ったばらつき（デコードの間隔と揃うまでの時間の、平均からの差）の 2 倍。
+    //   以前は決め打ちの「× 1.25 ＋ 1.5ms」（16K の 4 倍速で約 3.9ms）で、コマを選ぶ間隔 8.3ms（240Hz・2 vblank ごと）のうち捨てられるのが
+    //   3% だけになり、届いた 216 コマ/秒のうち出たのは 112 だった（出ないコマも転送・展開して表示用 GPU を取り合う）
+    const double margin = 2.0 * (publishIntervalDevNs_ + dataLatencyDevNs_);
+    const int64_t readyNext = now + int64_t(publishIntervalNs_ + dataLatencyNs_ + margin);
     return readyNext < swapAt;
 }
 

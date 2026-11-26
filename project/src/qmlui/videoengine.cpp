@@ -35,83 +35,6 @@
 // 診断: 拍・入れ替えの記録（QT_LOGGING_RULES="cuda.pacing=true"。qt.scenegraph.renderloop と並べて読む）
 Q_LOGGING_CATEGORY(lcPacing, "cuda.pacing", QtWarningMsg)
 
-// 診断: engine（GUI スレッド）と Qt の描画スレッドの GL の処理を交互にする（CUDA_VIEWER_GL_SERIALIZE）
-//   0 = しない（既定）、1 = 描画スレッドの描画（beforeRendering〜afterRendering）と engine の処理を交互に、
-//   2 = swap も含めて交互に（beforeRendering〜frameSwapped。basic と同じ並び。fps は落ちる）
-//   10bit のウィンドウのちらつき（threaded にしてから出る。main ブランチの basic では出ない）の切り分け用
-static QMutex s_glSerialMutex;
-static int glSerializeMode()
-{
-    static const int mode = [] {
-        bool ok = false;
-        const int v = qEnvironmentVariable("CUDA_VIEWER_GL_SERIALIZE").trimmed().toInt(&ok);
-        const int m = ok ? std::clamp(v, 0, 2) : 0;
-        if (m) qDebug().noquote() << QString("[VideoEngine] GL の処理を交互にする: %1（CUDA_VIEWER_GL_SERIALIZE。診断用）")
-                                     .arg(m == 1 ? "描画と engine" : "描画・swap と engine");
-        return m;
-    }();
-    return mode;
-}
-namespace {
-struct EngineGlSerialLock {   // engine（GUI スレッド）の GL の処理の間
-    bool held = false;
-    explicit EngineGlSerialLock() { if (glSerializeMode() > 0) { s_glSerialMutex.lock(); held = true; } }
-    ~EngineGlSerialLock() {
-        if (!held) return;
-        if (QOpenGLContext* cur = QOpenGLContext::currentContext()) cur->functions()->glFlush();   // 持っている間に GPU へ出す
-        s_glSerialMutex.unlock();
-    }
-};
-}
-
-// swap の排他: 描画スレッドの swap（afterRendering の終わり〜frameSwapped）と、engine（GUI スレッド）の GL の処理を重ねない。
-//   threaded の描画で、描画スレッドが swap（NVIDIA の OpenGL を DXGI のスワップチェーン経由で出す経路）している最中に engine が
-//   GL を呼ぶと、重い処理（16K のガウシアン 9x9）のときに UI の上に映像が重なる絵が出ていた（ちらつき）。
-//   切り分け: basic（1 スレッド）と CUDA_VIEWER_GL_SERIALIZE=2（swap も含めて交互）で消え、=1（描画だけ交互）では消えない。
-//   GPU の負荷・GL を積む順番（帯に分ける・upload を遅らせる）・ドライバの待ち行列（glFinish）では変わらなかった。
-//   また swap 中の engine の GL は vblank まで（約 16ms）止められていた（CSV の up_fbo_ms の 16ms）。
-//   GUI スレッドは swap の最中に upload を始めない（PlayerController::tryPresent が swapReturned まで見送る）ので、
-//   錠で待つのは描画スレッドが engine の upload（約 0.5ms）を待つ側だけ。vsync オンだけ。CUDA_VIEWER_SWAP_EXCLUSIVE=0 で切る（診断）
-static QRecursiveMutex s_swapMutex;
-static std::atomic<bool> s_presentOnGuiThread{false};
-
-void VideoEngine::setPresentOnGuiThread(bool on)
-{
-    s_presentOnGuiThread.store(on);
-}
-
-bool VideoEngine::swapExclusive()
-{
-    // 自前の表示（描画も GUI スレッド）では描画スレッドが無いので排他は要らない。使うと、拍（kickPresent）がその場で描いて
-    //   swap 中の印が立ったまま swapReturned → tryPresent が来て、次のコマを毎回見送り映像が止まっていた
-    if (s_presentOnGuiThread.load()) return false;
-    static const bool on = [] {
-        bool ok = false;
-        const int v = qEnvironmentVariableIntValue("CUDA_VIEWER_SWAP_EXCLUSIVE", &ok);
-        const bool r = !(ok && v == 0);
-        if (!r) qDebug() << "[VideoEngine] swap の排他を使わない（CUDA_VIEWER_SWAP_EXCLUSIVE=0。診断用）";
-        return r;
-    }();
-    // 診断の GL_SERIALIZE（描画と engine を別の錠で交互にする）とは一緒に使わない（錠を 2 つ逆の順に取り合って固まった）
-    return on && g_vsync_paced && glSerializeMode() == 0;
-}
-namespace {
-struct EngineSwapLock {   // engine（GUI スレッド）の GL の処理の間。描画スレッドの swap が終わるまで待つ（普通は待たない）
-    bool held = false;
-    EngineSwapLock() {
-        if (!VideoEngine::swapExclusive()) return;
-        held = s_swapMutex.tryLock(100);   // 描画スレッドが止まっていても固まらない
-        if (!held) {
-            static int warned = 0;
-            if (warned++ < 3) qWarning() << "[VideoEngine] swap の排他: 100ms 待っても swap が終わらないので進める";
-        }
-    }
-    ~EngineSwapLock() { if (held) s_swapMutex.unlock(); }
-    EngineSwapLock(const EngineSwapLock&) = delete;
-    EngineSwapLock& operator=(const EngineSwapLock&) = delete;
-};
-}
-
 VideoEngine* VideoEngine::s_instance = nullptr;
 
 // 画像保存の形式（GLWidget の同名関数と同じ）
@@ -171,7 +94,7 @@ VideoEngine::~VideoEngine()
     if (cudaResource1)           { cudaGraphicsUnregisterResource(cudaResource1);           cudaResource1 = nullptr; }
     if (cudaResource2)           { cudaGraphicsUnregisterResource(cudaResource2);           cudaResource2 = nullptr; }
     if (cudaResource_screenshot) { cudaGraphicsUnregisterResource(cudaResource_screenshot); cudaResource_screenshot = nullptr; }
-    // 表の組（描画スレッドはもう止まっている。QML を先に破棄している）
+    // 表の組（描画はもう止まっている。QML を先に破棄している）
     if (front_.res)              { cudaGraphicsUnregisterResource(front_.res);              front_.res = nullptr; }
     if (front_.resShot)          { cudaGraphicsUnregisterResource(front_.resShot);          front_.resShot = nullptr; }
     // 処理済み・空きの組
@@ -455,16 +378,11 @@ bool VideoEngine::initialize()
 
     doneCurrent();
 
-    // 出してよい時刻を待つコマの保険（swap が来ないとき、時刻の少し後に sync へ拾わせる）
+    // 出してよい時刻を待つコマの保険（vblank の拍が来ないとき、時刻の少し後に sync へ拾わせる）
     releaseTimer_ = new QTimer(this);
     releaseTimer_->setSingleShot(true);
     releaseTimer_->setTimerType(Qt::PreciseTimer);
     connect(releaseTimer_, &QTimer::timeout, this, [this] { if (!ready_.empty()) kickPresent(); });
-    // 拍の空回り止め（swap がすぐ戻る環境。onFrameSwapped）
-    heartbeatTimer_ = new QTimer(this);
-    heartbeatTimer_->setSingleShot(true);
-    heartbeatTimer_->setTimerType(Qt::PreciseTimer);
-    connect(heartbeatTimer_, &QTimer::timeout, this, [this] { if (heartbeat_) kickPresent(); });
 
     fpsTimer.start();
     initialize_completed_flag = true;
@@ -484,7 +402,7 @@ GLsync VideoEngine::makeFrameFence()
     return s;
 }
 
-// 裏に書く前（engine のコンテキスト）: 今の裏を描画スレッドが読み終えるのを GPU 側で待つ（CPU は待たない）
+// 裏に書く前（engine のコンテキスト）: 今の裏を描画が読み終えるのを GPU 側で待つ（CPU は待たない）
 void VideoEngine::waitBackFree()
 {
     QMutexLocker lock(&fenceMutex_);
@@ -495,7 +413,7 @@ void VideoEngine::waitBackFree()
     }
 }
 
-// 描画スレッドの sync（VideoItem / HistogramItem::updatePaintNode）から呼ぶ
+// 描画の sync（VideoItem / HistogramItem::updatePaintNode）から呼ぶ
 void VideoEngine::waitFrameFence()
 {
     QOpenGLContext* cur = QOpenGLContext::currentContext();
@@ -510,12 +428,12 @@ void VideoEngine::waitFrameFence()
 
 // 表へ入れる（syncFront）は videoengine_ring.cpp
 
-// QQuickWindow::afterRendering（描画スレッド。描き終えて swap を呼ぶ直前。シーングラフのコンテキストがカレント）から呼ぶ
-//   描き終えたフェンス（displayDoneFence_）はここで張る。swap の後（frameSwapped）に張ると、vsync オンではフェンスが
-//   画面の切り替え（次の vblank）まで終わらず、engine がそれを待つ GL の処理 → 次の upload の CUDA の map（GL の完了を待つ）で
-//   GUI スレッドが vblank まで止まっていた（コマの受け取りが 2 vblank 遅れ、デコードの刻みを取りこぼして 55fps）。
+// QQuickWindow::afterRendering（PresentHost の描画。描き終えて Present する前。シーングラフのコンテキストがカレント）から呼ぶ
+//   描き終えたフェンス（displayDoneFence_）はここで張る。画面に入った後に張ると、フェンスが画面の切り替え（次の vblank）まで
+//   終わらず、engine がそれを待つ GL の処理 → 次の upload の CUDA の map（GL の完了を待つ）で GUI スレッドが vblank まで止まる
+//   （以前の Qt の窓で、コマの受け取りが 2 vblank 遅れ 55fps になった）。
 //   engine が知りたいのは「表のテクスチャを読み終えたか」だけなので、描画のコマンドの後で足りる
-// 描画スレッドの GL のタイムスタンプ（計測。CSV の rnd_*）。クエリはコンテキスト間で共有されないので描画スレッドで作って読む
+// 描画の GL のタイムスタンプ（計測。CSV の rnd_*）。クエリはコンテキスト間で共有されないので描画で作って読む
 namespace {
 using PfnQueryCounter        = void (QOPENGLF_APIENTRYP)(GLuint, GLenum);
 using PfnGetQueryObjectui64v = void (QOPENGLF_APIENTRYP)(GLuint, GLenum, GLuint64*);
@@ -542,7 +460,7 @@ GLuint VideoEngine::renderStamp()
     return q;
 }
 
-// 描画スレッドのクエリを読む（まだなら -1）。読んだら消す
+// 描画のクエリを読む（まだなら -1）。読んだら消す
 qint64 VideoEngine::renderStampRead(GLuint q, bool wait)
 {
     if (!q || !rsGetQueryUi64_) return -1;
@@ -559,53 +477,11 @@ qint64 VideoEngine::renderStampRead(GLuint q, bool wait)
     return r;
 }
 
-// QQuickWindow::beforeRendering（描画スレッド。sync の後、描画の前）から呼ぶ
-// 描画スレッド: vblank の直後なら、vblank から renderDelayNs 経つまで描き始めない（renderDelayNs の理由）。
-//   vblank の格子は GUI スレッドの vblankGrid が渡す（gridAnchorNs_ / gridPerNs_）
-//   高分解能の待機タイマーで寝て、残り 0.3ms 未満は譲りながら待つ（Sleep は既定で 15.6ms 刻みなので使わない）
-#if defined(_WIN32) && !defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002   // Windows 10 1803 以降。古い SDK 向け（作れなければ譲りながら待つ）
-#endif
-void VideoEngine::waitRenderStart()
-{
-    // vsync オンのときだけ（vsync オフはちらつかない。待つと最大速度が落ちる）。拍かどうか（Qt 自身が起こした描画か）は問わない
-    if (!g_vsync_paced) return;
-    const qint64 per = gridPerNs_.load();
-    const qint64 anchor = gridAnchorNs_.load();
-    if (per <= 0 || anchor <= 0) return;
-    qint64 t = mono_now_ns();
-    const qint64 nearVb = anchor + qint64(std::llround(double(t - anchor) / double(per))) * per;   // 一番近い vblank
-    const qint64 d = renderDelayNs(double(per));
-    // その vblank の 0.5ms 前〜遅れの時刻の間なら、遅れの時刻まで待つ（それ以外は vblank から十分離れている）
-    if (t - nearVb < -500000 || t - nearVb >= d) {
-        qCDebug(lcPacing) << "renderStart no wait, from vblank ms" << (t - nearVb) / 1e6;
-        return;
-    }
-    const qint64 at = nearVb + d;
-    qCDebug(lcPacing) << "renderStart wait ms" << (at - t) / 1e6 << "from vblank ms" << (t - nearVb) / 1e6;
-#ifdef _WIN32
-    static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    if (timer && at - t > 300000) {
-        LARGE_INTEGER due;
-        due.QuadPart = -LONGLONG((at - t - 200000) / 100);   // 100ns 単位・相対。少し手前で起きる
-        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
-            WaitForSingleObject(timer, 100);
-    }
-#endif
-    while ((t = mono_now_ns()) < at) std::this_thread::yield();
-}
-
+// QQuickWindow::beforeRendering（PresentHost の描画。sync の後、描画の前）から呼ぶ
 void VideoEngine::noteBeforeRendering(QQuickWindow* w)
 {
     QOpenGLContext* cur = QOpenGLContext::currentContext();
     if (!cur || cur == ctx_) return;
-    if (renderHoldsSwap_) {   // swap の排他: 前の swap の frameSwapped が来なかった（来ないことはないはずだが、固まらないように）
-        renderHoldsSwap_ = false;
-        inSwap_.store(false, std::memory_order_release);
-        s_swapMutex.unlock();
-    }
-    waitRenderStart();   // 描画は vblank の少し後から（10bit のウィンドウのちらつき止め。renderDelayNs）
-    if (glSerializeMode() > 0 && !renderHoldsGlSerial_) { s_glSerialMutex.lock(); renderHoldsGlSerial_ = true; }   // 診断
     const qint64 now = mono_now_ns();
     if (renderStampInit() && now - rsCalibNs_ > 1000000000LL) {   // GPU の時計と mono_now_ns の差（1 秒ごと）
         GLint64 g = 0;
@@ -624,18 +500,18 @@ void VideoEngine::noteBeforeRendering(QQuickWindow* w)
     rsCpuBeginNs_ = now;
 }
 
-// QQuickWindow::afterRendering（描画スレッド。swap の前）: このフレームの描画を全部含むフェンス（表から外した組に engine が書く前に待つ）
-//   Qt 6 の OpenGL（RHI）は描画をコマンドとしてためておき、endFrame（swap の直前）でまとめて GL に出す。afterRendering の時点では
+// QQuickWindow::afterRendering（描画。Present の前）: このフレームの描画を全部含むフェンス（表から外した組に engine が書く前に待つ）
+//   Qt 6 の OpenGL（RHI）は描画をコマンドとしてためておき、endFrame でまとめて GL に出す。afterRendering の時点では
 //   このフレームの描画はまだ GL に出ていないので、そのままフェンスを置くとフレームの描画より前に入ってすぐ通る。以前はそうなっていて、
-//   engine がまだ描画スレッドが読んでいる組（表から外したばかり）へ次のコマを書いていた（vsync オン・表示のペースで、ウィンドウの
+//   engine がまだ描画が読んでいる組（表から外したばかり）へ次のコマを書いていた（vsync オン・表示のペースで、ウィンドウの
 //   一部が抜けたり前のコマが出たりするちらつき）。beginExternalCommands でためていたコマンドを先に GL へ出させてから置く。
-//   swap の後（frameSwapped）に置くと、vsync オンではフェンスが次の vblank まで終わらず engine が待たされる（3.1 の経緯）ので使わない
+//   画面に入った後に置くと、フェンスが次の vblank まで終わらず engine が待たされる（3.1 の経緯）ので使わない
 void VideoEngine::noteAfterRendering(QQuickWindow* w)
 {
     qCDebug(lcPacing) << "afterRendering gen" << syncGen_.load();
     afterRenderNs_.store(mono_now_ns());
     QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (!cur || cur == ctx_) { if (backRenderPending_.exchange(false)) emit backFreed(); return; }
+    if (!cur || cur == ctx_) return;
     if (w) w->beginExternalCommands();   // ためていたこのフレームの描画を GL へ出す
     QOpenGLExtraFunctions* f = cur->extraFunctions();
     if (rsQe_) { f->glDeleteQueries(1, &rsQe_); rsQe_ = 0; }
@@ -648,21 +524,8 @@ void VideoEngine::noteAfterRendering(QQuickWindow* w)
         displayDoneFence_ = s;
     }
     if (w) w->endExternalCommands();
-    // 診断 UPLOAD_AFTER_RENDER: 表に入れた sync の描画を GL へ出したので、次のコマを積んでよい
-    if (backRenderPending_.exchange(false)) emit backFreed();
-    if (glSerializeMode() == 1 && renderHoldsGlSerial_) { renderHoldsGlSerial_ = false; s_glSerialMutex.unlock(); }   // 診断
-    // swap の排他: この後 Qt が swap する。frameSwapped まで engine に GL を呼ばせない（engine が upload 中なら終わるまで待つ）
-    if (swapExclusive() && !renderHoldsSwap_) {
-        s_swapMutex.lock();
-        renderHoldsSwap_ = true;
-        inSwap_.store(true, std::memory_order_release);
-    }
 }
 
-// 診断: CUDA_VIEWER_UPLOAD_AFTER_RENDER=1 で、次のコマの upload（重い処理を GPU に積む）を、表に入れた sync の描画を GL へ出した後にする。
-//   表示のペースでは裏が空く（sync で表に入る）とすぐ次のコマを upload していて、その vblank のウィンドウの描画と、次のコマの重い処理
-//   （16K のガウシアン 9x9 で約 20ms）が毎回同時に GPU に積まれていた。CUDA_VIEWER_PACING=0 でちらつきが大きく減ったのはこれが
-//   効いている疑い。最後のリファクタで外すか本実装にする
 // 診断: CUDA_VIEWER_PROC_BANDS=N（2..64）でフィルタのパスを N 本の帯に分けて描く（FBO_Rendering）。最後のリファクタで外すか本実装にする
 int VideoEngine::procBands()
 {
@@ -676,30 +539,11 @@ int VideoEngine::procBands()
     return bands;
 }
 
-bool VideoEngine::uploadAfterRender()
-{
-    static const bool on = [] {
-        const bool v = qEnvironmentVariableIntValue("CUDA_VIEWER_UPLOAD_AFTER_RENDER") == 1;
-        if (v) qDebug() << "[diag] CUDA_VIEWER_UPLOAD_AFTER_RENDER=1: 次のコマの upload を、表に入れた描画を GL へ出した後にする";
-        return v;
-    }();
-    return on;
-}
-
-// QQuickWindow::beforeSynchronizing（描画スレッド。sync の始め）から呼ぶ。拍の重複を避けるための sync の回数
-void VideoEngine::noteBeforeSync()
-{
-    lastSyncNs_.store(mono_now_ns());
-    const quint64 g = syncGen_.fetch_add(1) + 1;
-    qCDebug(lcPacing) << "beforeSync gen" << g << "armed" << swapArmedGen_.load() << "inKick" << inKick_;
-}
-
 // engine の処理の GPU の時刻（計測）を読む。serial より古いもの（画面に出なかったコマ）は捨てる。GUI スレッド・engine のコンテキスト
 VideoEngine::ProcGpu VideoEngine::takeProcGpu(quint64 serial)
 {
     ProcGpu r;
     if (gpuQs_.empty()) return r;
-    EngineSwapLock swapLock;       // swap の排他（GL のクエリを読む）
     if (!makeCurrent()) return r;
     while (!gpuQs_.empty() && gpuQs_.front().serial <= serial) {
         const GpuQ q = gpuQs_.front();
@@ -733,7 +577,7 @@ void VideoEngine::onPresentShown(unsigned presentId, PresentTimeline* timeline)
 {
     timeline_ = timeline;
     shownPresentId_ = presentId;
-    onRenderThreadSwapped();
+    recordShownFrame();
 }
 
 bool VideoEngine::hasDisplayFeedback() const
@@ -746,8 +590,8 @@ bool VideoEngine::hasDisplayFeedback() const
 //       sync の回数で直接分かる。表示の間隔を広げれば直る（PlayerController::notePresentMiss）
 //   1 = 表示側: 表に入ってから画面に出るまでに vblank を取りこぼした（その vblank に Present が間に合わない・描かなかった）。
 //       自前の表示では表示の実績（PresentTimeline。DXGI の表示の統計）で分かる（画面に出たと分かってからなので、数えるのは 1 コマ遅れる）。
-//       従来の Qt の窓では前のコマから「予定の間隔 ＋ 0.5 周期」以上空いた（処理の遅れでないもの）。表示の間隔を広げても直らない
-//   2 = GUI: 表示側の遅れのうち、swap の通知が GUI スレッドに届くのが半周期以上遅れた（ウィンドウの移動・リサイズなど）
+//       表示の統計が取れないときは前のコマから「予定の間隔 ＋ 0.5 周期」以上空いた（処理の遅れでないもの）。表示の間隔を広げても直らない
+//   2 = GUI: 表示側の遅れのうち、画面に入った知らせ（待機ハンドルの合図）を GUI スレッドが受けるのが半周期以上遅れた（ウィンドウの移動・リサイズなど）
 //   0 = 取りこぼしなし
 //   以前は表示側の遅れも処理の遅れとして間隔を上げていたので、240Hz で 2 → 3 → 4 → 5 と上げても遅れが止まらず、fps が乱高下した
 int VideoEngine::classifyMiss(double intervalMs, const ShownFrame& painted)
@@ -774,49 +618,41 @@ void VideoEngine::deleteGpuQ(const GpuQ& q)
     if (q.hqe) glDeleteQueries(1, &q.hqe);
 }
 
-// QQuickWindow::frameSwapped（描画スレッド）から呼ぶ
-void VideoEngine::onRenderThreadSwapped()
+// Present した絵が画面に入った（onPresentShown から。GUI スレッド・PresentHost の文脈がカレント）
+void VideoEngine::recordShownFrame()
 {
-    if (renderHoldsSwap_) {   // swap の排他: swap が戻った
-        renderHoldsSwap_ = false;
-        inSwap_.store(false, std::memory_order_release);
-        s_swapMutex.unlock();
-    }
-    if (renderHoldsGlSerial_) { renderHoldsGlSerial_ = false; s_glSerialMutex.unlock(); }   // 診断（モード 2。1 の取りこぼしも）
     renderGen_.fetch_add(1);
-    qCDebug(lcPacing) << "frameSwapped gen" << syncGen_.load();
+    qCDebug(lcPacing) << "frameShown gen" << syncGen_.load();
 
     // 計測は GUI スレッドで（front_ を書くのは sync だけなので、ここで読んでよい）
     const qint64 now   = mono_now_ns();
     const qint64 after = afterRenderNs_.exchange(0);
     const ShownFrame shown = front_.valid ? front_.shown : ShownFrame{};
-    const quint64 gen  = syncGen_.load();   // この swap の時点の sync の回数（拍がこの swap に応えてよいか）
+    const quint64 gen  = syncGen_.load();   // 画面に入った時点の sync の回数
     const unsigned presentId = std::exchange(shownPresentId_, 0u);   // 自前の表示のときだけ（onPresentShown）
-    // 計測: この描画が GPU で始まった・終わった時刻（swap が戻った後なのでたいてい読める。読めなければ -1）
+    // 計測: この描画が GPU で始まった・終わった時刻（画面に入った後なのでたいてい読める。読めなければ -1）
     RenderGpu rg;
     rg.cpuBeginNs = rsCpuBeginNs_;
     rg.gpuStartNs = renderStampRead(rsQs_); rsQs_ = 0;
     rg.gpuEndNs   = renderStampRead(rsQe_); rsQe_ = 0;
     QMetaObject::invokeMethod(this, [this, now, after, shown, gen, rg, presentId] {
-        onFrameSwapped(now, after, shown, gen, rg, presentId);
+        onFrameShown(now, after, shown, gen, rg, presentId);
     }, Qt::QueuedConnection);
 }
 
 // その場で sync まで進める（GUI スレッド）。映像の item を描き直し対象にして、UpdateRequest を直接送る
 //   （update だけだと Windows は requestUpdate の約 5ms の後になる）。
-//   拍（heartbeat_）の間は、待っているコマが無くても毎回描かせる（描かないと swap が来ず、拍が止まる）
 void VideoEngine::kickPresent()
 {
     if (ready_.empty() && !heartbeat_) return;
     emit presentRequested();   // 映像とヒストグラムの item が update()（同期の接続）
-    armSwap();                 // → 次の sync で入れ替えてよい
     qCDebug(lcPacing) << "kick begin gen" << syncGen_.load() << "ready" << ready_.size() << "deferredUI" << deferredUpdate_;
     if (presentWindow_) {
         inKick_ = true;
         deferredUpdate_ = false;   // この sync で UI の変更もまとめて描く
         const qint64 t0 = mono_now_ns();
-        lastKickNs_ = t0;
         ++kicks_;
+        ticksSinceDraw_ = 0;
         QEvent ev(QEvent::UpdateRequest);
         QCoreApplication::sendEvent(presentWindow_, &ev);
         // 計測（CSV の kick_max_ms / kick_sum_ms）: sync を頼んで GUI スレッドが止まった時間
@@ -829,78 +665,17 @@ void VideoEngine::kickPresent()
 }
 
 // ==============================================================
-// 拍（表示のペースの最中だけ）: GUI スレッドから描画スレッドへの sync を vblank ごとに 1 回へまとめる
-//   ドライバの vsync（強制オン）では swap は呼んだ時刻によらず次の vblank まで止まるので、描画を 1 回始めると描画スレッドは
-//   その vblank までふさがる。threaded でも GUI スレッドが sync を頼むと（UI の更新の requestUpdate → UpdateRequest）
-//   描画スレッドが空くまで待つので、UI の更新のたびに GUI スレッドが止まり（コマの受け取りが 約 49ms 遅れて 40fps）、
-//   こちらの sync も vblank の直後まで待たされて 1〜2 vblank 遅れた（30〜46fps で乱高下）。
-//   拍の間は、ウィンドウに来る UpdateRequest を止めて印だけ付け（eventFilter）、swap の直後（描画スレッドが空いた時）に
-//   1 回だけ sync する（onFrameSwapped → kickPresent）。UI の変更もその sync で一緒に描くので、GUI スレッドは待たない
+// 拍（表示のペースの最中だけ）: 描くのは vblank の拍（onVblankTick）で、出してよいコマがある・UI が変わった vblank だけ。
+//   その間ウィンドウに来る UpdateRequest（UI の更新の requestUpdate）は止めて印だけ付け（eventFilter）、次の拍でまとめて描く
 // ==============================================================
 void VideoEngine::setHeartbeat(bool on)
 {
-    // 診断: CUDA_VIEWER_HEARTBEAT=0 で拍を使わない（出す時刻の待ち・先に裏へ描く・入れ替えの制限は残る）
-    static const bool heartbeatOff = [] {
-        const bool off = qEnvironmentVariable("CUDA_VIEWER_HEARTBEAT").trimmed() == "0";
-        if (off) qDebug() << "[VideoEngine] 拍を使わない（CUDA_VIEWER_HEARTBEAT=0。診断用）";
-        return off;
-    }();
-    if (heartbeatOff) on = false;
     if (heartbeat_ == on) return;
     heartbeat_ = on;
-    lastKickNs_ = 0;
-    if (timeline_) timeline_->resetChain();   // 予定（sync の回数）が vblank と 1 対 1 なのは拍の間だけ
-    if (!on && heartbeatTimer_) heartbeatTimer_->stop();
-    if (on) {
-        // 拍を始める（最初の swap を起こす）
-        QTimer::singleShot(0, this, [this] { if (heartbeat_) kickPresent(); });
-    } else if (deferredUpdate_ && presentWindow_) {
+    if (timeline_) timeline_->resetChain();   // 表示のペースの外と中で、予定の数え方が続かない
+    if (!on && deferredUpdate_ && presentWindow_) {
         deferredUpdate_ = false;
         presentWindow_->requestUpdate();   // 止めていた UI の更新を描く
-    }
-}
-
-// swap が vblank まで止まるか（拍を打ってから swap が戻るまで ÷ 周期）。120 回ぶんの中央値で決め、変わったらログに出す
-//   止まる（0.5 以上）: ドライバの強制 vsync など。拍は swap の直後に打つ
-//   止まらない: アプリ任せ・G-SYNC・全画面の独立フリップなど。拍は次の vblank の 1ms 後に打つ（空回り止め）
-// 拍の描画を始める時刻の vblank からの遅れ。既定は 0（待たない）。診断用に残している（最後の整理で消す予定）
-//   ちらつきの本当の原因は、GPU の処理が終わっていないコマを表に入れて vblank に遅れて出していたこと（syncFront で対処）。
-//   以下はその原因が分かる前に入れた対症療法の経緯
-//   拍（sync・表と裏の入れ替え）は swap の直後に打つ（engine は裏が空いたらすぐ次のコマを描ける）が、描画スレッドが GL に描いて
-//   swap を積むのはこの時刻まで待つ（noteBeforeRendering。描画スレッドだけが待ち、GUI スレッドと engine は止まらない。
-//   どのみち描画スレッドは swap で vblank まで止まるので、その待ちを前に回すだけ）。
-//   swap が戻った直後（vblank の直後）にすぐ描いて swap を積むと、10bit のウィンドウ（R10G10B10A2。NVIDIA は 8bit と別の経路で
-//   画面合成へ渡す）で、ウィンドウの一部（ダイアログ・操作バー・ヒストグラム）が抜けた画面や前の画面が混ざって出るちらつきが
-//   起きた（8bit のウィンドウ・拍なしでは起きない）。拍そのものを遅らせると engine の描き始めも遅れ、16K 10bit で 52fps に落ちた
-//   診断: CUDA_VIEWER_RENDER_DELAY=<周期に対する %>（0〜45。0 で待たない）
-qint64 VideoEngine::renderDelayNs(double perNs)
-{
-    static const double pct = [] {
-        bool ok = false;
-        const double v = qEnvironmentVariable("CUDA_VIEWER_RENDER_DELAY").trimmed().toDouble(&ok);
-        // 上限 45%: 描画（CPU 約 2ms・GPU 約 1〜2ms）が次の vblank に間に合う範囲
-        const double p = ok ? std::clamp(v, 0.0, 45.0) : 0.0;   // 既定は待たない（原因は vblank に遅れるコマを出していたこと。syncFront で対処済み）
-        qDebug().noquote() << QString("[VideoEngine] 描画を始める時刻: vblank の %1% 後（vsync オン）%2").arg(p).arg(ok ? "（CUDA_VIEWER_RENDER_DELAY）" : "");
-        return p;
-    }();
-    return qint64(perNs * pct / 100.0);
-}
-
-void VideoEngine::noteSwapBlocking(double ratio)
-{
-    swapRatioSamples_.push_back(ratio);
-    if (swapRatioSamples_.size() < 120) return;
-    std::vector<double> v = swapRatioSamples_;
-    swapRatioSamples_.clear();
-    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-    const double med = v[v.size() / 2];
-    const int mode = med >= 0.5 ? 1 : 0;
-    if (mode != swapBlocksMode_) {
-        swapBlocksMode_ = mode;
-        qDebug().noquote() << QString("[VideoEngine] swap の止まり方: %1（拍を打ってから swap が戻るまで 中央値 %2 周期）")
-                              .arg(mode ? "vblank まで止まる。拍は swap の直後に打つ"
-                                        : "すぐ戻る。拍は次の vblank の 1ms 後に打つ（空回り止め）")
-                              .arg(med, 0, 'f', 2);
     }
 }
 
@@ -927,13 +702,57 @@ void VideoEngine::setPresentWindow(QQuickWindow* w)
     if (presentWindow_) presentWindow_->removeEventFilter(this);
     presentWindow_ = w;
     if (w) w->installEventFilter(this);
+    // vblank の拍（自前の表示のときだけ使う。onVblankTick が見る）
+    if (w) VblankClock::instance().setTick(this, [this](qint64 ns, int n) { onVblankTick(ns, n); });
+    else   VblankClock::instance().setTick(nullptr, {});
 }
 
-// 描画スレッドが貼っているかもしれないテクスチャは、表から外れて描画を 2 回過ぎてから消す
+// ==============================================================
+// vblank の拍（自前の表示。VblankClock のスレッドが vblank のたびに GUI スレッドへ届ける）
+//   sync の回数を vblank の回数で数え（描かない vblank も数える）、出してよいコマがある・止めていた UI の更新がある vblank だけ描く。
+//   以前は Present の合図（描くたびに来る）を拍にしていたので、拍を続けるために同じ絵を毎 vblank 描き直していた。その描き直しが
+//   GPU の処理の後ろに並んで vblank に遅れると、次のコマを 1 vblank 押し出していた（240Hz・2 vblank ごとで 12〜13% のコマが
+//   3 vblank ごとになり 102〜112fps）
+// ==============================================================
+void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks)
+{
+    lastSyncNs_.store(vblankNs);
+    syncGen_.fetch_add(quint64(std::max(1, vblanks)));
+    if (!heartbeat_) return;   // 表示のペースの外: 描くのは今までどおり（frameReady・UI の requestUpdate）
+    // 前の拍の描画が Present まで行かなかった（待機ハンドルの合図を待っていた等）: 待たせたままにしない
+    if (std::exchange(awaitingPresent_, false)) emit vblankDrawIssued();
+    ticksSinceDraw_ += std::max(1, vblanks);
+    // UI だけの更新（コマ番号・性能表示など。コマを upload するたびに出る）は、次にコマを出す vblank の描画にまとめる。
+    //   別の vblank で描くと、2 vblank ごとに出すときも描画が毎 vblank になっていた（Present 約 220 枚/秒）。
+    //   コマを出す予定の間隔（plannedEvery_）より長く描いていなければ、UI だけでも描く（一時停止の直前など）
+    const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load();
+    if (frameDue() || uiDue) {
+        awaitingPresent_ = true;
+        kickPresent();   // 書く組が空いていればその場で描いて Present する（notePresentIssued）
+    } else {
+        emit vblankDrawIssued();   // この vblank は描かない
+    }
+}
+
+// この vblank の描画を Present した（PresentHost::renderFrame）。次のコマの処理（upload）はこの後に GPU へ積む
+//   （PlayerController::tryPresent が vblankDrawIssued を待つ）。描画が処理の後ろに並んで vblank に遅れないように
+void VideoEngine::notePresentIssued()
+{
+    if (std::exchange(awaitingPresent_, false)) emit vblankDrawIssued();
+}
+
+bool VideoEngine::frameDue() const
+{
+    if (ready_.empty()) return false;
+    const ReadyFrame& r = ready_.front();
+    return (r.releaseAtGen == 0 || r.releaseAtGen <= syncGen_.load()) && r.releaseAtNs <= mono_now_ns();
+}
+
+// 描画が貼っているかもしれないテクスチャは、表から外れて描画を 2 回過ぎてから消す
 //   （その間に item が新しい表を貼り直す。すぐ消すと名前が使い回されて別のテクスチャを貼ることがある）
 void VideoEngine::retireGl(GLuint tex, GLuint fb, qint64 bytes)
 {
-    if (fb) glDeleteFramebuffers(1, &fb);   // FBO はコンテキスト間で共有されない（描画スレッドは使わない）
+    if (fb) glDeleteFramebuffers(1, &fb);   // FBO はコンテキスト間で共有されない（描画は使わない）
     if (tex) {
         retiredGl_.push_back({tex, 0, renderGen_.load(), bytes});
         retiredBytes_ += bytes;   // 組の数を決めるとき、空きメモリに足して数える（decideRingSize）
@@ -1003,9 +822,7 @@ void VideoEngine::setInteropNonBlocking(bool nb)
 void VideoEngine::upload(const VideoFrame& Frame)
 {
     if (!initialize_completed_flag) return;
-    EngineSwapLock swapLock;       // swap の排他（makeCurrent より前。GL を呼ぶ前に）
     if (!makeCurrent()) return;
-    EngineGlSerialLock glSerial;   // 診断（CUDA_VIEWER_GL_SERIALIZE）
 
     // 変換のストリーム: デコーダが枠の使い回しを待つコマ（consumed 付き）なら non-blocking、そうでなければ blocking
     setInteropNonBlocking(Frame.consumed != nullptr);
@@ -1154,9 +971,7 @@ void VideoEngine::rerender(const VideoFrame& Frame)
 {
     // 裏の組がまだ無い（入れ替えた直後の空の組）ときは FBO_Rendering が作る
     if (!initialize_completed_flag || width_ <= 0 || height_ <= 0 || !inputTextureID) return;
-    EngineSwapLock swapLock;       // swap の排他
     if (!makeCurrent()) return;
-    EngineGlSerialLock glSerial;   // 診断（CUDA_VIEWER_GL_SERIALIZE）
     FBO_Rendering(Frame);
 }
 
@@ -1175,7 +990,6 @@ void VideoEngine::reset()
     readySpan_.clear();
     lateFrames_ = 0;
     if (timeline_) timeline_->resetChain();
-    backRenderPending_.store(false);
     dropAllReady();             // 処理済みのコマは出さない
     ringDecided_   = false;     // 組の数は次のファイルの最初のコマで決め直す
     nextReleaseNs_ = 0;
@@ -1190,7 +1004,6 @@ void VideoEngine::reset()
     prevVblankIdx_    = -1;
     prevVblankNs_     = 0;
     emit frameReady();
-    armSwap();                 // 表を消す sync で両方の item が描き直される
     emit histogramChanged();
 }
 
@@ -1215,7 +1028,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     collectRetiredGl();
     // 書く組を用意する（裏 → 空き → 作る → 一番古い処理済みを上書き。videoengine_ring.cpp）
     if (!acquireBack()) return;
-    // 描画スレッドがこの組（前の表）を読み終えてから上書きする（GPU 側で待つ）
+    // 描画がこの組（前の表）を読み終えてから上書きする（GPU 側で待つ）
     waitBackFree();
 
     // 計測（CSV の proc_*）: このコマの GL の処理が GPU で始まった時刻
@@ -1405,7 +1218,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     rendered_.upFboMs       = -1;
     rendered_.upTotalMs     = -1;
     upWaitMs_ = upMapMs_ = -1;
-    {   // 計測: このコマの GL の処理が GPU で終わった時刻（読むのは画面に出たとき。onFrameSwapped）
+    {   // 計測: このコマの GL の処理が GPU で終わった時刻（読むのは画面に出たとき。onFrameShown）
         GLuint procQe = 0;
         glGenQueries(1, &procQe);
         glQueryCounter(procQe, GL_TIMESTAMP);
@@ -1419,11 +1232,8 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     // 処理済みへ（出してよい sync 以降の sync で表に入る。sync の回数で数えるときは時刻では止めない = 時刻は CSV・保険のタイマーだけ）
     commitBack(releaseGen > 0 ? 0 : releaseAt, releaseGen);
     emit frameReady();
-    // 出してよい時刻を待たないコマ: 両方の item が frameReady で update() した → 次の sync で入れ替えてよい
-    //   （時刻を待つコマは kickPresent が armSwap する）
-    if (!waitingRelease()) armSwap();
 
-    // 出してよい時刻を待つコマ: 普段は拍（swap の直後の kickPresent）が拾う。swap が来ないとき（描画が止まっていた）の保険に、
+    // 出してよい時刻を待つコマ: 普段は vblank の拍（onVblankTick → kickPresent）が拾う。拍が来ないとき（時計が止まっていた）の保険に、
     //   出す vblank の 1 つ前の vblank の 1/4 周期後にもタイマーで拾わせる（そのときまだ裏に残っていれば）。
     //   出してよい時刻は 2 つ前と 1 つ前の vblank の間（PlayerController::tryPresent）なので、その 3/4 周期後。
     //   それより前に拾うと、1 つ前の vblank より前の sync で入って 1 vblank 早く出てしまう
@@ -1461,7 +1271,6 @@ bool VideoEngine::vblankGrid(qint64& vbNs, double& perNs) const
     // ウィンドウがあるモニターの vblank（VblankClock）。メインと違うリフレッシュのモニターでも正しい
     if (VblankClock::instance().grid(vbNs, perNs)) {
         lastGridSrc_ = 1; logGridChange(1, perNs);
-        gridAnchorNs_.store(vbNs); gridPerNs_.store(qint64(perNs));   // 描画スレッドへ（waitRenderStart）
         return true;
     }
     lastGridSrc_ = -1;
@@ -1476,7 +1285,7 @@ bool VideoEngine::vblankGrid(qint64& vbNs, double& perNs) const
     vbNs  = qint64((long long)(q / fq) * 1000000000LL + (long long)(q % fq) * 1000000000LL / fq);
     perNs = double(ti.qpcRefreshPeriod) * 1e9 / double(fq);
     const bool ok = perNs >= 3e6 && perNs <= 50e6;
-    if (ok) { lastGridSrc_ = 0; gridAnchorNs_.store(vbNs); gridPerNs_.store(qint64(perNs)); }
+    if (ok) lastGridSrc_ = 0;
     logGridChange(ok ? 0 : -1, ok ? perNs : 0);
     return ok;
 #else
@@ -1487,10 +1296,9 @@ bool VideoEngine::vblankGrid(qint64& vbNs, double& perNs) const
 
 // ==============================================================
 // 表示の計測（画面に出たフレーム）
-//   sync（syncFront）で表に入れたコマ → 描画スレッドの swap → QQuickWindow::frameSwapped
-//   → onRenderThreadSwapped（描画スレッド。時刻と、表にあったコマを控える）→ onFrameSwapped（GUI スレッド。Queued）
-//   swap は vsync で戻るので、frameSwapped の時刻 ≒ 画面に出た時刻
-//   （ドライバがフリップを溜めるときは実際の表示はそれより後になりうる。間隔のばらつきを見る目的には足りる）
+//   sync（syncFront）で表に入れたコマ → PresentHost が描いて Present → 待機ハンドルの合図（前の絵が画面に入った）
+//   → onPresentShown → recordShownFrame（時刻と、表にあったコマを控える）→ onFrameShown（Queued）
+//   合図の時刻 ≒ 画面に出た時刻。実際に出た vblank は表示の統計（PresentTimeline）で確かめる
 // ==============================================================
 
 void VideoEngine::setSteadyPlayback(bool on)
@@ -1510,45 +1318,14 @@ void VideoEngine::setSteadyPlayback(bool on)
     }
 }
 
-void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFrame& painted, quint64 syncGenAtSwap,
+void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame& painted, quint64 syncGenAtSwap,
                                  const RenderGpu& rg, unsigned presentId)
 {
-    // 拍: swap の直後（描画スレッドが空いている）に次の sync。vsync の swap は vblank で戻るので sync は vblank の直後に来て、
-    //   その描画の swap が次の vblank に出る。出してよい時刻を過ぎたコマがあれば、この sync で表に入る
-    {   // 計測（CSV の swap_to_gui_max_ms）: 描画スレッドの swap から、GUI スレッドがこの通知を処理し始めるまで（GUI の混み具合）
+    {   // 計測（CSV の swap_to_gui_max_ms）: Present が画面に入った合図から、この通知を処理し始めるまで（GUI の混み具合）
         const double lag = (mono_now_ns() - now) / 1e6;
         if (lag > swapToGuiMaxMs_) swapToGuiMaxMs_ = lag;
     }
-    //   ただし、この swap の後にもう sync が済んでいれば（描画スレッドは次の描画・swap の最中）拍は打たない。その swap の通知が
-    //   次に来るので、そのとき打つ。打つと描画スレッドの swap（vsync で次の vblank まで）が終わるまで GUI スレッドが待ち、
-    //   その間に次の swap の通知が溜まる → それに応えてまた待つ…と 1 つずれたまま毎周期 約 16ms 止まり続けていた
-    //   （CSV の kick_max_ms 約 16ms・swap_to_gui_max_ms 約 17ms。コマの受け取りが 2 vblank 遅れ、刻みを取りこぼして 55〜57fps）
-    //   swap がすぐ戻る環境（ドライバの垂直同期がアプリ任せ・G-SYNC・全画面の独立フリップなど）では、そのまま打つと
-    //   「swap → すぐ sync → swap …」と空回りする。拍を打ってから周期の半分も経たずに swap が戻ったら、次の vblank の 1ms 後に打つ。
-    //   swap が vblank まで止まる環境と同じく、sync は vblank の直後に 1 回になり、コマが出る vblank も揃う
-    if (g_vsync_paced && !heartbeat_) {   // 描画スレッドの待ち（waitRenderStart）が使う vblank の格子を新しくしておく
-        qint64 vb0 = 0; double per0 = 0;
-        vblankGrid(vb0, per0);
-    }
-    // swap の排他: 拍の sync の前に錠を取り、sync（裏が空く）→ 次のコマの upload（swapReturned → tryPresent）を済ませてから放す。
-    //   描画スレッドは sync の後の描画を終えて swap に入る前（afterRendering）にこの錠を待つので、upload が swap と重ならず、
-    //   GUI スレッドも swap を待たない。拍の外（描画スレッドが swap 中）なら取れないので取らない（tryPresent が swap の最中を見送る）
-    const bool swapLocked = swapExclusive() && s_swapMutex.tryLock();
-    if (heartbeat_ && syncGen_.load() == syncGenAtSwap) {
-        qint64 vb = 0; double per = 0;
-        const bool grid = vblankGrid(vb, per);
-        if (grid && lastKickNs_ > 0) noteSwapBlocking((now - lastKickNs_) / per);
-        if (grid && heartbeatTimer_ && lastKickNs_ > 0 && now - lastKickNs_ < qint64(per * 0.5)) {
-            const qint64 t = mono_now_ns();
-            const qint64 nextVb = vb + qint64(std::ceil(double(t - vb) / per) * per);
-            ++spinGuards_;
-            heartbeatTimer_->start(std::max(0, int((nextVb + 1000000 - t + 500000) / 1000000)));
-        } else {
-            kickPresent();
-        }
-    }
-    if (swapExclusive()) emit swapReturned();   // 同じスレッドの接続: その場で tryPresent（錠を持ったまま upload）
-    if (swapLocked) s_swapMutex.unlock();
+    Q_UNUSED(syncGenAtSwap);
 
     // swap の回数と時間は同じフレームの描き直しも数える（二重に描いていないか、swap が止まっていないか）
     const double swapMs = afterRender > 0 ? (now - afterRender) / 1e6 : -1.0;
@@ -1906,7 +1683,6 @@ void VideoEngine::pickIssue(int frameNo)
 
 QVariantMap VideoEngine::pickResult()
 {
-    EngineSwapLock swapLock;       // swap の排他（GL の読み出し）
     pickCollect();
     return pickX_ < 0 ? QVariantMap() : pickResult_;
 }
@@ -2346,7 +2122,6 @@ void VideoEngine::abortEncode(const char* what, cudaError_t err)
 
 void VideoEngine::encode_mode(int flag)
 {
-    EngineSwapLock swapLock;       // swap の排他
     encode_state = flag;
 
     if (flag == STATE_ENCODING && save_encoder == nullptr) {

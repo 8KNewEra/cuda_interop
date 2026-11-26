@@ -4,6 +4,7 @@
 #include <QWindow>
 #include <QDebug>
 #include <cmath>
+#include <algorithm>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -40,6 +41,21 @@ void VblankClock::stop()
 {
     if (running_.exchange(false) && thread_.joinable())
         thread_.join();   // WaitForVBlank は次の vblank で戻る（出力がないときは 50ms で回る）
+}
+
+void VblankClock::setTick(QObject* receiver, TickFn fn)
+{
+    std::lock_guard<std::mutex> lock(tickMutex_);   // 外した後は送らない（送りかけの分は receiver と一緒に消える）
+    tickReceiver_ = receiver;
+    tickFn_ = receiver ? std::move(fn) : TickFn();
+}
+
+void VblankClock::postTick(qint64 vblankNs, int vblanks)
+{
+    std::lock_guard<std::mutex> lock(tickMutex_);
+    if (!tickReceiver_ || !tickFn_) return;
+    TickFn fn = tickFn_;
+    QMetaObject::invokeMethod(tickReceiver_, [fn, vblankNs, vblanks] { fn(vblankNs, vblanks); }, Qt::QueuedConnection);
 }
 
 bool VblankClock::grid(qint64& vbNs, double& perNs) const
@@ -112,6 +128,8 @@ void VblankClock::run()
             continue;
         }
         const qint64 now = mono_now_ns();
+        int vblanks = 1;   // 前の拍から何 vblank 進んだか（このスレッドが遅れて取りこぼした分も数える）
+        if (prevNs > 0 && perNs > 0) vblanks = std::max(1, int(std::lround(double(now - prevNs) / perNs)));
         if (prevNs > 0) {
             const double dt = double(now - prevNs);
             if (dt >= 3e6 && dt <= 50e6) {
@@ -128,6 +146,7 @@ void VblankClock::run()
             }
         }
         prevNs = now;
+        if (samples_.load(std::memory_order_relaxed) >= 8) postTick(now, vblanks);
     }
     if (output) output->Release();
 #endif

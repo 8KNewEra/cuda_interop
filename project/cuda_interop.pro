@@ -151,15 +151,6 @@ FORMS += \
     $$PWD/form/video_speed.ui \
     $$PWD/form/save_screenshot.ui \
 
-# ---- 表示の 10bit 検証（検証用ビルドだけ）----
-#   qmake の引数に CONFIG+=display_verify を付けたときだけ組み込む（Qt Creator: プロジェクト → ビルド設定 →
-#   qmake の「追加の引数」）。通常・リリースのビルドには入らない。Ctrl+Shift+D で表示の段数をログに出す
-display_verify {
-    DEFINES += CUDA_VIEWER_DISPLAY_VERIFY
-    SOURCES += $$PWD/src/qmlui/displayverify.cpp
-    HEADERS += $$PWD/src/qmlui/displayverify.h
-}
-
 # Qt Quick 版 UI の QML
 RESOURCES += \
     $$PWD/qml.qrc

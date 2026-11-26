@@ -13,9 +13,10 @@
 //       間に合わなかった、または描かなかった）。
 //       処理が sync に間に合わず表に入るのが遅れた分（処理側の遅れ）はここでは数えない（VideoEngine が sync の回数で直接分かる）
 //
-//   sync の差は「拍の間は vblank ごとに 1 回描く = sync 1 回」を前提にしている。拍を止めた・一時停止したなどで崩れる所は resetChain で切る
+//   sync の差は vblank の差と同じ数え方（自前の表示では sync の回数を vblank の拍で数える。VideoEngine::onVblankTick）。
+//   一時停止・シークなどで予定の数え方が続かない所は resetChain で切る
 //
-//   診断: 前後の present が両方控えられたとき、2 vblank 以上画面に残った present を数える（takeHeldPresents）
+//   診断: 表示側で vblank に遅れたコマの数（takeLateCount。PresentHost の 5 秒ごとのログ）
 //
 //   統計が取れない（画面合成の都合など）present はどの vblank に出たか分からないので、その前後は比べない（遅れとも数えない）
 // ==============================================================
@@ -34,8 +35,8 @@ public:
     void addFrame(unsigned presentId, quint64 entryGen);
     // 画面に出たと分かったコマを順に比べる。返り値 = 表示側で vblank に遅れたコマの数（今回新たに分かった分）
     int  resolve();
-    // 診断（読んだら 0 に戻す）: 続けて控えられた present の組の数と、そのうち前の present が 2 vblank 以上画面に残った数
-    void takeHeldPresents(int& pairs, int& held) { pairs = pairs_; held = held_; pairs_ = held_ = 0; }
+    // 診断（読んだら 0 に戻す）: 比べられたコマの数と、そのうち表示側で vblank に遅れた数
+    void takeLateCount(int& compared, int& late) { compared = compared_; late = lateCount_; compared_ = lateCount_ = 0; }
     // 前のコマとの比べを切る（一時停止・シーク・拍の入り切りなど、予定の数え方が続かない所）
     void resetChain();
 
@@ -49,8 +50,7 @@ private:
     Shown    shown_[kShown];
     int      shownCount_ = 0, shownPos_ = 0;
     unsigned latestShown_ = 0;      // 画面に出たと分かっている一番新しい present
-    unsigned latestVblank_ = 0;     // その vblank
-    int      pairs_ = 0, held_ = 0; // 診断（takeHeldPresents）
+    int      compared_ = 0, lateCount_ = 0;   // 診断（takeLateCount）
     bool     statsValid_ = false;
 
     struct Frame { unsigned present = 0; quint64 gen = 0; };

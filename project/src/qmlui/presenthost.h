@@ -20,7 +20,7 @@
 //   描くのは描くものがあるときだけ（UI の変更・engine の拍）。合図がまだなら合図が来てから描く。
 //   GUI スレッドは待たない（合図は QWinEventNotifier で受ける）
 //
-//   戻し方（診断）: CUDA_VIEWER_PRESENT=qt で従来の Qt の窓。初期化に失敗したときも呼ぶ側（qmlapp.cpp）が従来の窓に戻す
+//   初期化に失敗したら、呼ぶ側（qmlapp.cpp）が理由を出して終わる（以前あった Qt の窓の経路は削除した）
 // ==============================================================
 
 #include "src/qmlui/dxgiswapchain.h"
@@ -76,7 +76,7 @@ private:
     void scheduleRender();          // 同じ回のイベント処理の中では 1 回にまとめる
     void onSlot();                  // 待機ハンドルの合図: 前の絵が画面に入った
     void onWatchdog();              // 合図が来ない: 固まらないように空いたことにする
-    void notifyEngineShown();       // engine へ「swap が戻った」（従来の vblank で swap が戻った時点）と、その present の番号
+    void notifyEngineShown();       // engine へ「前の Present が画面に入った」（待機ハンドルの合図）と、その present の番号
     void sampleDisplayStats();      // 表示の統計を timeline_ に控える（合図のたびと Present の前）
 
     // ---- 1 枚描いて出す ----

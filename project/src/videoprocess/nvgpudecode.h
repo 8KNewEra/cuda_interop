@@ -111,11 +111,13 @@ protected:
     int  decode_skipped_ = 0;
     int64_t lastPublishNs_ = 0;   // 前のコマを揃えた時刻（デコードの間隔の見込み）
     double  publishIntervalNs_ = 0;   // デコードの間隔の見込み（指数移動平均）
+    double  publishIntervalDevNs_ = 0;   // そのばらつき（平均からの差の絶対値の指数移動平均）
     bool can_skip_for_display();
     // 送ってから表示用 GPU にデータが揃うまでの時間（転送のストリームに時刻を書く処理を積んで測る。リングの段ごと）
     struct ReadyStamp { std::atomic<int64_t> publishNs{0}; std::atomic<int64_t> readyNs{0}; };
     std::unique_ptr<ReadyStamp[]> readyStamps_;
     double dataLatencyNs_ = 0;    // 指数移動平均（0 = まだ測れていない）
+    double dataLatencyDevNs_ = 0; // そのばらつき（平均からの差の絶対値の指数移動平均）
     void harvestDataLatency();
 public:
     // リング 8 段なので、リフレッシュより速い再生の最中（g_decode_skip_active）は GUI が 3 枚まで持てる

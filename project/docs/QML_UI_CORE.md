@@ -18,8 +18,10 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 
 ## 1. 起動とビルド
 
-- 表示まわりの検証用の環境変数: `CUDA_VIEWER_PRESENT=qt`（表示を従来の Qt の窓に戻す。既定は自前の DXGI スワップチェーン。`IMG_PROCESS_CORE.md` 3.1）、`CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の始まりの待ち・描画・swap の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_HEARTBEAT=0`（表示のペースのうち拍だけを切る。診断用）、`CUDA_VIEWER_GL_SERIALIZE=1|2`（engine と描画スレッドの GL の処理を交互にする。2 は swap も含む。10bit のウィンドウのちらつきの切り分け用）、`CUDA_VIEWER_SWAP_FINISH=1`（swap の直後に glFinish。ドライバの待ち行列の切り分け用。効果なし）、`CUDA_VIEWER_PRESWAP_FINISH=1`（swap の前にこのフレームの描画の完了を glFinish で待つ。重い処理でのちらつきが減った。本実装はフェンスに置き換える予定）、`CUDA_VIEWER_UPLOAD_AFTER_RENDER=1`（表示のペースで、次のコマの upload を、表に入れた sync の描画を GL へ出した後にする。切り分け用。ちらつきが増えた）、`CUDA_VIEWER_SWAP_EXCLUSIVE=0`（swap の排他を切る。IMG_PROCESS_CORE。診断用）、`CUDA_VIEWER_PROC_BANDS=N`（フィルタのパスを上下 N 本の帯に分けて描き、帯ごとに glFlush。重い処理の途中にウィンドウの描画を割り込ませる切り分け用。2〜64）、`CUDA_VIEWER_RENDER_DELAY=<%>`（描画を始める時刻の vblank からの遅れ。vsync オンのとき。既定 0（待たない）。診断用）、
-  `QSG_RENDER_LOOP=basic`（描画を GUI スレッドに戻す。既定は threaded。`CUDA_VIEWER_PRESENT=qt` のときだけ効く）。`CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DECODE_SKIP=0`（表示に回らないコマも表示用 GPU へ送る。診断用）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`DECODE_CORE.md` 3.6）。
+- 表示は自前の DXGI スワップチェーン（`PresentHost`。`IMG_PROCESS_CORE.md` 3.1）だけ。初期化に失敗したら理由をダイアログで出して終了する。
+- 表示まわりの検証用の環境変数: `CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_PROC_BANDS=N`（フィルタのパスを上下 N 本の帯に分けて描き、帯ごとに glFlush。切り分け用。2〜64）、`CUDA_VIEWER_DISPLAY_BITS=8`（表示を 8bit に）。
+  `CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DECODE_SKIP=0`（表示に回らないコマも表示用 GPU へ送る。診断用）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`DECODE_CORE.md` 3.6）。
+  以前の Qt の窓の経路と一緒に `CUDA_VIEWER_PRESENT`・`QSG_RENDER_LOOP`・`CUDA_VIEWER_HEARTBEAT`・`CUDA_VIEWER_GL_SERIALIZE`・`CUDA_VIEWER_SWAP_FINISH`・`CUDA_VIEWER_PRESWAP_FINISH`・`CUDA_VIEWER_UPLOAD_AFTER_RENDER`・`CUDA_VIEWER_SWAP_EXCLUSIVE`・`CUDA_VIEWER_RENDER_DELAY` は削除した。
   中身は `DECODE_CORE.md` 3.6 と `IMG_PROCESS_CORE.md` 13.1。
 - `--qml` 引数、または環境変数 `CUDA_VIEWER_UI=qml` で Qt Quick 版。なしなら従来の Widgets 版（`MainWindow` / `GLWidget`）。
 - ファイルを追加・削除したら **qmake を実行してから再ビルド**（`cuda_interop.pro`・`qml.qrc`・`qml/qmldir` の 3 か所に登録が要る）。
@@ -39,9 +41,8 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 ```mermaid
 classDiagram
     direction LR
-    class main_cpp["main.cpp"] {
+    class main_cpp["qmlapp.cpp"] {
         QSurfaceFormat（10:10:10:2）
-        QSG_RENDER_LOOP=threaded
         context property 登録
     }
     class PlayerController {
@@ -98,11 +99,9 @@ flowchart LR
         PC[PlayerController]
         VE[VideoEngine<br/>自前の GL コンテキスト]
     end
-    subgraph RT[描画スレッド（render loop threaded）]
-        SG[シーングラフの sync / 描画 / swap]
-    end
-    VE -->|裏の組 → sync で表へ（syncFront）| SG
-    SG -->|backFreed・frameSwapped（Queued）| PC
+    VC[VblankClock<br/>WaitForVBlank]
+    VC -->|拍（onVblankTick。Queued）| VE
+    VE -->|vblankDrawIssued・backFreed・framePresented| PC
     subgraph DT[デコードスレッド]
         D[decode_thread<br/>nvgpudecode / cpudecode / avidecode]
     end
@@ -120,19 +119,16 @@ flowchart LR
 ```
 
 - **GUI スレッド**: QML、PlayerController、VideoEngine（GL・CUDA の変換と処理）。
-- **自前の表示（既定。`presenthost.*`）では描画スレッドは無い**。UI の描画（`QQuickRenderControl`）と Present も GUI スレッド。
-  表示の組・フェンスの約束は下と同じ（`IMG_PROCESS_CORE.md` 3.1）。下の「描画スレッド」は従来の経路（`CUDA_VIEWER_PRESENT=qt`）の話。
-- **描画スレッド**（Qt Quick の threaded render loop）: シーングラフの描画と swap。vsync の swap で止まるのはここだけ。
-  VideoEngine とは別の GL コンテキスト（共有）。表示の組を 2 つにして、描画スレッドは「表」だけを読み、入れ替えは sync の間
-  （GUI スレッドが止まっている）だけ。GPU 上の順序はフェンスで渡す（`IMG_PROCESS_CORE.md` 3.1・3.3）。
-  `updatePaintNode` は描画スレッドで動く（GUI スレッドは止まっている）ので、item のメンバを読んでよいが、そこで QObject の
-  シグナルを GUI 向けに出すときは Queued で受ける。
+- **描画スレッドは無い**（`presenthost.*`）。UI と映像の描画（`QQuickRenderControl`。sync・`updatePaintNode` も）と Present も GUI スレッド。
+  PresentHost の GL の文脈は VideoEngine と共有。engine は「裏」の組だけに書き、描画は「表」だけを読む。GPU 上の順序はフェンスで渡す
+  （`IMG_PROCESS_CORE.md` 3.1・3.3）。Present は待機ハンドルの合図（`QWinEventNotifier`）で次を描くので GUI スレッドは止まらない。
+- **VblankClock**（`vblankclock.*`）: ウィンドウのモニターで `WaitForVBlank` を回し、vblank のたびに GUI スレッドへ拍を届ける（`DECODE_CORE.md` 3.6）。
 - **デコードスレッド**: ファイルごとに作る（`start_decode_thread`）。受け渡しのハンドシェイクは `DECODE_CORE.md` 3.2。
 - **fps_thread**: 目標 fps（素材の fps × 再生速度）で `processFrame` を叩く。エンコード中は切り離す（`set_fps_driving(false)`）。
 - **info_thread**: GPU ごとの使用率（NVML ＋ PDH）を `g_GPUInfo` に書く。PlayerController が 0.5 秒ごと（`infoTimer_`）に読んで `infoChanged`。
 - 性能 HUD は 0.25 秒ごと（`perfTimer_`）に `PerfMeter::take` → `perfChanged`。
 - 動画情報の推移グラフの記録は 1 秒ごとの `infoSampleTick`（`infoChanged` の 2 回に 1 回。以前は InfoPanel の QML の Timer）。
-- 再生中（表示のペースの最中）はこの 3 つの通知を swap の直後に寄せる（`DECODE_CORE.md` 3.6）。映像のタイミングに UI の処理を重ねないため。
+- 再生中（表示のペースの最中）はこの 3 つの通知をコマが画面に入った直後に寄せる（`DECODE_CORE.md` 3.6）。映像のタイミングに UI の処理を重ねないため。
 
 ### 2.3 C++（`src/qmlui/`）
 
@@ -150,10 +146,10 @@ flowchart LR
 | perfmeter | 性能 HUD の計測（段ごとの GPU / CPU 時間） |
 | sparklineitem | 推移グラフ `SparklineItem`（シーングラフの三角形で描く。`qml/Sparkline.qml` の中身） |
 | displayprobe | 画面に出るまでの深さ（モニター出力・画面合成・独立フリップ・NVIDIA Deep color。5 節） |
-| displayverify | 表示の 10bit 検証（検証用ビルドだけ。5.3） |
 | windowchrome | フレームレスでもスナップ・影・角丸を残すための WM_NCCALCSIZE / WM_NCHITTEST 処理（Windows） |
-| qmlapp | Qt Quick 版の起動（`QmlApp::prepare` / `run`）。GL の既定フォーマット・vsync の方針、QML の読み込み、表示の窓の選択（自前 / 従来）と engine へのつなぎ（`connectEngineHooks`） |
-| presenthost | 表示の窓（既定）。いつ 1 枚描いて出すか（待機ハンドルの合図・UI の変更・engine の拍）。`QQuickRenderControl` で見えない `QQuickWindow` を描く（`IMG_PROCESS_CORE.md` 3.1） |
+| qmlapp | Qt Quick 版の起動（`QmlApp::prepare` / `run`）。GL の既定フォーマット・vsync の方針、QML の読み込み、PresentHost の初期化（失敗したら理由を出して終了）と engine へのつなぎ（`connectEngineHooks`） |
+| presenthost | 表示の窓。いつ 1 枚描いて出すか（待機ハンドルの合図・UI の変更・engine の拍）。`QQuickRenderControl` で見えない `QQuickWindow` を描く（`IMG_PROCESS_CORE.md` 3.1） |
+| vblankclock | ウィンドウのモニターの vblank の時刻と周期（`WaitForVBlank` の専用スレッド）。vblank ごとに GUI スレッドへ拍を届ける（`setTick`） |
 | dxgiswapchain | 自前の DXGI フリップ型スワップチェーン（D3D11 デバイス・待ち行列 1 枚・待機ハンドル・描く先の canvas・Present・表示の統計）。GL は知らない |
 | videoengine_ring | VideoEngine の組の輪（表・処理済み・裏・空き）。どの組に書くか、どのコマを表に入れるか、組の数（表示用 GPU の空きメモリで 2〜4）（`IMG_PROCESS_CORE.md` 3.3） |
 | recentsamples | 直近 N 個の測り値の百分位（表示の計測） |
@@ -169,7 +165,6 @@ flowchart LR
 | ファイル | 役割 |
 |---|---|
 | MainView.qml | 画面の中身（ルートは `Page`）。タイトルバー（メニュー・表示トグル・ウィンドウボタン）/ 映像と重ね表示 / 操作パネル、ダイアログ、ショートカット。最小化・最大化・全画面・閉じるは `hostWindow`（見える窓）へ頼む |
-| Main.qml | 従来の経路（`CUDA_VIEWER_PRESENT=qt`）の `ApplicationWindow`。中に MainView を置くだけ。自前の表示では C++（`qmlapp.cpp`）が MainView を直接読む |
 | ControlPanel / RangeBar | 下部の操作パネル（再生・ジャンプ・速度・音量・範囲）、再生位置＋範囲スライダー |
 | InfoPanel | 動画情報（左上）。基本情報 → 描画 fps → GPU ごとの使用率の推移 |
 | PerfHud | 性能 HUD（左下） |
@@ -218,7 +213,7 @@ flowchart LR
 
 ### 3.3 ダイアログの開閉
 
-- 開く: QML が `player.openEncodeSettings()` など → C++ が準備して `opened` / `encodeSettingsOpened` → `Main.qml` の `Connections` が
+- 開く: QML が `player.openEncodeSettings()` など → C++ が準備して `opened` / `encodeSettingsOpened` → `MainView.qml` の `Connections` が
   `win.xxxOpen = true`。閉じる: 設定オブジェクトの `closed` で false。
 - `win.modalOpen`（エンコード設定・画像保存設定・プロパティ・デコード設定のどれか）の間は、ヘッダーとショートカットを止める。
 - エンコード設定を開いている間は、後ろの画面を 1 枚のテクスチャに焼いて固定（`ShaderEffectSource live:false, hideSource`）。
@@ -242,7 +237,7 @@ flowchart LR
 - 映像（VideoItem）: engine の表の組（`frontTexture()`。sync の最初に `syncFront` で出してよいコマを表へ入れる）を
   `QSGOpenGLTexture::fromNative` で包むだけ（コピーなし。GL の実体は engine が持つ）。
   FBO は下の行から並ぶので表示時に上下反転。左 / 中ドラッグ = 移動、ホイール = 拡大縮小（カーソル位置固定）、ダブルクリック = 等倍、最大 1 画素 = 32px。
-  描く前に engine の `frameFence` を待ち、描き終えるたびに（swap の前）`displayDoneFence` を出す（`main.cpp` の `afterRendering`。`beginExternalCommands` で Qt がためた描画を先に GL へ出してから）。
+  描く前に engine の `frameFence` を待ち、描き終えるたびに（Present の前）`displayDoneFence` を出す（PresentHost の `afterRendering`。`beginExternalCommands` で Qt がためた描画を先に GL へ出してから）。
 - ファイルのドロップで開ける（`isSupportedFile` で判定）。
 
 ### 4.2 画像処理パネル（FilterPanel）
@@ -270,8 +265,8 @@ flowchart LR
 ### 4.4 性能 HUD（PerfHud.qml / PerfMeter。Ctrl+Shift+P・表示トグル「性能」）
 
 - 映像の左下。段ごとの時間（直近 0.25 秒の平均・最大 ms）と受け取り間隔（upload の間隔）の推移（直近 300 フレーム、破線 = 持ち時間）、NVDEC 使用率。
-- 「表示（画面に出たフレーム）」: 表示間隔（frameSwapped の間隔）・upload→表示・表示間隔のばらつき σ（持ち時間の 10% 超で橙、25% 超で赤）・
-  出なかったコマの累計（番号の飛び、うち swap 前に上書きした枚数 / 表示した枚数。ファイルごと）と表示間隔の推移。
+- 「表示（画面に出たフレーム）」: 表示間隔（画面に入った合図の間隔）・upload→表示・表示間隔のばらつき σ（持ち時間の 10% 超で橙、25% 超で赤）・
+  出なかったコマの累計（番号の飛び、うち表に入る前に上書きした枚数 / 表示した枚数。ファイルごと）と表示間隔の推移。
   受け取り間隔が一定でも表示間隔がばらつけばカクついて見える。測り方は `IMG_PROCESS_CORE.md` 13.1（CSV ログもそこ）。
 - 段と測り方は `IMG_PROCESS_CORE.md` 13 節。デコード = `decode_thread::decode_time_ms`（`get_decode_image` の実時間）。
   GPU の結果は 4 フレームのリングで待たずに回収。
@@ -351,12 +346,6 @@ flowchart LR
 - スポイトの値は RGB（リミテッドレンジの YUV を 0..1023 に広げた値）なので、YUV の 1 段が RGB では約 1.17 段になり、6〜7 段に 1 回値が飛ぶ（正常）。
 - Deep color をオフにした場合（NVIDIA Profile Inspector で `0x2097C2F6` を Disabled）は未確認。
 
-### 5.3 表示の 10bit 検証（検証用ビルドだけ）
-
-- qmake に `CONFIG+=display_verify` を付けると `displayverify.*` を組み込む（`CUDA_VIEWER_DISPLAY_VERIFY`、`-ld3d11`）。
-- Ctrl+Shift+D でカーソルの高さの 1 行（映像の表示枠）を ② 色バッファ（afterRendering で glReadPixels）と ③ 画面合成
-  （Desktop Duplication `DuplicateOutput1` FP16）から読み、段数・平均幅・8bit 格子外の割合をログ `[verify]` に出す。
-
 ## 6. 操作・状態
 
 - ショートカット: Space（再生 / 一時停止）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
@@ -375,8 +364,8 @@ flowchart LR
 ### 7.2 ダイアログを 1 つ足す
 
 1. C++: 設定オブジェクト（`QObject`。値は `Q_PROPERTY`、`opened` / `closed` シグナル、`apply` / `cancel`）を作り、PlayerController が持つ。
-   `main.cpp` で context property に登録する。
-2. QML: `XxxPanel.qml`（画面全体に重ねる。既存の ScreenshotPanel が小さい見本）。`Main.qml` に置き、`Connections` で `win.xxxOpen` を開閉し、
+   `qmlapp.cpp` で context property に登録する。
+2. QML: `XxxPanel.qml`（画面全体に重ねる。既存の ScreenshotPanel が小さい見本）。`MainView.qml` に置き、`Connections` で `win.xxxOpen` を開閉し、
    `modalOpen` の条件に足す。メニュー（`fileMenu`）に入口を足す。
 3. 登録: `qml.qrc`、`qml/qmldir`、`.pro`（C++ のファイル）に足して qmake。
 4. 値を残すなら `logfile_control.cpp` に ini の読み書きを足す。
@@ -393,7 +382,7 @@ flowchart LR
   中身は `list[index]` から読む（行が作り直されてグラフがちらつくのを防ぐ）。
 - 推移グラフは配列を作り直して代入する（中身を書き換えても変更通知が出ない）。
 - **映像の上に重ねる部品で Canvas を使わない**。Canvas（Image ＋ Immediate）の JS とソフトウェア描画は GUI スレッドで動き、
-  映像の受け取りと upload に割り込む（render loop が basic だった頃は性能 HUD の 250ms 周期で表示がガタついていた。`IMG_PROCESS_CORE.md` 13.1）。
+  映像の受け取りと upload に割り込む（以前の Qt の窓で描画が GUI スレッドの basic だった頃は性能 HUD の 250ms 周期で表示がガタついていた。`IMG_PROCESS_CORE.md` 13.1）。
   線や塗りはシーングラフのノード（`SparklineItem` が見本）で描く。
 - `Item.scale` など既存プロパティ名と衝突する名前を付けない（NumberSpin は `factor`）。
 - StyledText は空白が縮むので桁そろえは `&nbsp;`。

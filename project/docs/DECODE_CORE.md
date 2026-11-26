@@ -60,7 +60,7 @@ classDiagram
 ```
 
 - デコードは専用スレッド（`decode_thread` を `QThread` に移す）。画素の変換はしない。結果の GPU 上のポインタを `VideoFrame` に載せて送るだけ（ゼロコピー）。
-- 変換（YUV → RGBA）は GUI 側（`VideoEngine::upload`、描画スレッド）が CUDA で GL の入力テクスチャへ直接書く（surface）。
+- 変換（YUV → RGBA）は GUI 側（`VideoEngine::upload`、GUI スレッド）が CUDA で GL の入力テクスチャへ直接書く（surface）。
 - 受け渡しは「GUI が 1 枚受け取ったらデコードが次へ進む」ハンドシェイク（3 節）。
 
 ## 2. ファイル
@@ -100,7 +100,7 @@ sequenceDiagram
     participant T as 再生タイマー / エンコード
     participant D as decode_thread
     participant P as PlayerController（GUI）
-    participant E as VideoEngine（描画スレッド）
+    participant E as VideoEngine（GUI スレッド）
     T->>D: processFrame（再生の刻み）
     D->>D: get_decode_image（経路ごと）
     D->>P: send_decode_image(VideoFrame)
@@ -166,50 +166,31 @@ sequenceDiagram
 - 以前は届いたコマをすぐ `upload` していたので、画面に出る時刻 = 刻み（`fps_thread`。steady_clock）＋ デコード時間 ＋ GUI の待ち。
   刻みと画面の vblank は別の時計なのでゆっくりずれ、境目を通るあいだ swap の約 1ms の揺れで 5・3・5・3 vblank と行ったり来たりした
   （120Hz で 29.97fps の素材、10〜17 秒ごとに 1〜2 秒。キーフレームのデコード約 4ms も境目で効いた。実測は `IMG_PROCESS_CORE.md` 13.1）。
-- **描画は描画スレッド**（threaded render loop。`main.cpp` が `QSG_RENDER_LOOP=threaded`）。swap（vsync オンなら vblank まで止まりうる）を
-  呼ぶのは描画スレッドだけで、GUI スレッド（コマの受け取り・upload・デコードへの返事・UI）は止まらない。
-  以前は GUI スレッドで描いていて（basic）、vsync オンのウィンドウ表示では swap が前のコマが画面に出るまで止まることがあり、
-  目標がリフレッシュ以上の再生（60Hz で 2 倍速・4 倍速、120Hz で 120 超え）が 54〜56fps / 110〜116fps に張り付いていた。
-  upload の時刻を細かく合わせる調整（upload→swap の見込み、前の vblank より前に始めない、等）でも環境ごとに崩れたので、作りを変えた。
+- **描画は PresentHost（GUI スレッド）**（`IMG_PROCESS_CORE.md` 3.1）。自前のフリップ型スワップチェーン（待ち行列 1 枚）の待機ハンドルを
+  `QWinEventNotifier` で受けるので、GUI スレッド（コマの受け取り・upload・デコードへの返事・UI）は Present で止まらない。
+  以前は Qt の窓で、GUI スレッドで描くと（basic）vsync オンの swap が前のコマが画面に出るまで止まり、リフレッシュ以上の再生が
+  54〜56fps / 110〜116fps に張り付いた。描画スレッド（threaded）に分けても、swap の排他・拍の空回り止め・描画の開始の遅らせ等の
+  対処が環境ごとに崩れたので、表示の経路ごと作り直し、Qt の窓の経路は削除した（2026-11-27）。
 - engine は表示の組（fbo・tempfbo・ヒストグラムのプロット先・その CUDA の登録）を **2〜4 組の輪**で持つ（表示用 GPU の空きメモリで決める。
-  `IMG_PROCESS_CORE.md` 3.3）。engine は「裏」にだけ書き、書き終えたコマは「処理済み」に並べ、描画スレッドは「表」だけを貼る。
+  `IMG_PROCESS_CORE.md` 3.3）。engine は「裏」にだけ書き、書き終えたコマは「処理済み」に並べ、描画は「表」だけを貼る。
   表へ入れるのは sync（`VideoItem::updatePaintNode` → `VideoEngine::syncFront`）。
 - 安定した順方向の通常再生（`render_active_`・一時停止でない・逆再生でない・エンコードしていない・シークの保持中でない）だけ、
   `decode_view` は届いたコマを待ち行列 `presentQueue_` に置く。**書く組があり**（`VideoEngine::backFree`。無ければ `backFreed` = sync で表に入れた直後に再開）、
   **処理を始める時刻**（出す sync の、処理に要る時間 `readySpanMs` 前）になったら `tryPresent` が次に出すコマを選んで処理しておき（`showFrame` → `upload` → 返事）、そのコマを出す vblank V と
   **出してよい時刻**（V の 1 つ前の vblank − 0.5ms。`VideoEngine::setNextRelease`）を付ける。
-  - `syncFront` は出してよい時刻より前の sync では入れ替えない。映像とヒストグラムの item が両方描き直される sync でなければ入れ替えない（`armSwap`。IMG_PROCESS_CORE.md 3.3）。
-  - **拍**（`VideoEngine::setHeartbeat`。表示のペースの最中だけ）: GUI スレッドから描画スレッドへの sync を vblank ごとに 1 回へまとめる。
-    ウィンドウに来る UpdateRequest（UI の更新の requestUpdate）を止めて印だけ付け（`eventFilter`）、描画スレッドの swap の直後
-    （`onFrameSwapped`）に 1 回だけ、その場で sync まで進める（`kickPresent`: 映像の item を描き直し対象にして UpdateRequest を直接送る）。
-    UI の変更もその sync で一緒に描く。vsync の swap は vblank で戻るので sync は vblank の直後に来て、出してよい時刻を過ぎたコマは
-    この sync で表に入り、その描画の swap で次の vblank = V に出る。拍をやめるとき（一時停止・シークなど）止めていた更新を描く。
-    swap がすぐ戻る環境（ドライバの垂直同期がアプリ任せ・G-SYNC・全画面の独立フリップなど）では、拍を打ってから周期の半分も経たずに
-    swap が戻る。そのまま打つと「swap → すぐ sync → swap …」と空回りするので、次の vblank の 1ms 後に打つ（`heartbeatTimer_`。空回り止め）。
-    swap が vblank まで止まる環境と同じく sync は vblank の直後に 1 回になり、コマが出る vblank も揃う。どちらの環境かは拍から swap が
-    戻るまでの時間の中央値（120 回ぶん）で決め、変わったらログに出す（`noteSwapBlocking`）。
-    【既定では使わない（`CUDA_VIEWER_RENDER_DELAY` の既定 0）。ちらつきの原因は GPU の処理が終わっていないコマを出していたことで、`syncFront` で対処した（IMG_PROCESS_CORE.md 3.3）。以下は原因が分かる前の対症療法の記録で、最後の整理で消す】
-    描画は vblank の直後ではなく、周期の 25% 後から始める（`renderDelayNs`。60Hz で 約 4.2ms。vsync オンのときだけ、拍かどうかは問わない）。
-    拍（sync・表と裏の入れ替え）は swap の直後のまま打ち、描画スレッドだけが `beforeRendering` で待つ（`waitRenderStart`。
-    今の時刻が一番近い vblank の 0.5ms 前〜25% 後なら 25% 後まで。高分解能の待機タイマー。vblank の格子は GUI スレッドの `vblankGrid` が渡す）。
-    GUI スレッドと engine は止まらず、描画スレッドはどのみち swap で vblank まで止まるので、その待ちを前に回すだけ。
-    vblank の直後にすぐ描いて swap を積むと、10bit のウィンドウ（R10G10B10A2。NVIDIA の Deep color の経路。SDR の画面合成は 8bit なので、
-    SDR で 10bit を出せるのはこの経路だけ）で、ウィンドウの一部（ダイアログ・操作バー・ヒストグラム）が抜けた画面や前の画面が混ざって出る
-    ちらつきが起きた（8bit のウィンドウ・拍なしでは起きない。UI の大きな変化やヒストグラム ON で出やすい）。拍で起こした描画だけを待たせて
-    いたときは、ダイアログを開いた直後（GUI が止まった後に Qt 自身が起こす描画）にまだ少し出た。拍そのものを遅らせると engine の
-    描き始めも遅れ、16K 10bit の vsync オンで 52fps に落ちた。ドライバの振る舞いを避ける対策で、仕組みは分かっていない（根治ではない）。
-    診断: `CUDA_VIEWER_RENDER_DELAY=<%>`（0〜45。0 で待たない）。
-    swap の通知を処理する前にもう次の sync が済んでいれば（`beforeSynchronizing` で数える `syncGen_` が swap の時点と違う）拍は打たない。
-    打つと描画スレッドの swap（次の vblank まで）が終わるまで GUI スレッドが待ち、その間に溜まった次の swap の通知に応えてまた待つ…と
-    1 つずれたまま毎周期約 16ms 止まり続け（CSV の `kick_max_ms` 約 16ms・`swap_to_gui_max_ms` 約 17ms）、コマの受け取りが
-    2 vblank 遅れて刻みを取りこぼし、60fps の素材が 55〜57fps だった。
-    swap が来ないとき（描画が止まっていた）の保険に、出してよい時刻の 1/4 周期後にもタイマー（`releaseTimer_`）で拾わせる。
-  - なぜ拍が要るか: ドライバの vsync（強制オン）では swap は呼んだ時刻によらず次の vblank まで止まり、描画を 1 回始めると描画スレッドは
-    その vblank までふさがる。threaded でも GUI スレッドが sync を頼むと描画スレッドが空くまで待つので、
-    - swap のたびに sync させるだけ（UI の更新はそのまま）: UI の更新のたびに GUI スレッドが止まり、コマの受け取りが約 49ms 遅れて
-      60fps の素材が 40fps に張り付いた（デコードの先行 2 枚 ÷ 往復 3 vblank）
-    - 周期の真ん中にタイマーで sync: UI の描画で描画スレッドがふさがっていると vblank の直後まで待たされ、1〜2 vblank 遅れて
-      30〜46fps で乱高下した（`sync_late_ms` が 16 / 32ms）
+  - `syncFront` は出してよい sync（`releaseGen`）より前の sync では入れ替えない。GPU の処理が終わっていないコマも入れない（IMG_PROCESS_CORE.md 3.3）。
+  - **拍**（`VideoEngine::setHeartbeat`。表示のペースの最中だけ）: 描くのを vblank ごとに多くても 1 回へまとめる。
+    `VblankClock` のスレッドが vblank のたびに GUI スレッドへ拍を届け（`onVblankTick`。取りこぼした vblank も数える。これが sync の回数
+    `syncGen`）、描くのは出してよいコマがある vblank（`frameDue`）と、止めていた UI の更新が表示の間隔ぶん溜まった vblank だけ（`kickPresent`）。
+    ウィンドウに来る UpdateRequest（UI の更新の requestUpdate）は止めて印だけ付け（`eventFilter`）、次に描くときに一緒に描く。
+    拍をやめるとき（一時停止・シークなど）止めていた更新を描く。
+  - **次のコマはこの vblank の描画の後に積む**: 描いた vblank は Present の直後（`notePresentIssued`）、描かない vblank は拍を処理し終えたとき
+    `vblankDrawIssued` を出し、`PlayerController` が待っていたコマ（`plannedGen_`）を `tryPresent` で処理する。描画が次のコマの
+    変換・処理の後ろに並んで vblank に遅れることがない。
+    拍が来ないとき（時計が止まっていた）の保険に、出してよい時刻の 1/4 周期後にもタイマー（`releaseTimer_`）で拾わせる。
+  - 以前（Qt の窓）は swap の戻りを拍にしていた。その経緯（拍なしの sync では 40fps、周期の真ん中のタイマーでは 30〜46fps で乱高下、
+    すぐ戻る swap の空回り、拍の通知の 1 つずれで 55fps、10bit のウィンドウのちらつきへの描画の遅らせ `CUDA_VIEWER_RENDER_DELAY`）は
+    経路と一緒に削除した。ちらつきの本当の原因は GPU の処理が終わっていないコマを出していたことで、`syncFront` で対処している。
   - upload はその vblank より前に済ませておくので、upload の時間や GUI の混み具合で出る vblank がずれない（以前の「upload を始める時刻」の
     見込みは要らなくなった）。
   - 理想の表示時刻 = 起点 ＋ k × 1 コマ（fps × 再生速度から）。計算で決まるので測った時刻の揺れが入らない。
@@ -225,8 +206,8 @@ sequenceDiagram
     取り直すのは 0.25 秒（または 4 コマ）以上遅れたときだけ（2 コマ遅れで取り直していた頃は、4 倍速が画面 60fps のとき
     再生そのものが 60fps = 実質 2 倍速に落ちていた）。
   - 裏が空かないまま 100ms 経ったら（最小化などで描画が止まっている）、まだ出ていないコマを上書きして進める（`presentTimer_`）。
-- **UI の定期更新は swap の直後へ寄せる**: 性能 HUD（`perfTimer_` 250ms）・動画情報（`infoTimer_` 500ms）・推移の記録（1 秒。
-  `infoSampleTick`）の通知は、表示のペースの最中は印だけ付け（`deferUi`）、コマの swap の直後（`VideoEngine::framePresented` を
+- **UI の定期更新はコマが画面に入った直後へ寄せる**: 性能 HUD（`perfTimer_` 250ms）・動画情報（`infoTimer_` 500ms）・推移の記録（1 秒。
+  `infoSampleTick`）の通知は、表示のペースの最中は印だけ付け（`deferUi`）、コマが画面に入った直後（`VideoEngine::framePresented` を
   Queued で受けて）にまとめて出す（`flushDeferredUi`）。印が付いたまま次の刻みが来たら（コマが出ていない）その場で出す。
   以前はタイマーの時刻のまま出していて、`infoChanged` の評価（約 5ms）が upload の時刻に重なるとタイマーが遅れ（5→3 vblank、2.5 秒ごと）、
   追加の描画が 1 つの vblank に 3〜4 回重なると swap が 10〜16ms 止まった（6→2 vblank）。あわせて `videoInfo` / `gpus` は
@@ -253,7 +234,10 @@ sequenceDiagram
   - 以前はリフレッシュより速い再生だけすぐ出していて、16K 2 倍速（119.88fps、120Hz）で swap が毎回約 10.7ms ブロック
     （vsync ではなく GPU 待ち。swap interval 0 でも同じ）し、その間に届いた 2 コマを続けて upload して 1 枚目が出ないまま上書きされ、
     無駄な変換で GPU がさらに重くなって画面に出るのは 60fps に張り付いていた（HUD の描画 fps 約 120 は upload の数）。
-- **リフレッシュより速い再生**（1 コマが vblank の 0.95 倍より短い）は理想の時刻を使わない。**デコードは再生速度の刻み**（`fps_thread`）に
+- **リフレッシュより速い再生**（正確には「出せる速さより速い再生」: 1 コマが、vblank × 表示の間隔 `presentEveryN_` の 0.95 倍より短い。
+  表示の間隔が 2 以上なら、リフレッシュより遅い再生でもここに入る。例: 240Hz で表示用 GPU が 2 vblank ごとにしか出せないとき、
+  60fps の 4 倍速 = 240fps。以前はリフレッシュとだけ比べていたので、出せないコマ（16K の 4 倍速で約 84 コマ/秒）もデコード・転送・
+  展開してから表示の前で捨て、表示用 GPU の 1 割強が無駄だった。表示の間隔が変わったら決め直す: `setPresentInterval` → `updatePacing`）は理想の時刻を使わない。**デコードは再生速度の刻み**（`fps_thread`）に
   任せ、デコーダが追いつかなければその上限の速さで回る（vsync オフと同じ進み方）。表示は vblank ごとに、そのとき**データが揃った**
   一番新しいコマを 1 枚出す。
   - **データが揃ったコマだけを出す**: 待ち行列は「揃った一番新しいコマ」とそれより新しい未着のコマ（最大 3 枚 = 先行の上限）。
@@ -271,13 +255,19 @@ sequenceDiagram
   - **表示しないコマを送らない**: 一番新しいコマを出す方式で、どのみち次のコマに置き換えられて出ないコマは、デコーダが別 GPU からの転送
     （圧縮を含む）・表示用 GPU での組み立て・GUI への受け渡しをせずに捨て、番号と再生位置だけ進める（`nvgpudecode::publish_decode_frame` /
     `can_skip_for_display`。デコード自体は続ける。HEVC は前のコマを参照するため）。
-    - 判断: このコマのデータが揃う見込みの時刻（今 ＋ データの遅れ）の次の vblank に、次のコマのデータが揃う見込み（今 ＋（デコードの間隔 ＋
-      データの遅れ）× 1.25 ＋ 1.5ms）が間に合うなら、このコマは次のコマに置き換えられて出ないので送らない。間に合わないかもしれなければ送る。
+    - 判断: このコマのデータが揃う見込みの時刻（今 ＋ データの遅れ）の次にコマを選ぶ時刻に、次のコマのデータが揃う見込み（今 ＋ デコードの間隔 ＋
+      データの遅れ ＋ その 2 つのばらつき（平均からの差の絶対値の指数移動平均）の 2 倍）が間に合うなら、このコマは次のコマに置き換えられて
+      出ないので送らない。間に合わないかもしれなければ送る。以前の余裕は決め打ちの「×1.25 ＋ 1.5ms」（16K の 4 倍速で約 3.9ms）で、
+      コマを選ぶ間隔 8.3ms（240Hz・2 vblank ごと）のうち捨てられるのが 3% だけになり、届いた 216 コマ/秒のうち出たのは 112 だった。
       データの遅れは送ってから `decode_ready` までの時間（`record_decode_ready` が `cudaLaunchHostFunc` で揃った時刻を書き、`harvestDataLatency`
       が指数移動平均にする）。デコードの間隔も指数移動平均。
-      表示の裏が空いている（`g_display_back_busy` が偽。届けばすぐ描かれて必ず出る）ときも送る。
+      表示の裏が空いている（`g_display_back_busy` が偽。届けばすぐ描かれて必ず出る）ときも送る。組の輪（3 組以上）では書く組はたいてい
+      空いていて、届いたコマもすぐには描かれず次にコマを選ぶ時刻（出す間隔ごと。`tryPresent`）に選ばれるので、出せる速さより速い再生の
+      最中は常に真にする（以前の「待ち行列にコマがある・裏が埋まっている」では捨てる判断に入らず、16K の 4 倍速で届いた 200 コマ/秒・
+      出た 65 と、出ないコマも転送・展開していた）。「次の vblank」は、コマを選ぶ時刻の格子（最後に選んだ時刻 `pickAnchorNs_` から
+      出す間隔ごと）で数える。
     - GUI が書く値（`PlayerController::syncDecodeSkip`。待ち行列・裏の状態が変わるたび）: `g_decode_skip_active`（vsync オンの
-      リフレッシュより速い再生の最中）、`g_display_back_busy`、`g_vblank_anchor_ns / g_vblank_period_ns`（vblank の格子）。
+      リフレッシュより速い再生の最中）、`g_display_back_busy`、`g_vblank_anchor_ns / g_vblank_period_ns`（コマを選ぶ時刻の格子。起点は最後に選んだ時刻、まだなら vblank。周期は vblank × 表示の間隔 = 出す間隔）。
     - 捨てた数は次に送るコマの `VideoFrame::decode_skipped` に載せ、デコードの速さ（上限の判断）と `dropped` に足す。
     - 以前は表示の直前で捨てていたので、捨てるコマも表示用 GPU へ流れ込み続け（16K 10bit・4 GPU・圧縮なしで約 26GB/s）、表示の GPU の処理が
       vblank に間に合わずデコードの上限が 60 に下がっていた（進み 71.5 → 60 コマ/秒）。
@@ -289,13 +279,13 @@ sequenceDiagram
     揃わない（8K 120fps の 2 倍速でデコード約 150fps なら 2 と 3 が混ざる）。動きの速さが揃うことより、選んだ再生速度
     （届かなければデコーダの上限）で回ることを優先する。
   - **デコードの上限（表示を落とさないための余裕）**: デコーダを上限で回すと表示の GPU（タイルを集める GPU）に余裕が無くなり、
-    描画スレッドの描画・swap が vblank に間に合わず表示が半分以下に落ちた（16K 60fps・4 GPU・圧縮なしの 4 倍速: デコード 135fps で
+    描画・Present が vblank に間に合わず表示が半分以下に落ちた（16K 60fps・4 GPU・圧縮なしの 4 倍速: デコード 135fps で
     表示 24〜32fps、`swap_ms` が 2〜3 周期・`kick_max_ms` 16〜34ms。2 倍速 = デコード 120fps なら 60fps。vsync オフは締め切りが無いので 135fps）。
     約 1 秒ごとに表示の取りこぼし（予定の vblank に出なかったコマ。処理 = GPU の処理が予定の sync に間に合わなかったのは sync の回数で、
-    表示側 = 表に入った後に vblank を取りこぼしたのは、自前の表示では表示の実績 = DXGI の表示の統計 `PresentTimeline` で、従来の Qt の窓では
+    表示側 = 表に入った後に vblank を取りこぼしたのは、表示の実績 = DXGI の表示の統計 `PresentTimeline` で、統計が取れないときは
     前のコマから「予定の間隔 ＋ 0.5 周期」以上空いたことで判定する。予定の間隔は `presentEveryVblanks` の
-    何 vblank ごとに出すか。時刻は swap の時刻）を**原因で分けて**数え
-    （`VideoEngine::classifyMiss` が分類して `framePresented` で渡す。CSV の `miss`）、表示側と処理だけを数える。GUI（swap の通知が GUI スレッドに
+    何 vblank ごとに出すか。時刻は画面に入った合図の時刻）を**原因で分けて**数え
+    （`VideoEngine::classifyMiss` が分類して `framePresented` で渡す。CSV の `miss`）、表示側と処理だけを数える。GUI（画面に入った知らせが GUI スレッドに
     届くのが半周期以上遅れた = ウィンドウの移動・リサイズ、ほかの処理で GUI が止まった）はデコードを抑えても直らないので数えない。
     数えた取りこぼしが 1 割を超える区間が 2 つ続いたら（半分を超えるひどい区間なら 1 つで。16K 10bit・圧縮なしの 4 倍速で
     再生の始めが約 5 秒 16fps だった）
@@ -320,11 +310,10 @@ sequenceDiagram
     捨てるコマを選んでいて、1 vblank に 2 コマまで = 60Hz で 120 コマ/秒が上限だった。
 - 使わない条件: 一時停止・シーク・コマ送り・逆再生・エンコード、vsync オフ、DWM の時刻が取れない、`CUDA_VIEWER_PACING=0`。
 - **ログ**（qDebug。環境ごとの挙動の違いを追うため）:
-  - `[env]` 起動時: Qt の版、render loop、垂直同期（ドライバの設定）、swap interval、表示のペースを使うか。
+  - `[env]` 起動時: Qt の版、表示の経路、垂直同期（ドライバの設定）、swap interval（Present の同期間隔）、表示のペースを使うか。
   - `[VideoEngine] vblank の時刻` 格子の出どころ（ウィンドウのモニター / DWM / 取れない）か周期が変わったとき。
-  - `[VideoEngine] swap の止まり方` vblank まで止まる / すぐ戻る（空回り止め）が決まった・変わったとき。
   - `[pacing]` 表示のペースの使い方が変わったとき（通常のペース / 一番新しいコマ / 使わない理由）と、再生中 10 秒ごとのまとめ
-    （表示 fps・進み・目標と上限・取りこぼしの原因別の数・swap の中央値・GUI の遅れ・拍の回数・空回り止めの回数）。
+    （表示 fps・進み・目標と上限・取りこぼしの原因別の数・Present の時間の中央値・GUI の遅れ・描画を頼んだ vblank の数）。
   - `[PlayerController] リフレッシュより速い再生: デコードの上限` 上限を変えたとき。
 - 音声は従来どおりデコード側の映像位置（`play_pos_us_`）に合わせるので、待ち行列と裏のぶん（1〜2 コマ）音が先に出る。
 - Widgets 版（MainWindow）は従来どおり（すぐ出す）。

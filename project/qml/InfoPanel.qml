@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 動画情報オーバーレイ（映像の左上。Main.qml から player の値を渡す）
+// 動画情報オーバーレイ（映像の左上。MainView.qml から player の値を渡す）
 //   並び: 基本情報（ファイル・コーデック・解像度・ビット深度・音声）→ 描画フレームレート
 //         → GPU ごとの使用率（プライマリが先頭。GPU / 3D / CUDA / NVDEC / MEM）
 //   info / gpus は player が表示中 500ms ごとに更新（PlayerController::videoInfo / gpus）。

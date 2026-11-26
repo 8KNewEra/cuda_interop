@@ -10,23 +10,17 @@
 #include "src/qmlui/decodesettings.h"
 #include "src/qmlui/displayprobe.h"
 #include "src/qmlui/presenthost.h"
-#ifdef CUDA_VIEWER_DISPLAY_VERIFY
-#include "src/qmlui/displayverify.h"   // 検証用ビルドだけ（CONFIG+=display_verify）
-#endif
 #include "src/main/__global__.h"
 
 #include <QApplication>
 #include <QMessageBox>
 #include <QSurfaceFormat>
-#include <QQmlApplicationEngine>
 #include <QQmlEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QQuickStyle>
-#include <QOpenGLContext>
-#include <QOpenGLFunctions>
 #include <QDebug>
 
 #ifndef NOMINMAX
@@ -38,13 +32,7 @@
 
 namespace {
 
-// 表示の経路: 既定は自前の DXGI スワップチェーン（PresentHost）。CUDA_VIEWER_PRESENT=qt で従来の Qt の窓（診断用）
-bool usePresentHost()
-{
-    return qEnvironmentVariable("CUDA_VIEWER_PRESENT").trimmed().toLower() != "qt";
-}
-
-// GL の既定フォーマット。VideoEngine・共有の文脈・表示（どちらの経路も）はすべてこれで作る（共有には同じ形式が要る）
+// GL の既定フォーマット。VideoEngine・PresentHost の文脈はすべてこれで作る（テクスチャの共有には同じ形式が要る）
 QSurfaceFormat defaultSurfaceFormat()
 {
     QSurfaceFormat fmt;
@@ -54,9 +42,8 @@ QSurfaceFormat defaultSurfaceFormat()
     fmt.setDepthBufferSize(24);
     fmt.setStencilBufferSize(8);
     fmt.setSwapInterval(g_vsync_swap_interval);
-    // 表示の 10bit 化（従来の経路のウィンドウの色バッファ）: 10:10:10:2 を要求する。取れなければ 8bit に落ちるだけ。
-    //   アルファも 2bit で指定する（RGB だけだと WGL が 8bit の形式を選ぶ。実機（NVIDIA）で確認済み）。
-    //   自前の表示ではスワップチェーンの形式で決まる（DxgiSwapChain）。CUDA_VIEWER_DISPLAY_BITS=8 で 8bit（問題が出たとき用）
+    // 文脈の既定の色バッファ: 10:10:10:2（以前の Qt の窓の 10bit 化の名残。文脈の形式を揃えるため変えていない）。
+    //   画面に出る深さはスワップチェーンの形式で決まる（DxgiSwapChain）。CUDA_VIEWER_DISPLAY_BITS=8 で 8bit（問題が出たとき用）
     if (qgetenv("CUDA_VIEWER_DISPLAY_BITS") != "8") {
         fmt.setRedBufferSize(10);
         fmt.setGreenBufferSize(10);
@@ -95,16 +82,12 @@ void exposeToQml(QQmlContext* ctx, PlayerController& player, WindowChrome& chrom
     ctx->setContextProperty("decodeSettings", player.decodeSettings());
 }
 
-// engine への知らせ（どちらの経路も同じ）。従来の経路では描画スレッド、自前の表示では GUI スレッドで来る
-//   sync の始め: sync の回数（拍が済んだ swap に応えて待たないため）
+// engine への知らせ（GUI スレッド。PresentHost の描画の中）
 //   描画の前: 計測（描画の GPU の時刻。CSV の rnd_*）
-//   描画の後（swap / Present の前）: 表から外した組に engine が書く前に待つフェンス（displayDoneFence）
-//   swap が戻った知らせ（onRenderThreadSwapped）は経路ごと（従来: frameSwapped、自前: 待機ハンドルの合図）
+//   描画の後（Present の前）: 表から外した組に engine が書く前に待つフェンス（displayDoneFence）
+//   Present が画面に入った知らせ（onPresentShown）は PresentHost が待機ハンドルの合図で出す
 void connectEngineHooks(QQuickWindow* w)
 {
-    QObject::connect(w, &QQuickWindow::beforeSynchronizing, w, [] {
-        if (VideoEngine* eng = VideoEngine::instance()) eng->noteBeforeSync();
-    }, Qt::DirectConnection);
     QObject::connect(w, &QQuickWindow::beforeRendering, w, [w] {
         if (VideoEngine* eng = VideoEngine::instance()) eng->noteBeforeRendering(w);
     }, Qt::DirectConnection);
@@ -115,7 +98,7 @@ void connectEngineHooks(QQuickWindow* w)
     if (VideoEngine* eng = VideoEngine::instance()) eng->setPresentWindow(w);
 }
 
-// 見える窓につなぐもの（どちらの経路も同じ）: タイトルバー、vblank の計測、画面に出るまでの深さ、ダークの枠
+// 見える窓につなぐもの: タイトルバー、vblank の計測、画面に出るまでの深さ、ダークの枠
 void attachVisibleWindow(QWindow* w, PlayerController& player, WindowChrome& chrome)
 {
     chrome.attach(w);
@@ -157,7 +140,6 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     }
     host.setRootItem(root);
 
-    VideoEngine::setPresentOnGuiThread(true);   // 描画も GUI スレッド（swap の排他は要らない）
     connectEngineHooks(qw);
     attachVisibleWindow(&host, player, chrome);
     player.setDisplayBits(host.displayBits());
@@ -168,64 +150,6 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     host.shutdown();
     delete root;   // QML のエンジンより先に
     return rc;
-}
-
-// ---- 従来の Qt の窓（threaded render loop）----
-// 診断（従来の経路だけ。最後のリファクタで外す）:
-//   CUDA_VIEWER_SWAP_FINISH=1   … swap の直後に glFinish（ドライバの待ち行列の切り分け。効果なし）
-//   CUDA_VIEWER_PRESWAP_FINISH=1 … swap の前にこのフレームの描画の完了を glFinish で待つ（ちらつきが減った）
-void connectQtWindowDiagnostics(QQuickWindow* w)
-{
-    static const bool swapFinish = qEnvironmentVariableIntValue("CUDA_VIEWER_SWAP_FINISH") == 1;
-    static const bool preSwapFinish = qEnvironmentVariableIntValue("CUDA_VIEWER_PRESWAP_FINISH") == 1;
-    if (swapFinish) qDebug() << "[diag] CUDA_VIEWER_SWAP_FINISH=1: swap の直後に glFinish";
-    if (preSwapFinish) qDebug() << "[diag] CUDA_VIEWER_PRESWAP_FINISH=1: swap の前に glFinish";
-    if (preSwapFinish) {
-        QObject::connect(w, &QQuickWindow::afterRendering, w, [w] {
-            w->beginExternalCommands();   // ためていたこのフレームの描画を GL へ出させる
-            if (QOpenGLContext* c = QOpenGLContext::currentContext()) c->functions()->glFinish();
-            w->endExternalCommands();
-        }, Qt::DirectConnection);
-    }
-    // swap が戻った知らせ（描画スレッド。表示の計測と拍）
-    QObject::connect(w, &QQuickWindow::frameSwapped, w, [] {
-        if (swapFinish) {
-            if (QOpenGLContext* c = QOpenGLContext::currentContext()) c->functions()->glFinish();
-        }
-        if (VideoEngine* eng = VideoEngine::instance()) eng->onRenderThreadSwapped();
-    }, Qt::DirectConnection);
-}
-
-// 実際に取れた色バッファの深さ（10 / 8）を動画情報へ。sceneGraphInitialized は描画スレッドで来るので player へは Queued
-void reportQtWindowBits(QQuickWindow* w, PlayerController& player)
-{
-    auto report = [w, &player] {
-        QOpenGLContext* c = QOpenGLContext::currentContext();
-        const int bits = c ? c->format().redBufferSize() : w->format().redBufferSize();
-        QMetaObject::invokeMethod(&player, [&player, bits] { player.setDisplayBits(bits); }, Qt::QueuedConnection);
-        qDebug() << "[main] 表示の色深度:" << bits << "bit";
-    };
-    if (w->isSceneGraphInitialized()) report();
-    else QObject::connect(w, &QQuickWindow::sceneGraphInitialized, w, report, Qt::DirectConnection);
-}
-
-int runWithQtWindow(QApplication& app, PlayerController& player, WindowChrome& chrome)
-{
-    QQmlApplicationEngine qml;
-    exposeToQml(qml.rootContext(), player, chrome);
-    qml.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
-    if (qml.rootObjects().isEmpty()) return -1;
-    auto* window = qobject_cast<QQuickWindow*>(qml.rootObjects().first());
-    if (!window) return -1;
-
-    connectEngineHooks(window);
-    connectQtWindowDiagnostics(window);
-    attachVisibleWindow(window, player, chrome);
-    reportQtWindowBits(window, player);
-#ifdef CUDA_VIEWER_DISPLAY_VERIFY
-    DisplayVerify::install(window);   // 表示の 10bit 検証（Ctrl+Shift+D）。検証用ビルドだけ
-#endif
-    return execAndStop(app);
 }
 
 } // namespace
@@ -240,17 +164,10 @@ void QmlApp::prepare()
     // Windows の Qt 6 は既定で D3D11 なので OpenGL を明示する（Qt Quick は GL で描く。自前の表示でも同じ）
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
 
-    // 従来の経路の描画スレッド（threaded render loop）。自前の表示では使わない（GUI スレッドが描く）。
-    //   以前は GUI スレッドで描いていた（basic）。vsync オンのウィンドウ表示では swap が前のコマが画面に出るまで止まることがあり、
-    //   その間 GUI スレッドのコマの受け取り・upload・デコードへの返事も止まって 54〜56fps に張り付いていた
-    if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP"))
-        qputenv("QSG_RENDER_LOOP", "threaded");
-
     // 表示まわりの環境（環境ごとの挙動の違いを追うため）
     qDebug().noquote() << QString("[env] Qt %1、表示 %2、垂直同期 %3、swap interval %4、表示のペース %5")
                           .arg(QString::fromLatin1(qVersion()))
-                          .arg(usePresentHost() ? QStringLiteral("自前の DXGI スワップチェーン（PresentHost）")
-                                                : QString("Qt の窓（render loop %1）").arg(QString::fromLocal8Bit(qgetenv("QSG_RENDER_LOOP"))))
+                          .arg(QStringLiteral("自前の DXGI スワップチェーン（PresentHost）"))
                           .arg(g_vsync_text)
                           .arg(g_vsync_swap_interval)
                           .arg(g_vsync_paced ? "使う" : "使わない（届いたらすぐ描く）");
@@ -274,15 +191,18 @@ int QmlApp::run(QApplication& app)
     // OS のタイトルバーを消してヘッダーをタイトルバーにする
     WindowChrome chrome;
 
-    if (usePresentHost()) {
-        PresentHost host;
-        host.setTitle(QStringLiteral("CUDA Master VideoViewer"));
-        host.setMinimumSize(QSize(1200, 600));   // 操作行（ジャンプ・再生ボタン・速度など）が重ならない幅
-        host.resize(1440, 900);
-        QString err;
-        if (host.initialize(&err))
-            return runWithPresentHost(app, player, chrome, host);
-        qWarning().noquote() << "[present] 自前の表示を作れないので、従来の Qt の窓で出す:" << err;
+    PresentHost host;
+    host.setTitle(QStringLiteral("CUDA Master VideoViewer"));
+    host.setMinimumSize(QSize(1200, 600));   // 操作行（ジャンプ・再生ボタン・速度など）が重ならない幅
+    host.resize(1440, 900);
+    QString err;
+    if (!host.initialize(&err)) {
+        // 以前は Qt の窓（描画スレッド）に切り替えていたが、その経路は削除した（対象は NVIDIA の GPU の Windows だけ）
+        qWarning().noquote() << "[present] 表示を作れない:" << err;
+        QMessageBox::critical(nullptr, QObject::tr("表示の初期化エラー"),
+                              QObject::tr("画面への表示（DXGI のスワップチェーンと OpenGL の連携）を作れませんでした。\n"
+                                          "NVIDIA のドライバを最新にしてから、もう一度起動してください。\n\n詳細: %1").arg(err));
+        return 1;
     }
-    return runWithQtWindow(app, player, chrome);
+    return runWithPresentHost(app, player, chrome, host);
 }

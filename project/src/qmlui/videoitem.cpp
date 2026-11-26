@@ -58,7 +58,7 @@ void VideoItem::onFrameReady()
         resetZoom();            // 解像度が変わったら等倍へ
     }
     emit frameChanged();
-    // 出してよい時刻を待つコマ（表示のペース）は今は描き直さない（sync しても入れ替えない。余分な描画と swap が増えるだけ）。
+    // 出してよい時刻を待つコマ（表示のペース）は今は描き直さない（sync しても入れ替えない。余分な描画と Present が増えるだけ）。
     //   時刻になったら engine が presentRequested で描き直させる
     VideoEngine* eng = VideoEngine::instance();
     if (!eng || !eng->waitingRelease()) update();
@@ -238,7 +238,7 @@ void VideoItem::mouseDoubleClickEvent(QMouseEvent* event)
 
 QSGNode* VideoItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
-    // 描画スレッドの sync（GUI スレッドは止まっている）。裏に出してよいコマがあれば表と入れ替える
+    // 描画の sync（PresentHost が GUI スレッドで呼ぶ。engine の処理とは重ならない）。裏に出してよいコマがあれば表と入れ替える
     VideoEngine* eng = VideoEngine::instance();
     if (eng) eng->syncFront();
     const QRectF dst = videoRect();
@@ -333,7 +333,7 @@ bool HistogramItem::valid() const
 QSGNode* HistogramItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
     VideoEngine* eng = VideoEngine::instance();
-    if (eng) eng->syncFront();   // 描画スレッドの sync。映像の item より先に呼ばれても同じ（入れ替えは 1 回）
+    if (eng) eng->syncFront();   // 描画の sync。映像の item より先に呼ばれても同じ（入れ替えは 1 回）
     if (!eng || !eng->frontHistValid() || !window() || width() <= 0 || height() <= 0) {
         delete oldNode;
         texId_ = 0;
