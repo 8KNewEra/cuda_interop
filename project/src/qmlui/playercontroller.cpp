@@ -973,6 +973,7 @@ void PlayerController::stop_decode_thread()
     syncDecodeSkip();
     nextIdealNs_ = 0;
     lastPresentedVNs_ = 0;
+    lastTargetGen_ = 0;
     if (engine_) engine_->setHeartbeat(false);
     decodeCapFps_ = 0;          // デコードの上限は次のファイルで取り直す
     capGoodFps_ = 0;
@@ -1215,6 +1216,37 @@ bool PlayerController::updatePacing()
     return on;
 }
 
+// 何 vblank ごとに出すか。1 コマの GPU の仕事（変換＋フィルタ・ヒストグラム・表示の最終パス。待ち時間を含まない。
+//   VideoEngine::gpuWorkMs = 直近 32 枚の 9 割の値）＋ ウィンドウの描画の分 1ms が、N 周期の 9 割に収まる一番小さい N。
+//   以前は「間に合えば出す」だけで、16K のガウシアン 9x9 ＋ 平均化 9x9（GPU の仕事 約 34ms）では 2 周期（33.3ms）に収まる回と
+//   収まらない回が混ざり、2 vblank と 3 vblank の間隔が不規則に入れ替わって映像ががくがくした（ウィンドウの swap も GPU 待ちで
+//   約 31ms 止まり、vblank と関係ない時刻に戻っていた）。ガウシアンだけ（約 21ms）なら 2、フィルタなし（数 ms）なら 1。
+//   上げるのはすぐ、下げるのは下げてよい状態が 1 秒続いてから（境目で行き来しない）。
+//   「upload から処理の終わりまで」（待ち時間を含む）で決める案は、待ちで 2 周期ちょうどに見えて 3 に落ちたので使わない
+int PlayerController::presentEveryVblanks(double perNs, qint64 now)
+{
+    const double work = engine_ ? engine_->gpuWorkMs() : -1.0;
+    const double budget = perNs / 1e6 * 0.9;
+    int need = 1;
+    if (work > 0 && budget > 0) need = std::clamp(int(std::ceil((work + 1.0) / budget)), 1, 6);
+    int n = presentEveryN_;
+    if (need > n) {
+        n = need;
+        presentLowerSinceNs_ = 0;
+    } else if (need < n) {
+        if (presentLowerSinceNs_ == 0) presentLowerSinceNs_ = now;
+        else if (now - presentLowerSinceNs_ > 1000000000LL) { n = need; presentLowerSinceNs_ = 0; }
+    } else {
+        presentLowerSinceNs_ = 0;
+    }
+    if (n != presentEveryN_) {
+        qDebug().noquote() << QString("[pacing] 表示の間隔: %1 vblank ごと（1 コマの GPU の仕事 %2ms、1 周期 %3ms）")
+                              .arg(n).arg(work, 0, 'f', 1).arg(perNs / 1e6, 0, 'f', 2);
+        presentEveryN_ = n;
+    }
+    return presentEveryN_;
+}
+
 bool PlayerController::frameDataReady(const VideoFrame& f)
 {
     if (!f.decode_ready) return true;
@@ -1300,26 +1332,34 @@ void PlayerController::tryPresent(bool force)
         engine_->upload(f);
         replyDecode();
         lastPresentedVNs_ = 0;
+        lastTargetGen_ = 0;
         return;
     }
+    (void)vb;   // 位置は使わない（周期だけ）
     const qint64 iper = qint64(per);
     engine_->setHeartbeat(true);   // 拍: sync を swap の直後の 1 回にまとめる（VideoEngine::setHeartbeat）
-    // 今から描いて間に合う一番早い vblank: upload（CPU）を終えてから最初の vblank の次。
-    //   出してよい時刻（V の 1 つ前の vblank の直前）を upload の後に置けば、その vblank の直後の拍の sync で表に入り V に出る
-    //   （GPU の処理が間に合わなければ表示側が入れ替えを見送り、次の sync で入る）。
-    //   測った GPU の処理の時間（VideoEngine::readyLatencyMs）で V を決める案は試して戻した: 16K のガウシアン 9x9 で約 33ms と
-    //   2 周期ちょうどの境目にあり、余裕を足すと 3 周期ごと（20fps）に落ちた（見送りに任せると 30fps）。再生開始の外れ値で
-    //   数秒 4fps にもなった。値は CSV の ready_lat_ms に残す
+    // 時計は拍の sync（swap が戻った直後）に揃える: 何回目の sync で表に入れるか（G）で決める。sync g で入ったコマは、その sync の後の
+    //   描画の swap で次の vblank に出る。最後の sync（回数 g0、時刻 s0）から先の sync は 1 周期ごとに来るとして数える
+    //   （周期は vblank の時計の測り値。使うのは長さだけで、位置（位相）は使わない）。
+    //   以前は出してよい時刻を vblank の時計（VblankClock）の位置で決めていて、拍の sync とその時計がずれると入る sync が前後した
+    //   （16K のガウシアン＋平均化で 3 vblank ごとのはずが、再生を続けると 2 と 4 の交互になり映像ががくがくした。録画では正常）
+    const quint64 g0 = engine_->syncGen();
+    const qint64  s0 = engine_->lastSyncNs() > 0 ? engine_->lastSyncNs() : now;
+    auto syncAt = [&](quint64 g) { return s0 + qint64(double(qint64(g) - qint64(g0)) * per); };   // sync g の時刻（見込み）
+    auto shownAt = [&](quint64 g) { return syncAt(g) + iper; };                                    // sync g で入ったコマが出る時刻
+    // 今から描いて間に合う一番早い sync: upload（CPU）を終えた後の最初の sync（GPU の処理が間に合わなければ表示側が見送る）
     const qint64 ready = now + qint64(engine_->uploadCpuMs() * 1e6) + 500000;
-    const qint64 Vmin  = vb + qint64(std::ceil(double(ready - vb) / per) * per) + iper;
+    const quint64 gMin = g0 + quint64(std::max<qint64>(1, qint64(std::ceil(double(ready - s0) / per))));
 
-    qint64 V = 0;
+    // 何 vblank ごとに出すか（1 コマの GPU の仕事から。重い処理で 1 周期に収まらないとき、毎回同じ間隔で出す）
+    const int everyN = presentEveryVblanks(per, now);
+    quint64 G = 0;
     int dropped = 0;
     if (overRefresh_) {
-        // リフレッシュより速い再生: 前に出した vblank の次（間に合わなければ今から間に合う一番早い vblank）に、
-        //   待ち行列の一番新しいコマ（decode_view が 1 枚だけにしている）を出す
-        V = Vmin;
-        if (lastPresentedVNs_ > 0) V = std::max(V, lastPresentedVNs_ + iper);
+        // リフレッシュより速い再生: 前に入れた sync の N 回後（間に合わなければ今から間に合う一番早い sync）に、
+        //   データが揃った一番新しいコマを入れる
+        G = gMin;
+        if (lastTargetGen_ > 0) G = std::max(G, lastTargetGen_ + quint64(everyN));
         dropped = presentQueue_.front().paced_dropped;   // 先頭 = 揃った一番新しいコマ（pruneOverRefreshQueue）
     } else {
         if (nextIdealNs_ == 0) {
@@ -1328,15 +1368,16 @@ void PlayerController::tryPresent(bool force)
             const qint64 recv = presentQueue_.front().t_recv_ns > 0 ? presentQueue_.front().t_recv_ns : now;
             nextIdealNs_ = std::max(now, recv + std::max<qint64>(pacedFrameDurNs_, std::min<qint64>(25000000, 2 * pacedFrameDurNs_)));
         }
-        // 理想の時刻に一番近い vblank。ただし前に出した vblank より後（同じ vblank に 2 枚出さない）、
-        //   今から間に合う一番早い vblank 以降（遅れているときは V も今に合わせ、次のコマの理想の時刻も V に収まれば先頭を捨てる。
-        //   理想の時刻だけで V を決めると、遅れに気付けず 4 倍速が画面 60fps・再生も 60fps のままになった）
-        V = vb + qint64(std::round(double(nextIdealNs_ - vb) / per) * per);
-        if (lastPresentedVNs_ > 0 && V < lastPresentedVNs_ + iper / 2) V = lastPresentedVNs_ + iper;
-        if (V < Vmin) V = Vmin;
+        // 理想の時刻に一番近い時刻に出る sync。ただし前に入れた sync の N 回後以降、今から間に合う一番早い sync 以降
+        //   （遅れているときは今に合わせ、次のコマの理想の時刻もその時刻に収まれば先頭を捨てる。
+        //   理想の時刻だけで決めると、遅れに気付けず 4 倍速が画面 60fps・再生も 60fps のままになった）
+        const qint64 k = std::llround(double(nextIdealNs_ - s0) / per) - 1;   // shownAt(g0 + k) が理想の時刻に一番近い
+        G = quint64(std::max<qint64>(qint64(g0) + k, 1));
+        if (lastTargetGen_ > 0 && G < lastTargetGen_ + quint64(everyN)) G = lastTargetGen_ + quint64(everyN);
+        if (G < gMin) G = gMin;
         //   次のコマもデータが揃っているときだけ捨てる（揃っていないコマを裏に描かない）。
         //   捨てたコマの返事は次のデコードを促さない（促すと、捨てるたびにデコードが増え、届く数が表示を上回り続けた）
-        while (presentQueue_.size() >= 2 && nextIdealNs_ + pacedFrameDurNs_ <= V + iper / 2
+        while (presentQueue_.size() >= 2 && nextIdealNs_ + pacedFrameDurNs_ <= shownAt(G) + iper / 2
                && frameDataReady(presentQueue_[1])) {
             presentQueue_.pop_front();
             replyDecode(false);
@@ -1344,11 +1385,12 @@ void PlayerController::tryPresent(bool force)
             ++dropped;
         }
     }
+    const qint64 V = shownAt(G);   // 出る時刻の見込み（CSV・保険のタイマー）
 
     VideoFrame f = presentQueue_.front();
     presentQueue_.pop_front();
-    // 出してよい時刻 = V の 1 つ前の vblank − 0.5ms（それより前の sync では入れ替えない）。その vblank の直後の拍の sync で入る
-    const qint64 release = V - iper - 500000;
+    // 入れてよい sync = G（それより前の sync では入れ替えない）。時刻（sync G の半周期前）は CSV と保険のタイマーにだけ使う
+    const qint64 release = syncAt(G) - iper / 2;
     f.paced          = 1;
     f.t_wake_plan_ns = release;
     f.t_wake_ns      = now;
@@ -1356,10 +1398,12 @@ void PlayerController::tryPresent(bool force)
     f.paced_dropped  = uint8_t(std::min(dropped, 255));
     showFrame(f);
     engine_->setNextRelease(release);
+    engine_->setNextReleaseGen(G);
     engine_->upload(f);
     // リフレッシュより速い再生は次のデコードを促さない（刻みに任せる。促すと再生速度より速くデコードしてしまう）
     replyDecode(!overRefresh_);
     lastPresentedVNs_ = V;
+    lastTargetGen_    = G;
 
     // 次のコマの理想の時刻。表示が追いつかないときも起点は取り直さず、次の回で理想の時刻を過ぎたコマを捨てて追いつく
     //   （再生の速さを保つ）。0.25 秒（または 4 コマ）以上遅れたとき（デコードが追いつかない・止まっていた等）だけ取り直す
@@ -1538,6 +1582,7 @@ void PlayerController::flushPresentQueue(bool showNewest)
     if (engine_) engine_->setHeartbeat(false);   // 拍をやめる（止めていた UI の更新を描く）
     nextIdealNs_ = 0;
     lastPresentedVNs_ = 0;
+    lastTargetGen_ = 0;
     if (presentQueue_.empty()) { syncDecodeSkip(); flushDeferredUi(); return; }
     if (showNewest && engine_ && run_decode_thread) {
         const VideoFrame f = presentQueue_.back();

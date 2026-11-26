@@ -127,6 +127,19 @@ flowchart LR
       upload を見送り（`swapInProgress`）、次の `swapReturned` で見直す。待つのは描画スレッドが upload（約 0.5ms）を待つ側だけ。
     - engine の GL の入口（`upload` / `rerender` / `takeProcGpu` / `pickResult` / `encode_mode`）が錠を取る（`EngineSwapLock`。100ms で諦めて進む）。
       `CUDA_VIEWER_SWAP_EXCLUSIVE=0` で切る（診断）。
+  - **入れる sync**（`PlayerController::tryPresent` → `setNextReleaseGen`）: 時計は拍の sync（swap が戻った直後）に揃える。
+    コマごとに「何回目の sync で表に入れるか」（G。`VideoEngine::syncGen` で数える）を決め、`syncFront` はそれより前の sync では
+    入れ替えない。最後の sync（回数・時刻 = `lastSyncNs`）から先の sync は 1 周期ごとに来るとして数える（周期は vblank の時計の測り値。
+    長さだけ使い、位置は使わない）。リフレッシュより速い再生は前の G の N 回後（間に合わなければ今から間に合う一番早い sync）、
+    通常のペースは理想の時刻に一番近い時刻に出る sync（前の G の N 回後以降）。
+    以前は出してよい時刻を vblank の時計（VblankClock）の位置から決めていて（V の 1 つ前の vblank − 0.5ms）、拍の sync とその時計が
+    ずれると入る sync が前後し、3 vblank ごとに出すはずが再生を続けると 2 と 4 の交互になって映像ががくがくした（録画では正常。
+    絵は正しく、出る vblank だけずれた）。時刻（sync G の半周期前）は CSV（`sync_late_ms` など）と保険のタイマー（sync G の 1/4 周期後）
+    にだけ使う。デコーダの「送らずに捨てる」の見込み（`g_vblank_anchor_ns`）はまだ vblank の時計（見込みだけで、外れても表示は崩れない）。
+  - **表示の間隔**（何 vblank ごとに出すか。`PlayerController::presentEveryVblanks`）: 1 コマの GPU の仕事（`gpuWorkMs`）＋ 1ms が
+    N 周期の 9 割に収まる一番小さい N。上げるのはすぐ、下げるのは 1 秒続いてから。16K のガウシアン 9x9 ＋ 平均化 9x9（約 34ms）では
+    2 周期に収まる回と収まらない回が混ざり、2 vblank と 3 vblank が不規則に入れ替わって映像ががくがくした（ウィンドウの swap も GPU 待ちで
+    約 31ms 止まり、vblank と関係ない時刻に戻っていた）。固定すると 3 vblank ごと（20fps）で揃う。ガウシアンだけ（約 21ms）は 2（30fps）。
   - upload から GPU の処理が終わるまでの時間（画面に出たコマごとに GL タイムスタンプで測る。直近 32 枚の最大 = `readyLatencyMs`、
     CSV の `ready_lat_ms`）は計測だけ。これで「今描いて間に合う一番早い vblank」を決める案は試して戻した（16K のガウシアン 9x9 で約 33ms と
     2 周期ちょうどの境目にあり、余裕を足すと 3 周期ごと = 20fps に落ちた。見送りに任せると 30fps。再生開始の外れ値で数秒 4fps にもなった）。
@@ -388,7 +401,8 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
   `hist_gpu_ms`（ヒストグラムのコンピュートシェーダの GPU の時間。GL タイムスタンプ。ON のときだけ）、
   `disp_prio`（変換の CUDA ストリームの優先度。最高は負の値、0 = 既定）、
   `not_ready`（前の行からこの行までに、裏のコマの GPU の処理が終わっておらず入れ替えを見送った sync の数。vsync オン）、
-  `ready_lat_ms`（upload を始めてから、そのコマの GPU の処理が終わるまでの直近 32 枚の最大。`VideoEngine::readyLatencyMs`。計測だけ）。
+  `ready_lat_ms`（upload を始めてから、そのコマの GPU の処理が終わるまでの直近 32 枚の最大。`VideoEngine::readyLatencyMs`。計測だけ）、
+  `gpu_work_ms`（1 コマの GPU の仕事 = 変換＋GL の処理。待ち時間を含まない。直近 32 枚の 9 割の値。`VideoEngine::gpuWorkMs`。表示の間隔を決める）。
   - 受け渡しの内訳: 刻み（`fps_thread` が `g_last_tick_ns` に記録）→ デコード開始（`processFrame`）→ 送出（`stamp_frame_times`）
     → GUI の受け取り（`decode_view` の先頭）→ upload の先頭。時刻は `VideoFrame::t_*`（`mono_now_ns`。QPC の ns でスレッドをまたいで比べられる）。
     `tick_interval_ms` は前に出たフレームの刻みとの差。受け取り待ち（`drop_flag`）で遅れたデコードは `tick_to_begin_ms` に出る。

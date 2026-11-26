@@ -171,7 +171,14 @@ public:
     bool swapInProgress() const { return inSwap_.load(std::memory_order_acquire); }
     static bool swapExclusive();
     // 裏のコマが出してよい時刻を待っているか（その間は item を描き直させない。時刻になったら kickPresent が描かせる）
-    bool   waitingRelease() const { return pending_ && releaseAtNs_ > mono_now_ns(); }
+    bool   waitingRelease() const {
+        return pending_ && ((releaseAtGen_ > 0 && releaseAtGen_ > syncGen_.load() + 1) || releaseAtNs_ > mono_now_ns());
+    }
+    // 表示のペース（vsync オン）: 何回目の sync で表に入れてよいか（sync の回数で数える。時計を swap（拍の sync）に揃える。
+    //   0 = 数えない）。setNextRelease の時刻は CSV と保険のタイマーにだけ使う
+    void   setNextReleaseGen(quint64 gen) { nextReleaseGen_ = gen; }
+    quint64 syncGen() const { return syncGen_.load(); }      // これまでの sync の回数（GUI スレッドから読む）
+    qint64 lastSyncNs() const { return lastSyncNs_.load(); }  // 最後の sync の時刻
     // 次の upload / rerender で描くコマを出してよい時刻（mono_now_ns。0 = すぐ）。1 回の描画で使い捨て
     void   setNextRelease(qint64 releaseAtNs) { nextReleaseNs_ = releaseAtNs; }
     // upload にかかる CPU の時間の移動平均（ms。表示のペースが「今から間に合う vblank」を見積もる）
@@ -179,6 +186,8 @@ public:
     // upload を始めてから、そのコマの GPU の処理（変換・フィルタ・ヒストグラム）が終わるまで（ms。画面に出たコマの直近 32 枚の最大。
     //   測れていなければ -1）。計測（CSV の ready_lat_ms）。表示のペースには使っていない（docs/IMG_PROCESS_CORE.md）
     double readyLatencyMs() const { return readyLatMaxMs_; }
+    // 1 コマの GPU の仕事の時間（ms。変換＋GL の処理。待ち時間を含まない。直近 32 枚の 9 割の値。測れていなければ -1）
+    double gpuWorkMs() const { return gpuWorkP90Ms_; }
     // 映像を出すウィンドウ（main.cpp が渡す）
     void   setPresentWindow(QQuickWindow* w);   // kickPresent の UpdateRequest の宛先。拍の間の UpdateRequest をここで止める
     // 拍（表示のペースの最中だけ）: ウィンドウの UpdateRequest を止め、swap の直後に 1 回だけ sync する（videoengine.cpp）
@@ -447,6 +456,9 @@ private:
     bool   pending_ = false;           // 裏に、まだ表に入っていないコマがある
     qint64 releaseAtNs_ = 0;           // そのコマを出してよい時刻（0 = すぐ）
     qint64 nextReleaseNs_ = 0;         // 次に描くコマの分（setNextRelease）
+    quint64 releaseAtGen_ = 0;         // そのコマを入れてよい sync の回数（0 = 数えない）
+    quint64 nextReleaseGen_ = 0;       // 次に描くコマの分（setNextReleaseGen）
+    std::atomic<qint64> lastSyncNs_{0};
     std::atomic<bool> frontReset_{false};   // reset で表を消す（次の sync で）
     std::atomic<quint64> syncGen_{0};     // 描画スレッドの sync の回数（noteBeforeSync）
     // 表と裏を入れ替えてよい sync（その回数）。映像とヒストグラムの item を両方 update() した直後に、次の sync を指す
@@ -484,6 +496,11 @@ private:
     int    readyLatCount_ = 0, readyLatPos_ = 0;
     double readyLatMaxMs_ = -1.0;
     void   noteReadyLatency(double ms);
+    static constexpr int kGpuWorkN = 32;
+    double gpuWork_[kGpuWorkN] = {};
+    int    gpuWorkCount_ = 0, gpuWorkPos_ = 0;
+    double gpuWorkP90Ms_ = -1.0;
+    void   noteGpuWork(double ms);
     // GUI スレッドが止まった所の計測（CSV）。前のコマが出てからこのコマが出るまで
     double upWaitMs_ = -1, upMapMs_ = -1;   // 今の upload の分（FBO_Rendering が rendered_ に移す）
     double kickMaxMs_ = 0, kickSumMs_ = 0;  // kickPresent の sync で止まった時間

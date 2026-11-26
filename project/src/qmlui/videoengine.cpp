@@ -80,7 +80,8 @@ bool VideoEngine::swapExclusive()
         if (!r) qDebug() << "[VideoEngine] swap の排他を使わない（CUDA_VIEWER_SWAP_EXCLUSIVE=0。診断用）";
         return r;
     }();
-    return on && g_vsync_paced;
+    // 診断の GL_SERIALIZE（描画と engine を別の錠で交互にする）とは一緒に使わない（錠を 2 つ逆の順に取り合って固まった）
+    return on && g_vsync_paced && glSerializeMode() == 0;
 }
 namespace {
 struct EngineSwapLock {   // engine（GUI スレッド）の GL の処理の間。描画スレッドの swap が終わるまで待つ（普通は待たない）
@@ -503,6 +504,10 @@ bool VideoEngine::syncFront()
         }
     }
     const qint64 now = mono_now_ns();
+    if (releaseAtGen_ > 0 && syncGen_.load() < releaseAtGen_) {   // まだ入れる sync ではない（表示のペース。sync の回数で数える）
+        qCDebug(lcPacing) << "syncFront hold: release gen" << releaseAtGen_ << "now gen" << syncGen_.load();
+        return false;
+    }
     if (releaseAtNs_ > 0 && now < releaseAtNs_) {   // まだ出す時刻ではない（表示のペース）
         qCDebug(lcPacing) << "syncFront hold: release in ms" << (releaseAtNs_ - now) / 1e6;
         return false;
@@ -751,6 +756,7 @@ bool VideoEngine::uploadAfterRender()
 // QQuickWindow::beforeSynchronizing（描画スレッド。sync の始め）から呼ぶ。拍の重複を避けるための sync の回数
 void VideoEngine::noteBeforeSync()
 {
+    lastSyncNs_.store(mono_now_ns());
     const quint64 g = syncGen_.fetch_add(1) + 1;
     qCDebug(lcPacing) << "beforeSync gen" << g << "armed" << swapArmedGen_.load() << "inKick" << inKick_;
 }
@@ -800,6 +806,21 @@ void VideoEngine::noteReadyLatency(double ms)
     double m = 0;
     for (int i = 0; i < readyLatCount_; ++i) m = std::max(m, readyLat_[i]);
     readyLatMaxMs_ = m;
+}
+
+// 1 コマの GPU の仕事の時間（ms）: 直近 32 枚の 9 割の値（1 回の外れ値に引きずられない。重さが変われば十数枚で追従）
+//   表示のペースが「何 vblank ごとに出すか」を決める（PlayerController::presentEveryVblanks）
+void VideoEngine::noteGpuWork(double ms)
+{
+    if (!(ms > 0)) return;
+    gpuWork_[gpuWorkPos_] = std::min(ms, 200.0);
+    gpuWorkPos_ = (gpuWorkPos_ + 1) % kGpuWorkN;
+    if (gpuWorkCount_ < kGpuWorkN) ++gpuWorkCount_;
+    double tmp[kGpuWorkN];
+    std::copy(gpuWork_, gpuWork_ + gpuWorkCount_, tmp);
+    const int k = std::min(gpuWorkCount_ - 1, (gpuWorkCount_ * 9) / 10);
+    std::nth_element(tmp, tmp + k, tmp + gpuWorkCount_);
+    gpuWorkP90Ms_ = gpuWorkCount_ >= 8 ? tmp[k] : -1.0;   // 8 枚そろうまでは使わない
 }
 
 void VideoEngine::deleteGpuQ(const GpuQ& q)
@@ -1196,9 +1217,12 @@ void VideoEngine::reset()
     rendered_ = presented_ = ShownFrame{};
     readyLatCount_ = readyLatPos_ = 0;   // 別のファイル・解像度: GPU の処理の重さを測り直す
     readyLatMaxMs_ = -1.0;
+    gpuWorkCount_ = gpuWorkPos_ = 0;
+    gpuWorkP90Ms_ = -1.0;
     backRenderPending_.store(false);
     pending_       = false;     // 裏のコマは出さない
     releaseAtNs_   = 0;
+    releaseAtGen_  = 0;
     nextReleaseNs_ = 0;
     frontReset_.store(true);    // 表は次の sync で消す（front_ を書くのは sync だけ）
     if (releaseTimer_) releaseTimer_->stop();
@@ -1228,7 +1252,9 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
 
     // このコマを出してよい時刻（表示のペース。1 回の描画で使い捨て）
     const qint64 releaseAt = nextReleaseNs_;
+    const quint64 releaseGen = nextReleaseGen_;
     nextReleaseNs_ = 0;
+    nextReleaseGen_ = 0;
 
     collectRetiredGl();
     // 裏の組が今の大きさ・形式でなければ作り直す（解像度が変わった後、前の表が裏に回ってきたとき）
@@ -1428,7 +1454,8 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     rendered_.upTotalMs     = -1;
     upWaitMs_ = upMapMs_ = -1;
     pending_     = true;          // 次の sync で表に入る（releaseAt より後の sync で）
-    releaseAtNs_ = releaseAt;
+    releaseAtGen_ = releaseGen;
+    releaseAtNs_  = releaseGen > 0 ? 0 : releaseAt;   // sync の回数で数えるときは時刻では止めない（時刻は CSV・保険のタイマーだけ）
     {   // 計測: このコマの GL の処理が GPU で終わった時刻（読むのは画面に出たとき。onFrameSwapped）
         GLuint procQe = 0;
         glGenQueries(1, &procQe);
@@ -1447,12 +1474,14 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     if (!waitingRelease()) armSwap();
 
     // 出してよい時刻を待つコマ: 普段は拍（swap の直後の kickPresent）が拾う。swap が来ないとき（描画が止まっていた）の保険に、
-    //   時刻の 1/4 周期後にもタイマーで拾わせる（そのときまだ裏に残っていれば）
+    //   出す vblank の 1 つ前の vblank の 1/4 周期後にもタイマーで拾わせる（そのときまだ裏に残っていれば）。
+    //   出してよい時刻は 2 つ前と 1 つ前の vblank の間（PlayerController::tryPresent）なので、その 3/4 周期後。
+    //   それより前に拾うと、1 つ前の vblank より前の sync で入って 1 vblank 早く出てしまう
     if (releaseTimer_) {
         const qint64 now = mono_now_ns();
         if (releaseAt > 0) {
             qint64 vb = 0; double per = 0;
-            const qint64 kickAt = releaseAt + (vblankGrid(vb, per) ? qint64(per * 0.25) : 4000000);
+            const qint64 kickAt = releaseAt + (vblankGrid(vb, per) ? qint64(per * 0.75) : 12000000);
             releaseTimer_->start(std::max(0, int((kickAt - now + 500000) / 1000000)));
         } else {
             releaseTimer_->stop();
@@ -1579,6 +1608,17 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
     // このコマの GPU の処理が終わった時刻（計測。ログを取っていなくても毎回読む: readyLatencyMs）
     const ProcGpu procH = takeProcGpu(painted.serial);
     if (procH.gpuEndNs > 0 && painted.uploadNs > 0) noteReadyLatency((procH.gpuEndNs - painted.uploadNs) / 1e6);
+    // 1 コマの GPU の仕事の時間 = 変換（CUDA。データが揃ってから変換が終わるまで）＋ GL の処理（フィルタ・ヒストグラム・表示の
+    //   最終パス。GL タイムスタンプの始まりから終わり）。待ち時間は含まない（gpuWorkMs）
+    if (procH.gpuEndNs > 0 && procH.gpuStartNs > 0 && painted.upSeq > 0) {
+        const HostStamp& h = hostStamps_[painted.upSeq % kHostStamps];
+        double convMs = 0;
+        if (h.seq.load() == painted.upSeq) {
+            const qint64 rd = h.readyNs.load(), cv = h.convNs.load();
+            if (rd > 0 && cv > rd) convMs = (cv - rd) / 1e6;
+        }
+        noteGpuWork(convMs + (procH.gpuEndNs - procH.gpuStartNs) / 1e6);
+    }
     const double intervalMs = lastPresentNs_ >= 0 ? (now - lastPresentNs_) / 1e6 : -1.0;
     const double uploadIvMs = (lastPresentNs_ >= 0 && presented_.uploadNs >= 0 && painted.uploadNs >= 0)
                               ? (painted.uploadNs - presented_.uploadNs) / 1e6 : -1.0;
@@ -1621,7 +1661,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                                 "miss,target_fps,cap_fps,over,"
                                 "proc_q_ms,proc_gpu_ms,proc_end_to_sync_ms,proc_end_to_v_ms,rnd_q_ms,rnd_gpu_ms,rnd_end_to_v_ms,"
                                 "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
-                                "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms\n";
+                                "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms,gpu_work_ms\n";
                 logT0Ns_ = now;
                 renderStampsOn_.store(true);
                 qDebug().noquote() << QString("[VideoEngine] 表示のログ: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
@@ -1678,7 +1718,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
         qint64 targetV = -1;
         {
             qint64 vb2 = 0; double per2 = 0;
-            if (f.releaseNs > 0 && vblankGrid(vb2, per2)) targetV = f.releaseNs + qint64(per2) + 500000;
+            if (f.releaseNs > 0 && vblankGrid(vb2, per2)) targetV = f.releaseNs + qint64(per2 * 1.5);   // 出してよい時刻は V − 1.5 周期
         }
         *presentLog_ << num((now - logT0Ns_) / 1e6) << ',' << f.frameNo << ',' << step << ','
                      << num(intervalMs) << ',' << num(uploadIvMs) << ','
@@ -1700,7 +1740,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                      << num(gpuSpan(f.emitNs, hsReady)) << ',' << num(gpuSpan(hsReady, hsConv)) << ','
                      << num(gpuSpan(hsReady, targetV)) << ',' << (interopNonBlocking_ ? 1 : 0) << ','
                      << num(proc.histGpuMs) << ','
-                     << displayPrio_ << ',' << notReadyHolds_.exchange(0) << ',' << num(readyLatMaxMs_) << '\n';
+                     << displayPrio_ << ',' << notReadyHolds_.exchange(0) << ',' << num(readyLatMaxMs_) << ',' << num(gpuWorkP90Ms_) << '\n';
         if (++presentLogLines_ % 120 == 0) presentLog_->flush();
         prevTickNs_    = f.tickNs;
         prevVblankIdx_ = vbIdx;

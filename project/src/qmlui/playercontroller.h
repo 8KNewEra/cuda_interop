@@ -292,6 +292,11 @@ private:
     qint64  pacedFrameDurNs_ = 0;       // 1 コマの長さ（fps × 再生速度から）
     int     pacingEnv_ = -1;            // CUDA_VIEWER_PACING（0 で切る）。-1 = 未読
     qint64  lastPresentedVNs_ = 0;      // 最後に裏に描いたコマを出す vblank（同じ vblank に 2 枚出さない）
+    quint64 lastTargetGen_ = 0;         // 最後に裏に描いたコマを入れる sync の回数（VideoEngine::setNextReleaseGen）
+    // 何 vblank ごとに出すか（1 コマの GPU の仕事が 1 周期に収まらないとき 2 以上。docs/IMG_PROCESS_CORE.md）
+    int     presentEveryN_ = 1;
+    qint64  presentLowerSinceNs_ = 0;   // 下げてよい状態が続いている起点（下げるのは 1 秒続いてから）
+    int     presentEveryVblanks(double perNs, qint64 now);
     // リフレッシュより速い再生（目標 fps > 画面のリフレッシュ）: デコードは刻みに任せ、vblank ごとに一番新しいコマを 1 枚出す
     bool    overRefresh_ = false;
     bool    pacingOn_ = false;          // 最後の updatePacing の結果
