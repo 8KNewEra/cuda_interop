@@ -210,6 +210,8 @@ void PresentHost::onSlot()
     slotNotifier_->setEnabled(false);   // 合図 1 回につき Present 1 回。次は Present の後に受ける
     watchdog_->stop();
     slotAvailable_ = true;
+    slotAtNs_ = mono_now_ns();
+    sampleDisplayStats();
     notifyEngineShown();
     logStats();
     if (dirty_) scheduleRender();
@@ -232,8 +234,14 @@ void PresentHost::notifyEngineShown()
     presentOutstanding_ = false;
     if (VideoEngine* eng = VideoEngine::instance()) {
         ctx_->makeCurrent(surface_);   // 描画の GPU の時刻のクエリはこの文脈で作っている
-        eng->onRenderThreadSwapped();
+        eng->onPresentShown(outstandingPresentId_, &timeline_);
     }
+}
+
+// 表示の統計は「最後に画面に出た present」しか教えないので、取りこぼさないよう合図のたびと Present の直前に見る
+void PresentHost::sampleDisplayStats()
+{
+    timeline_.noteStats(swapChain_.stats());
 }
 
 // ==============================================================
@@ -248,13 +256,17 @@ void PresentHost::renderFrame()
 
     inRender_ = true;
     const qint64 t0 = mono_now_ns();
+    sampleDisplayStats();
     if (drawScene() && swapChain_.present()) {
         slotAvailable_ = false;
         presentOutstanding_ = true;
+        outstandingPresentId_ = swapChain_.lastPresentCount();
         slotNotifier_->setEnabled(true);
         watchdog_->start(kWatchdogMs);
         ++presents_;
-        renderMsMax_ = (std::max)(renderMsMax_, (mono_now_ns() - t0) / 1e6);
+        const qint64 t1 = mono_now_ns();
+        renderMsMax_ = (std::max)(renderMsMax_, (t1 - t0) / 1e6);
+        noteSlotToPresent(t1);
     } else {
         dirty_ = true;   // 次の機会にもう一度
     }
@@ -321,7 +333,19 @@ QSize PresentHost::pixelSize() const
     return size() * devicePixelRatio();
 }
 
-// 5 秒ごと: 何枚出したか、待ち行列の深さ（出るまで何回か）、1 枚の描画にかかった時間
+void PresentHost::noteSlotToPresent(qint64 presentNs)
+{
+    if (slotAtNs_ <= 0) return;
+    const double ms = (presentNs - slotAtNs_) / 1e6;
+    slotAtNs_ = 0;
+    slotToPresentMaxMs_ = (std::max)(slotToPresentMaxMs_, ms);
+    qint64 vb = 0; double per = 0;
+    VideoEngine* eng = VideoEngine::instance();
+    if (eng && eng->vblankGrid(vb, per) && ms * 1e6 > per) ++slotToPresentOver_;
+}
+
+// 5 秒ごと: 何枚出したか、待ち行列の深さ（出るまで何回か）、1 枚の描画にかかった時間、
+//   表示側の遅れの手がかり（合図から Present まで・2 vblank 以上画面に残った present）
 void PresentHost::logStats()
 {
     const qint64 now = mono_now_ns();
@@ -332,14 +356,21 @@ void PresentHost::logStats()
     const DxgiSwapChain::Stats s = swapChain_.stats();
     const QString perSec = QString::number(presents_ / secs, 'f', 1);
     const QString render = QString::number(renderMsMax_, 'f', 1);
+    int pairs = 0, held = 0;
+    timeline_.takeHeldPresents(pairs, held);
+    const QString slot = QString("合図から Present まで 最大 %1 ms（1 周期超え %2 回）")
+                         .arg(slotToPresentMaxMs_, 0, 'f', 1).arg(slotToPresentOver_);
     if (s.valid)
-        qDebug().noquote() << QString("[present] %1 枚/秒、最後の present %2・画面に出た present %3（vblank %4、出るまで %5 回）、1 枚の描画 最大 %6 ms")
+        qDebug().noquote() << QString("[present] %1 枚/秒、最後の present %2・画面に出た present %3（vblank %4、出るまで %5 回）、1 枚の描画 最大 %6 ms、"
+                                      "%7、2 vblank 以上残った present %8/%9")
                               .arg(perSec).arg(s.lastPresent).arg(s.shownPresent).arg(s.shownVblank)
-                              .arg(int(s.lastPresent) - int(s.shownPresent)).arg(render);
+                              .arg(int(s.lastPresent) - int(s.shownPresent)).arg(render, slot).arg(held).arg(pairs);
     else
-        qDebug().noquote() << QString("[present] %1 枚/秒、表示の統計なし（画面合成を通っている）、1 枚の描画 最大 %2 ms").arg(perSec, render);
+        qDebug().noquote() << QString("[present] %1 枚/秒、表示の統計なし（画面合成を通っている）、1 枚の描画 最大 %2 ms、%3").arg(perSec, render, slot);
     presents_ = 0;
     renderMsMax_ = 0;
+    slotToPresentMaxMs_ = 0;
+    slotToPresentOver_ = 0;
 }
 
 // ==============================================================

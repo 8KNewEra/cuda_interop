@@ -254,6 +254,34 @@ bool drsSetting(NvU32 id, NvU32 defaultValue, NvU32& value, int& where)
 } // namespace
 #endif
 
+// 電源管理モード。既定（誰も設定していない）は「最適電力」で、画面に出す処理が軽いとドライバが表示用 GPU のクロックを下げる。
+//   自前の表示（PresentHost）では画面に出す D3D11 の仕事がコピーだけなので、CUDA・デコーダが忙しくても下げられることがある
+//   （IMG_PROCESS_CORE.md 3.1）。どのプロファイルの値が効いているかも出す（このアプリ / 全体 / 既定）
+void DisplayProbe::logPowerPolicy()
+{
+#ifdef _WIN32
+    NvU32 v = 0; int where = 0;
+    if (!drsSetting(PREFERRED_PSTATE_ID, PREFERRED_PSTATE_DEFAULT, v, where)) {
+        qDebug() << "[display] 電源管理モード: ドライバの設定を読めない";
+        return;
+    }
+    QString name;
+    switch (v) {
+    case PREFERRED_PSTATE_ADAPTIVE:                      name = QStringLiteral("アダプティブ"); break;
+    case PREFERRED_PSTATE_PREFER_MAX:                    name = QStringLiteral("パフォーマンス最大化を優先"); break;
+    case PREFERRED_PSTATE_DRIVER_CONTROLLED:             name = QStringLiteral("ドライバに任せる"); break;
+    case PREFERRED_PSTATE_PREFER_CONSISTENT_PERFORMANCE: name = QStringLiteral("一定のパフォーマンスを優先"); break;
+    case PREFERRED_PSTATE_PREFER_MIN:                    name = QStringLiteral("最小電力を優先"); break;
+    case PREFERRED_PSTATE_OPTIMAL_POWER:                 name = QStringLiteral("最適電力"); break;
+    default:                                             name = QStringLiteral("不明（%1）").arg(v); break;
+    }
+    const QString src = where == 1 ? QStringLiteral("このアプリの設定") : where == 2 ? QStringLiteral("全体の設定") : QStringLiteral("既定");
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    qDebug().noquote() << QString("[display] 電源管理モード: %1（%2）。この exe: %3").arg(name, src, QString::fromWCharArray(path));
+#endif
+}
+
 DisplayProbe::VsyncPolicy DisplayProbe::vsyncPolicy()
 {
     VsyncPolicy p;

@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include "src/qmlui/vblankclock.h"
+#include "src/qmlui/presenttimeline.h"
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -25,6 +26,7 @@
 #include <stdexcept>
 #include <cmath>
 #include <algorithm>
+#include <utility>
 #include <thread>
 #include <gpuimg/gpuimg.hpp>
 #include <QLoggingCategory>
@@ -539,6 +541,7 @@ bool VideoEngine::syncFront()
         }
         if (!ready) {
             notReadyHolds_.fetch_add(1);
+            backHeldNotReady_ = true;
             qCDebug(lcPacing) << "syncFront hold: back frame GPU not done";
             if (!heartbeat_) {   // 拍がないときは自分で描き直しを頼む（拍があれば次の拍で見直す）
                 QMetaObject::invokeMethod(this, [this] {
@@ -562,6 +565,9 @@ bool VideoEngine::syncFront()
     front_.histValid = backHistValid_;
     front_.shown    = rendered_;
     front_.shown.syncNs = now;
+    front_.shown.entryGen = syncGen_.load();
+    front_.shown.heldNotReady = backHeldNotReady_;
+    backHeldNotReady_ = false;
 
     fbo = old.fbo;                   fboTextureID  = old.fboTex;
     tempfbo = old.tempfbo;           tempTextureID = old.tempTex;
@@ -833,6 +839,66 @@ void VideoEngine::noteGpuWork(double ms)
     gpuWorkP90Ms_ = gpuWorkCount_ >= 8 ? tmp[k] : -1.0;   // 8 枚そろうまでは使わない
 }
 
+// 1 コマに要る時間（readySpanMs）: 裏が空いた時刻（前に画面に出たコマを表に入れた sync）から、このコマの GPU の処理が終わるまで。
+//   データが揃ったのが裏が空いた後なら、揃った時刻から（デコード・転送の待ちは表示の GPU の仕事ではないので数えない）。
+//   このコマは「前のコマの sync から N 回後の sync」までに処理が終わっていないと表に入れられないので、これが N 周期に収まるかで
+//   表示の間隔が決まる（PlayerController::presentEveryVblanks）。直近 64 枚の 99 パーセンタイル（64 枚なら上から 2 番目）。
+//   以前は「GPU の仕事 ＋ 1ms が N 周期の 9 割」という決め打ちの余裕で決めていて、240Hz（1 周期 4.17ms）では GPU の仕事 2.3〜2.9ms が
+//   1 と 2 の境目になり、間隔が 1 と 2 を行き来して 122fps だった（vsync オフなら 240fps 出る）
+void VideoEngine::noteReadySpan(const ShownFrame& painted, qint64 procGpuEndNs)
+{
+    if (!steady_ || lastPresentNs_ < 0) return;   // 一時停止・シークの明け（前のコマの sync がずっと前）は数えない
+    if (procGpuEndNs <= 0 || presented_.syncNs <= 0) return;
+    const qint64 start = std::max(presented_.syncNs, painted.readySinceNs);
+    const double ms = std::clamp((procGpuEndNs - start) / 1e6, 0.0, 200.0);
+    readySpan_[readySpanPos_] = ms;
+    readySpanPos_ = (readySpanPos_ + 1) % kReadySpanN;
+    if (readySpanCount_ < kReadySpanN) ++readySpanCount_;
+    if (readySpanCount_ < 16) { readySpanP99Ms_ = -1.0; return; }   // 16 枚そろうまでは使わない
+    double tmp[kReadySpanN];
+    std::copy(readySpan_, readySpan_ + readySpanCount_, tmp);
+    const int k = (readySpanCount_ - 1) * 99 / 100;
+    std::nth_element(tmp, tmp + k, tmp + readySpanCount_);
+    readySpanP99Ms_ = tmp[k];
+}
+
+void VideoEngine::onPresentShown(unsigned presentId, PresentTimeline* timeline)
+{
+    timeline_ = timeline;
+    shownPresentId_ = presentId;
+    onRenderThreadSwapped();
+}
+
+bool VideoEngine::hasDisplayFeedback() const
+{
+    return timeline_ && timeline_->hasStats();
+}
+
+// 取りこぼし = このコマが予定の vblank に出なかった。原因で分ける（直し方が違う）:
+//   3 = 処理: GPU の処理が予定の sync（releaseGen）に間に合わず、入れ替えを見送って表に入るのが遅れた。
+//       sync の回数で直接分かる。表示の間隔を広げれば直る（PlayerController::notePresentMiss）
+//   1 = 表示側: 表に入ってから画面に出るまでに vblank を取りこぼした（その vblank に Present が間に合わない・描かなかった）。
+//       自前の表示では表示の実績（PresentTimeline。DXGI の表示の統計）で分かる（画面に出たと分かってからなので、数えるのは 1 コマ遅れる）。
+//       従来の Qt の窓では前のコマから「予定の間隔 ＋ 0.5 周期」以上空いた（処理の遅れでないもの）。表示の間隔を広げても直らない
+//   2 = GUI: 表示側の遅れのうち、swap の通知が GUI スレッドに届くのが半周期以上遅れた（ウィンドウの移動・リサイズなど）
+//   0 = 取りこぼしなし
+//   以前は表示側の遅れも処理の遅れとして間隔を上げていたので、240Hz で 2 → 3 → 4 → 5 と上げても遅れが止まらず、fps が乱高下した
+int VideoEngine::classifyMiss(double intervalMs, const ShownFrame& painted)
+{
+    qint64 vb = 0; double per = 0;
+    if (!vblankGrid(vb, per)) return 0;
+    const bool procLate = painted.releaseGen > 0 && painted.entryGen > painted.releaseGen && painted.heldNotReady;
+    bool dispLate = false;
+    if (hasDisplayFeedback()) {
+        if (lateFrames_ > 0) { --lateFrames_; dispLate = true; }
+    } else {
+        dispLate = intervalMs > 0 && intervalMs * 1e6 > per * (plannedEvery_.load() + 0.5);
+    }
+    if (procLate) return 3;
+    if (!dispLate) return 0;
+    return swapToGuiMaxMs_ * 1e6 > per * 0.5 ? 2 : 1;
+}
+
 void VideoEngine::deleteGpuQ(const GpuQ& q)
 {
     if (q.qs)  glDeleteQueries(1, &q.qs);
@@ -858,13 +924,15 @@ void VideoEngine::onRenderThreadSwapped()
     const qint64 after = afterRenderNs_.exchange(0);
     const ShownFrame shown = front_.valid ? front_.shown : ShownFrame{};
     const quint64 gen  = syncGen_.load();   // この swap の時点の sync の回数（拍がこの swap に応えてよいか）
+    const unsigned presentId = std::exchange(shownPresentId_, 0u);   // 自前の表示のときだけ（onPresentShown）
     // 計測: この描画が GPU で始まった・終わった時刻（swap が戻った後なのでたいてい読める。読めなければ -1）
     RenderGpu rg;
     rg.cpuBeginNs = rsCpuBeginNs_;
     rg.gpuStartNs = renderStampRead(rsQs_); rsQs_ = 0;
     rg.gpuEndNs   = renderStampRead(rsQe_); rsQe_ = 0;
-    QMetaObject::invokeMethod(this, [this, now, after, shown, gen, rg] { onFrameSwapped(now, after, shown, gen, rg); },
-                              Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this, now, after, shown, gen, rg, presentId] {
+        onFrameSwapped(now, after, shown, gen, rg, presentId);
+    }, Qt::QueuedConnection);
 }
 
 // その場で sync まで進める（GUI スレッド）。映像の item を描き直し対象にして、UpdateRequest を直接送る
@@ -914,6 +982,7 @@ void VideoEngine::setHeartbeat(bool on)
     if (heartbeat_ == on) return;
     heartbeat_ = on;
     lastKickNs_ = 0;
+    if (timeline_) timeline_->resetChain();   // 予定（sync の回数）が vblank と 1 対 1 なのは拍の間だけ
     if (!on && heartbeatTimer_) heartbeatTimer_->stop();
     if (on) {
         // 拍を始める（最初の swap を起こす）
@@ -1229,6 +1298,10 @@ void VideoEngine::reset()
     readyLatMaxMs_ = -1.0;
     gpuWorkCount_ = gpuWorkPos_ = 0;
     gpuWorkP90Ms_ = -1.0;
+    readySpanCount_ = readySpanPos_ = 0;
+    readySpanP99Ms_ = -1.0;
+    lateFrames_ = 0;
+    if (timeline_) timeline_->resetChain();
     backRenderPending_.store(false);
     pending_       = false;     // 裏のコマは出さない
     releaseAtNs_   = 0;
@@ -1263,8 +1336,10 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     // このコマを出してよい時刻（表示のペース。1 回の描画で使い捨て）
     const qint64 releaseAt = nextReleaseNs_;
     const quint64 releaseGen = nextReleaseGen_;
+    const qint64 readySince = nextReadySinceNs_;
     nextReleaseNs_ = 0;
     nextReleaseGen_ = 0;
+    nextReadySinceNs_ = 0;
 
     collectRetiredGl();
     // 裏の組が今の大きさ・形式でなければ作り直す（解像度が変わった後、前の表が裏に回ってきたとき）
@@ -1458,12 +1533,15 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     rendered_.pendWaits     = Frame.pend_waits;
     rendered_.dropped       = Frame.paced_dropped;
     rendered_.releaseNs     = releaseAt;
+    rendered_.releaseGen    = releaseGen;
+    rendered_.readySinceNs  = readySince;
     rendered_.upWaitMs      = upWaitMs_;
     rendered_.upMapMs       = upMapMs_;
     rendered_.upFboMs       = -1;
     rendered_.upTotalMs     = -1;
     upWaitMs_ = upMapMs_ = -1;
     pending_     = true;          // 次の sync で表に入る（releaseAt より後の sync で）
+    backHeldNotReady_ = false;
     releaseAtGen_ = releaseGen;
     releaseAtNs_  = releaseGen > 0 ? 0 : releaseAt;   // sync の回数で数えるときは時刻では止めない（時刻は CSV・保険のタイマーだけ）
     {   // 計測: このコマの GL の処理が GPU で終わった時刻（読むのは画面に出たとき。onFrameSwapped）
@@ -1564,12 +1642,14 @@ void VideoEngine::setSteadyPlayback(bool on)
         prevTickNs_       = 0;
         prevVblankIdx_    = -1;
         prevVblankNs_     = 0;
+        lateFrames_       = 0;
+        if (timeline_) timeline_->resetChain();   // 再開後のコマと、止める前のコマの vblank を比べない
         perf_.resetTiming();
     }
 }
 
 void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFrame& painted, quint64 syncGenAtSwap,
-                                 const RenderGpu& rg)
+                                 const RenderGpu& rg, unsigned presentId)
 {
     // 拍: swap の直後（描画スレッドが空いている）に次の sync。vsync の swap は vblank で戻るので sync は vblank の直後に来て、
     //   その描画の swap が次の vblank に出る。出してよい時刻を過ぎたコマがあれば、この sync で表に入る
@@ -1613,8 +1693,15 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
     ++swapsSincePresent_;
     if (swapMs > swapMaxMsSince_) swapMaxMsSince_ = swapMs;
 
+    // 表示の実績: 新しいコマを初めて運んだ present を登録し、画面に出たと分かったコマが予定の vblank に出たかを見る
+    //   （同じフレームの描き直しの present でも、統計が進めば前のコマの結果が分かる）
+    const bool newFrame = painted.serial != 0 && painted.serial != presented_.serial;
+    if (timeline_) {
+        if (newFrame) timeline_->addFrame(steady_ && painted.releaseGen > 0 ? presentId : 0, painted.entryGen);
+        lateFrames_ += timeline_->resolve();
+    }
     // 同じフレームの描き直し（UI だけの更新・ズーム・出す時刻待ち）は表示として数えない
-    if (painted.serial == 0 || painted.serial == presented_.serial) return;
+    if (!newFrame) return;
     // このコマの GPU の処理が終わった時刻（計測。ログを取っていなくても毎回読む: readyLatencyMs）
     const ProcGpu procH = takeProcGpu(painted.serial);
     if (procH.gpuEndNs > 0 && painted.uploadNs > 0) noteReadyLatency((procH.gpuEndNs - painted.uploadNs) / 1e6);
@@ -1629,6 +1716,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
         }
         noteGpuWork(convMs + (procH.gpuEndNs - procH.gpuStartNs) / 1e6);
     }
+    noteReadySpan(painted, procH.gpuEndNs);
     const double intervalMs = lastPresentNs_ >= 0 ? (now - lastPresentNs_) / 1e6 : -1.0;
     const double uploadIvMs = (lastPresentNs_ >= 0 && presented_.uploadNs >= 0 && painted.uploadNs >= 0)
                               ? (painted.uploadNs - presented_.uploadNs) / 1e6 : -1.0;
@@ -1638,20 +1726,11 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
 
     if (steady_) perf_.addPresent(intervalMs, latencyMs, step, overwritten);
 
-    // 取りこぼしの分類（前のコマから 1.5 周期以上空いた。表示のペースのデコードの上限が使う。CSV の miss）
-    //   2 = GUI: swap の通知が GUI スレッドに届くのが半周期以上遅れた（ウィンドウの移動・リサイズ、ほかの処理で GUI が止まった）
-    //   1 = GPU: 描画スレッドの swap が 1.2 周期以上かかった（描画が vblank に間に合わない。表示の GPU に余裕が無い）
-    //   3 = 届かない: どちらでもない（コマが間に合って届いていない。デコード・転送のばらつき）
-    //   0 = 取りこぼしなし
-    int missCls = 0;
-    {
-        qint64 vb = 0; double per = 0;
-        if (intervalMs > 0 && vblankGrid(vb, per) && intervalMs * 1e6 > per * 1.5) {
-            if (swapToGuiMaxMs_ * 1e6 > per * 0.5)      missCls = 2;
-            else if (swapMaxMsSince_ * 1e6 > per * 1.2) missCls = 1;
-            else                                        missCls = 3;
-        }
-    }
+    // 取りこぼしの分類（classifyMiss。表示のペースのデコードの上限と表示の間隔が使う。CSV の miss）
+    //   予定の間隔は PlayerController::presentEveryVblanks（重い処理では 2〜3 vblank ごとに出す）。以前は予定に関係なく 1.5 周期で
+    //   数えていたので、重い処理で 3 vblank ごとに出すと毎回「取りこぼし 100%」になり、デコードの上限がリフレッシュまで下がっていた
+    //   （処理を外した後、上限が 10% ずつ戻るのに約 30 秒かかった）
+    const int missCls = classifyMiss(intervalMs, painted);
     const double presSwapMax = swapMaxMsSince_, presGuiLag = swapToGuiMaxMs_;
 
     // CSV（CUDA_VIEWER_PRESENT_LOG=<パス>。最初の表示で開く）
@@ -1671,7 +1750,7 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                                 "miss,target_fps,cap_fps,over,"
                                 "proc_q_ms,proc_gpu_ms,proc_end_to_sync_ms,proc_end_to_v_ms,rnd_q_ms,rnd_gpu_ms,rnd_end_to_v_ms,"
                                 "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
-                                "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms,gpu_work_ms\n";
+                                "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms,gpu_work_ms,ready_span_ms,feedback,free_to_up_ms\n";
                 logT0Ns_ = now;
                 renderStampsOn_.store(true);
                 qDebug().noquote() << QString("[VideoEngine] 表示のログ: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
@@ -1750,7 +1829,9 @@ void VideoEngine::onFrameSwapped(qint64 now, qint64 afterRender, const ShownFram
                      << num(gpuSpan(f.emitNs, hsReady)) << ',' << num(gpuSpan(hsReady, hsConv)) << ','
                      << num(gpuSpan(hsReady, targetV)) << ',' << (interopNonBlocking_ ? 1 : 0) << ','
                      << num(proc.histGpuMs) << ','
-                     << displayPrio_ << ',' << notReadyHolds_.exchange(0) << ',' << num(readyLatMaxMs_) << ',' << num(gpuWorkP90Ms_) << '\n';
+                     << displayPrio_ << ',' << notReadyHolds_.exchange(0) << ',' << num(readyLatMaxMs_) << ',' << num(gpuWorkP90Ms_) << ','
+                     << num(readySpanP99Ms_) << ',' << (hasDisplayFeedback() ? 1 : 0) << ','
+                     << num(span(presented_.syncNs, f.uploadNs)) << '\n';   // 裏が空いてから upload を始めるまで（GUI スレッドの待ち）
         if (++presentLogLines_ % 120 == 0) presentLog_->flush();
         prevTickNs_    = f.tickNs;
         prevVblankIdx_ = vbIdx;

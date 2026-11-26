@@ -209,6 +209,17 @@ void info_thread::check_gpu_usage() {
         if (pdhDec > (int)decUtil) decUtil = (unsigned)pdhDec;
         if (pdhEnc > (int)encUtil) encUtil = (unsigned)pdhEnc;
 #endif
+        // クロックと、下げている理由（表示の計測のログ用。PlayerController::notePacingSummary）
+        unsigned int clkGr = 0, clkVid = 0;
+        unsigned long long reasons = 0;
+        g_GPUInfo[i].Clock_Graphics_MHz = nvmlDeviceGetClockInfo(device, NVML_CLOCK_GRAPHICS, &clkGr) == NVML_SUCCESS ? int(clkGr) : -1;
+        g_GPUInfo[i].Clock_Video_MHz    = nvmlDeviceGetClockInfo(device, NVML_CLOCK_VIDEO, &clkVid) == NVML_SUCCESS ? int(clkVid) : -1;
+#ifdef nvmlClocksEventReasonGpuIdle
+        const bool reasonsOk = nvmlDeviceGetCurrentClocksEventReasons(device, &reasons) == NVML_SUCCESS;
+#else
+        const bool reasonsOk = nvmlDeviceGetCurrentClocksThrottleReasons(device, &reasons) == NVML_SUCCESS;
+#endif
+        g_GPUInfo[i].Clock_Reasons = reasonsOk ? reasons : 0;
         g_GPUInfo[i].Graphics3D_Usage = use3d;
         g_GPUInfo[i].Cuda_Usage       = useCuda;
         // 全体 = タスクマネージャーと同じく、各エンジンのうち最大

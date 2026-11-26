@@ -71,6 +71,7 @@ SOURCES += \
     $$PWD/src/main/fps_thread.cpp \
     $$PWD/src/main/glwidget.cpp \
     $$PWD/src/main/main.cpp \
+    $$PWD/src/main/driverprofile.cpp \
     $$PWD/src/main/mainwindow.cpp \
     $$PWD/src/qmlui/videoengine.cpp \
     $$PWD/src/qmlui/videoitem.cpp \
@@ -89,6 +90,7 @@ SOURCES += \
     $$PWD/src/qmlui/vblankclock.cpp \
     $$PWD/src/qmlui/presenthost.cpp \
     $$PWD/src/qmlui/dxgiswapchain.cpp \
+    $$PWD/src/qmlui/presenttimeline.cpp \
     $$PWD/src/qmlui/gldxinterop.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
@@ -114,6 +116,7 @@ HEADERS += \
     $$PWD/src/main/fps_thread.h \
     $$PWD/src/main/glwidget.h \
     $$PWD/src/main/mainwindow.h \
+    $$PWD/src/main/driverprofile.h \
     $$PWD/src/qmlui/videoengine.h \
     $$PWD/src/qmlui/videoitem.h \
     $$PWD/src/qmlui/displayprobe.h \
@@ -132,6 +135,7 @@ HEADERS += \
     $$PWD/src/qmlui/vblankclock.h \
     $$PWD/src/qmlui/presenthost.h \
     $$PWD/src/qmlui/dxgiswapchain.h \
+    $$PWD/src/qmlui/presenttimeline.h \
     $$PWD/src/qmlui/gldxinterop.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \

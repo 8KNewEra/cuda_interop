@@ -293,10 +293,18 @@ private:
     int     pacingEnv_ = -1;            // CUDA_VIEWER_PACING（0 で切る）。-1 = 未読
     qint64  lastPresentedVNs_ = 0;      // 最後に裏に描いたコマを出す vblank（同じ vblank に 2 枚出さない）
     quint64 lastTargetGen_ = 0;         // 最後に裏に描いたコマを入れる sync の回数（VideoEngine::setNextReleaseGen）
-    // 何 vblank ごとに出すか（1 コマの GPU の仕事が 1 周期に収まらないとき 2 以上。docs/IMG_PROCESS_CORE.md）
+    // 何 vblank ごとに出すか（1 コマに要る時間が 1 周期に収まらないとき 2 以上。docs/IMG_PROCESS_CORE.md）
     int     presentEveryN_ = 1;
-    qint64  presentLowerSinceNs_ = 0;   // 下げてよい状態が続いている起点（下げるのは 1 秒続いてから）
-    int     presentEveryVblanks(double perNs, qint64 now);
+    void    resetDecodeCap();           // デコードの上限を忘れて取り直す（前提が変わった: 再生速度・1 コマの GPU の仕事）
+    qint64  presentLowerSinceNs_ = 0;   // 下げてよい状態が続いている起点（下げるのは presentLowerWaitNs_ 続いてから）
+    qint64  presentLowerWaitNs_ = 1000000000LL;   // 下げるまで待つ長さ（下げた直後に遅れたら倍。最大 16 秒）
+    qint64  presentLoweredAtNs_ = 0;    // 最後に下げた時刻（その後すぐ遅れたら、下げたのが早すぎた）
+    bool    presentMissRaised_ = false; // 今の間隔は予定の vblank に遅れて上げたもの（測り値では 1 つ下で足りる）
+    int     presentFramesSinceRaise_ = 0;   // 上げてから画面に出たコマの数（上げる前に予定を決めたコマの遅れで重ねて上げない）
+    bool    dataWaited_ = false;        // 先頭のコマのデータが揃うのを待った（揃った時刻 = 揃ったと見た時刻。tryPresent）
+    int     presentEveryVblanks(double perNs, qint64 now);   // 測り値（VideoEngine::readySpanMs）から。下げるのはここだけ
+    void    notePresentMiss(int missCls, qint64 now);        // 予定の vblank に遅れた（表示の実績）: すぐ 1 つ上げる
+    void    setPresentInterval(int n, const QString& why, bool workChanged);
     // リフレッシュより速い再生（目標 fps > 画面のリフレッシュ）: デコードは刻みに任せ、vblank ごとに一番新しいコマを 1 枚出す
     bool    overRefresh_ = false;
     bool    pacingOn_ = false;          // 最後の updatePacing の結果
@@ -326,6 +334,8 @@ private:
     int     sumPresents_ = 0, sumMiss_[4] = {0, 0, 0, 0}, sumFrame0_ = 0;
     std::vector<double> sumSwap_;
     double  sumGuiLagMax_ = 0;
+    int     sumArrived_ = 0, sumDecSkipped_ = 0;   // 届いたコマ / デコーダが送らずに捨てたコマ（表示に回らないと見込んだ）
+    int     sumClockMin_ = -1;                     // 表示用 GPU のクロックの最低（MHz）
     // 表示のペースの使い方（ログ。0 = 使わない / 1 = 理想の時刻 / 2 = 一番新しいコマ）
     int     pacingLogMode_ = 0;
     qint64  pacingLogDurNs_ = 0;

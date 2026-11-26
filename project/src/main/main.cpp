@@ -1,6 +1,7 @@
 #include "src/main/mainwindow.h"
 #include "src/main/__global__.h"
 #include "src/qmlui/qmlapp.h"
+#include "src/main/driverprofile.h"
 
 #include <QApplication>
 #include <QLocale>
@@ -68,6 +69,12 @@ static bool useQmlUi(int argc, char *argv[])
 
 int main(int argc, char *argv[])
 {
+    // 管理者の権限で起動された子（起動時の最適化の書き込み）・インストーラーから: 画面を出さずに書いて終わる
+    if (DriverProfile::isApplyCommand(argc, argv)) {
+        QCoreApplication app(argc, argv);
+        return DriverProfile::applyFromCommandLine();
+    }
+
     installFileLog();
     const bool qmlUi = useQmlUi(argc, argv);
     if (qmlUi)
@@ -88,6 +95,13 @@ int main(int argc, char *argv[])
             app.installTranslator(&translator);
             break;
         }
+    }
+
+    // 性能にかかわる NVIDIA ドライバの設定（このアプリのプロファイル）を確かめ、違えば最適化を勧める。
+    //   書き込んだら反映のため終了する（ドライバは起動時に設定を読む）
+    if (DriverProfile::offerOptimization()) {
+        closeFileLog();
+        return 0;
     }
 
     if (qmlUi) {

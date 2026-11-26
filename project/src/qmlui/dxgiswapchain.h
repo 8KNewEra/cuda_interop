@@ -54,6 +54,7 @@ public:
     QString          adapterName() const;
     QString          adapterChoice() const;  // GPU をどう選んだか（ログ用）
     Stats            stats() const;
+    unsigned         lastPresentCount() const;   // 最後に Present した番号（stats の lastPresent と同じ。統計は読まない）
 
 private:
     bool createCanvas();

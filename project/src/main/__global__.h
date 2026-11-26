@@ -543,6 +543,10 @@ struct GPUInfo {
     int Decoder_Usage = 0;   // NVDEC 使用率（%）
     int Graphics3D_Usage = -1; // 3D エンジン使用率（%、タスクマネージャーの「3D」）。取れない環境は -1
     int Cuda_Usage = -1;       // CUDA エンジン使用率（%、タスクマネージャーの「Cuda」「Compute_n」）。取れない環境は -1
+    // クロック（NVML。計測・ログ用）。取れない環境は -1 / 0
+    int Clock_Graphics_MHz = -1;
+    int Clock_Video_MHz = -1;        // NVDEC / NVENC が使う
+    unsigned long long Clock_Reasons = 0;   // クロックを下げている理由（nvmlClocksEventReason*。0x1 = GPU が暇とドライバが判断）
     //エンコード設定用
     int tile_weight = 10;
     int backup_tile_weight = -1;

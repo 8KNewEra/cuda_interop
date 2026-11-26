@@ -197,6 +197,13 @@ DxgiSwapChain::Stats DxgiSwapChain::stats() const
     return s;
 }
 
+unsigned DxgiSwapChain::lastPresentCount() const
+{
+    UINT n = 0;
+    if (d_->sc) d_->sc->GetLastPresentCount(&n);
+    return n;
+}
+
 void*            DxgiSwapChain::waitableHandle() const { return d_->waitable; }
 ID3D11Device*    DxgiSwapChain::device() const         { return d_->dev.Get(); }
 ID3D11Texture2D* DxgiSwapChain::canvas() const         { return d_->canvas.Get(); }

@@ -42,6 +42,8 @@ struct VsyncPolicy {
     QString text;
 };
 VsyncPolicy vsyncPolicy();
+// 電源管理モード（ドライバの「電源管理モード」= DRS の PREFERRED_PSTATE）をログへ。表示用 GPU のクロックが下がる問題の切り分け用
+void logPowerPolicy();
 }
 
 #endif // DISPLAYPROBE_H

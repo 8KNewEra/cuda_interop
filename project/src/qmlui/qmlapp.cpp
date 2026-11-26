@@ -75,6 +75,7 @@ void applyVsyncPolicy()
     g_vsync_swap_interval = vp.swapInterval;
     g_vsync_paced         = vp.paced;
     g_vsync_text          = vp.text;
+    DisplayProbe::logPowerPolicy();   // 表示用 GPU のクロック（電源管理モード）。ログだけ
 }
 
 void registerQmlTypes()

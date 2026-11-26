@@ -10,6 +10,7 @@
 //     ・GlDxInterop        … canvas を GL のテクスチャとして使う（WGL_NV_DX_interop2）
 //     ・QuickInputForwarder… 見える窓の入力を見えない QQuickWindow へ渡す
 //     ・QQuickRenderControl… 見えない QQuickWindow を GL で canvas へ描く
+//     ・PresentTimeline    … どの present がどの vblank に出たか（表示の統計）。映像のコマが予定の vblank に出たかを engine が判定する
 //
 //   なぜ: NVIDIA の OpenGL のウィンドウ表示（10bit）は、ドライバ内部の DXGI の待ち行列（3〜4 枚・アプリから制御できない）を
 //   通って出ていて、重い処理で表示の間隔が乱れ、UI の上に映像が出るちらつきもあった（docs/IMG_PROCESS_CORE.md 3.1）
@@ -24,6 +25,7 @@
 
 #include "src/qmlui/dxgiswapchain.h"
 #include "src/qmlui/gldxinterop.h"
+#include "src/qmlui/presenttimeline.h"
 
 #include <QWindow>
 #include <QPointer>
@@ -74,7 +76,8 @@ private:
     void scheduleRender();          // 同じ回のイベント処理の中では 1 回にまとめる
     void onSlot();                  // 待機ハンドルの合図: 前の絵が画面に入った
     void onWatchdog();              // 合図が来ない: 固まらないように空いたことにする
-    void notifyEngineShown();       // engine へ「swap が戻った」（従来の vblank で swap が戻った時点）
+    void notifyEngineShown();       // engine へ「swap が戻った」（従来の vblank で swap が戻った時点）と、その present の番号
+    void sampleDisplayStats();      // 表示の統計を timeline_ に控える（合図のたびと Present の前）
 
     // ---- 1 枚描いて出す ----
     void renderFrame();
@@ -84,9 +87,11 @@ private:
     QSize pixelSize() const;
 
     void logStats();
+    void noteSlotToPresent(qint64 presentNs);   // 合図から Present までの時間（診断。logStats が出す）
 
     DxgiSwapChain        swapChain_;
     GlDxInterop          interop_;
+    PresentTimeline      timeline_;
     QOpenGLContext*      ctx_ = nullptr;
     QOffscreenSurface*   surface_ = nullptr;
     QQuickRenderControl* rc_ = nullptr;
@@ -98,6 +103,7 @@ private:
     bool ready_ = false;
     bool slotAvailable_ = false;        // 待ち行列に空きがある（最初の合図で true）
     bool presentOutstanding_ = false;   // Present したが、まだ画面に入った合図が来ていない
+    unsigned outstandingPresentId_ = 0; // その Present の番号（DXGI の present の数え方）
     bool dirty_ = true;
     bool renderPosted_ = false;
     bool sizeDirty_ = true;
@@ -109,6 +115,10 @@ private:
     int    presents_ = 0;
     double renderMsMax_ = 0;
     int    watchdogHits_ = 0;
+    // 表示側の遅れの診断: 合図（前の絵が画面に入った）から次の Present までの時間。1 周期を超えると次の vblank に間に合わない
+    qint64 slotAtNs_ = 0;
+    double slotToPresentMaxMs_ = 0;
+    int    slotToPresentOver_ = 0;      // 1 周期を超えた回数
 };
 
 #endif // PRESENTHOST_H
