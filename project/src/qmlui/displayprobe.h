@@ -23,11 +23,11 @@
 
 #include <QString>
 
-class QQuickWindow;
+class QWindow;
 class PlayerController;
 
 namespace DisplayProbe {
-void install(QQuickWindow* window, PlayerController* player);
+void install(QWindow* window, PlayerController* player);
 
 // vsync の方針（NVIDIA ドライバの「垂直同期」= DRS の VSYNCMODE から決める。起動時に 1 回）
 //   このアプリのプロファイルに設定があればそれ、なければ全体（ベース）プロファイル、それもなければ既定（アプリに任せる）

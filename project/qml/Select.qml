@@ -79,6 +79,9 @@ ComboBox {
     }
 
     popup: Popup {
+        // 窓の中に重ねて出す（Popup.Item。既定が変わっても困らないよう明示）。別の窓（Popup.Window）だと、自前の表示（PresentHost）では
+        //   見えない QQuickWindow の位置（画面の左上）を基準に出て場所がずれる。別の窓だと自前のスワップチェーンも通らない
+        popupType: Popup.Item
         y: root.height + 4
         width: root.width
         implicitHeight: Math.min(contentItem.implicitHeight + 12, 320)

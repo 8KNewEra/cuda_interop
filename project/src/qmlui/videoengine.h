@@ -170,6 +170,9 @@ public:
     //   （swap の排他。docs/IMG_PROCESS_CORE.md）。GUI スレッドは upload をこの間は見送り、swapReturned で見直す
     bool swapInProgress() const { return inSwap_.load(std::memory_order_acquire); }
     static bool swapExclusive();
+    // 描画と Present も GUI スレッドでする（自前の表示 PresentHost。qmlapp.cpp が起動時に立てる）。
+    //   engine の GL と描画が同じスレッドで順に積まれ、重なりようがないので swap の排他は使わない（swapExclusive が false）
+    static void setPresentOnGuiThread(bool on);
     // 裏のコマが出してよい時刻を待っているか（その間は item を描き直させない。時刻になったら kickPresent が描かせる）
     bool   waitingRelease() const {
         return pending_ && ((releaseAtGen_ > 0 && releaseAtGen_ > syncGen_.load() + 1) || releaseAtNs_ > mono_now_ns());

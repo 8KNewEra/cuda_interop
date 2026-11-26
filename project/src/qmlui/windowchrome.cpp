@@ -1,6 +1,6 @@
 #include "src/qmlui/windowchrome.h"
 
-#include <QQuickWindow>
+#include <QWindow>
 #include <QGuiApplication>
 #include <QDebug>
 
@@ -42,7 +42,7 @@ void WindowChrome::setTitleBar(QQuickItem* item)
     emit titleBarChanged();
 }
 
-void WindowChrome::attach(QQuickWindow* window)
+void WindowChrome::attach(QWindow* window)
 {
 #ifdef Q_OS_WIN
     if (!window) return;
@@ -118,7 +118,7 @@ long WindowChrome::hitTest(long screenX, long screenY) const
     if (titleBar_ && titleBar_->isVisible()) {
         POINT pt = { screenX, screenY };
         ScreenToClient(hwnd, &pt);
-        const qreal dpr = window_->effectiveDevicePixelRatio();
+        const qreal dpr = window_->devicePixelRatio();
         const QPointF scenePos(pt.x / dpr, pt.y / dpr);
         if (titleBar_->contains(titleBar_->mapFromScene(scenePos))) {
             if (isOverInteractive(titleBar_, scenePos)) return HTCLIENT;

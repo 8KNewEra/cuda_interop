@@ -3,6 +3,7 @@
         <file>qml/qmldir</file>
         <file>qml/Theme.qml</file>
         <file>qml/Main.qml</file>
+        <file>qml/MainView.qml</file>
         <file>qml/Icon.qml</file>
         <file>qml/IconButton.qml</file>
         <file>qml/ChipButton.qml</file>

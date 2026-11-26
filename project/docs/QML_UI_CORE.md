@@ -18,8 +18,8 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 
 ## 1. 起動とビルド
 
-- 表示まわりの検証用の環境変数: `CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の始まりの待ち・描画・swap の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_HEARTBEAT=0`（表示のペースのうち拍だけを切る。診断用）、`CUDA_VIEWER_GL_SERIALIZE=1|2`（engine と描画スレッドの GL の処理を交互にする。2 は swap も含む。10bit のウィンドウのちらつきの切り分け用）、`CUDA_VIEWER_SWAP_FINISH=1`（swap の直後に glFinish。ドライバの待ち行列の切り分け用。効果なし）、`CUDA_VIEWER_PRESWAP_FINISH=1`（swap の前にこのフレームの描画の完了を glFinish で待つ。重い処理でのちらつきが減った。本実装はフェンスに置き換える予定）、`CUDA_VIEWER_UPLOAD_AFTER_RENDER=1`（表示のペースで、次のコマの upload を、表に入れた sync の描画を GL へ出した後にする。切り分け用。ちらつきが増えた）、`CUDA_VIEWER_SWAP_EXCLUSIVE=0`（swap の排他を切る。IMG_PROCESS_CORE。診断用）、`CUDA_VIEWER_PROC_BANDS=N`（フィルタのパスを上下 N 本の帯に分けて描き、帯ごとに glFlush。重い処理の途中にウィンドウの描画を割り込ませる切り分け用。2〜64）、`CUDA_VIEWER_RENDER_DELAY=<%>`（描画を始める時刻の vblank からの遅れ。vsync オンのとき。既定 0（待たない）。診断用）、
-  `QSG_RENDER_LOOP=basic`（描画を GUI スレッドに戻す。既定は threaded）。`CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DECODE_SKIP=0`（表示に回らないコマも表示用 GPU へ送る。診断用）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`DECODE_CORE.md` 3.6）。
+- 表示まわりの検証用の環境変数: `CUDA_VIEWER_PRESENT=qt`（表示を従来の Qt の窓に戻す。既定は自前の DXGI スワップチェーン。`IMG_PROCESS_CORE.md` 3.1）、`CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の始まりの待ち・描画・swap の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_HEARTBEAT=0`（表示のペースのうち拍だけを切る。診断用）、`CUDA_VIEWER_GL_SERIALIZE=1|2`（engine と描画スレッドの GL の処理を交互にする。2 は swap も含む。10bit のウィンドウのちらつきの切り分け用）、`CUDA_VIEWER_SWAP_FINISH=1`（swap の直後に glFinish。ドライバの待ち行列の切り分け用。効果なし）、`CUDA_VIEWER_PRESWAP_FINISH=1`（swap の前にこのフレームの描画の完了を glFinish で待つ。重い処理でのちらつきが減った。本実装はフェンスに置き換える予定）、`CUDA_VIEWER_UPLOAD_AFTER_RENDER=1`（表示のペースで、次のコマの upload を、表に入れた sync の描画を GL へ出した後にする。切り分け用。ちらつきが増えた）、`CUDA_VIEWER_SWAP_EXCLUSIVE=0`（swap の排他を切る。IMG_PROCESS_CORE。診断用）、`CUDA_VIEWER_PROC_BANDS=N`（フィルタのパスを上下 N 本の帯に分けて描き、帯ごとに glFlush。重い処理の途中にウィンドウの描画を割り込ませる切り分け用。2〜64）、`CUDA_VIEWER_RENDER_DELAY=<%>`（描画を始める時刻の vblank からの遅れ。vsync オンのとき。既定 0（待たない）。診断用）、
+  `QSG_RENDER_LOOP=basic`（描画を GUI スレッドに戻す。既定は threaded。`CUDA_VIEWER_PRESENT=qt` のときだけ効く）。`CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DECODE_SKIP=0`（表示に回らないコマも表示用 GPU へ送る。診断用）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`DECODE_CORE.md` 3.6）。
   中身は `DECODE_CORE.md` 3.6 と `IMG_PROCESS_CORE.md` 13.1。
 - `--qml` 引数、または環境変数 `CUDA_VIEWER_UI=qml` で Qt Quick 版。なしなら従来の Widgets 版（`MainWindow` / `GLWidget`）。
 - ファイルを追加・削除したら **qmake を実行してから再ビルド**（`cuda_interop.pro`・`qml.qrc`・`qml/qmldir` の 3 か所に登録が要る）。
@@ -120,6 +120,8 @@ flowchart LR
 ```
 
 - **GUI スレッド**: QML、PlayerController、VideoEngine（GL・CUDA の変換と処理）。
+- **自前の表示（既定。`presenthost.*`）では描画スレッドは無い**。UI の描画（`QQuickRenderControl`）と Present も GUI スレッド。
+  表示の組・フェンスの約束は下と同じ（`IMG_PROCESS_CORE.md` 3.1）。下の「描画スレッド」は従来の経路（`CUDA_VIEWER_PRESENT=qt`）の話。
 - **描画スレッド**（Qt Quick の threaded render loop）: シーングラフの描画と swap。vsync の swap で止まるのはここだけ。
   VideoEngine とは別の GL コンテキスト（共有）。表示の組を 2 つにして、描画スレッドは「表」だけを読み、入れ替えは sync の間
   （GUI スレッドが止まっている）だけ。GPU 上の順序はフェンスで渡す（`IMG_PROCESS_CORE.md` 3.1・3.3）。
@@ -150,15 +152,21 @@ flowchart LR
 | displayprobe | 画面に出るまでの深さ（モニター出力・画面合成・独立フリップ・NVIDIA Deep color。5 節） |
 | displayverify | 表示の 10bit 検証（検証用ビルドだけ。5.3） |
 | windowchrome | フレームレスでもスナップ・影・角丸を残すための WM_NCCALCSIZE / WM_NCHITTEST 処理（Windows） |
+| qmlapp | Qt Quick 版の起動（`QmlApp::prepare` / `run`）。GL の既定フォーマット・vsync の方針、QML の読み込み、表示の窓の選択（自前 / 従来）と engine へのつなぎ（`connectEngineHooks`） |
+| presenthost | 表示の窓（既定）。いつ 1 枚描いて出すか（待機ハンドルの合図・UI の変更・engine の拍）。`QQuickRenderControl` で見えない `QQuickWindow` を描く（`IMG_PROCESS_CORE.md` 3.1） |
+| dxgiswapchain | 自前の DXGI フリップ型スワップチェーン（D3D11 デバイス・待ち行列 1 枚・待機ハンドル・描く先の canvas・Present・表示の統計）。GL は知らない |
+| gldxinterop | D3D11 のテクスチャを GL のテクスチャとして使う（WGL_NV_DX_interop2。lock / unlock） |
+| quickinputforwarder | 見える窓の入力（マウス・ホイール・キー・フォーカス）を見えない `QQuickWindow` へ渡す |
 
-ほかに `src/main/main.cpp`（起動・サーフェス形式・context property）、`src/main/fps_thread.*`、`src/info/info_thread.*`、
+ほかに `src/main/main.cpp`（起動。ログのファイル出力、Widgets 版と Qt Quick 版の振り分け）、`src/main/fps_thread.*`、`src/info/info_thread.*`、
 `src/info/logfile_control.*`（ini の読み書き）、`src/main/__global__.h`（`g_AppSettings` などの共有設定）。
 
 ### 2.4 QML（`qml/`）
 
 | ファイル | 役割 |
 |---|---|
-| Main.qml | ルート。タイトルバー（メニュー・表示トグル・ウィンドウボタン）/ 映像と重ね表示 / 操作パネル、ダイアログ、ショートカット |
+| MainView.qml | 画面の中身（ルートは `Page`）。タイトルバー（メニュー・表示トグル・ウィンドウボタン）/ 映像と重ね表示 / 操作パネル、ダイアログ、ショートカット。最小化・最大化・全画面・閉じるは `hostWindow`（見える窓）へ頼む |
+| Main.qml | 従来の経路（`CUDA_VIEWER_PRESENT=qt`）の `ApplicationWindow`。中に MainView を置くだけ。自前の表示では C++（`qmlapp.cpp`）が MainView を直接読む |
 | ControlPanel / RangeBar | 下部の操作パネル（再生・ジャンプ・速度・音量・範囲）、再生位置＋範囲スライダー |
 | InfoPanel | 動画情報（左上）。基本情報 → 描画 fps → GPU ごとの使用率の推移 |
 | PerfHud | 性能 HUD（左下） |
@@ -214,7 +222,7 @@ flowchart LR
 
 ## 4. 画面
 
-### 4.1 メイン画面（Main.qml）
+### 4.1 メイン画面（MainView.qml）
 
 ```
 タイトルバー  … ファイルメニュー（開く・保存〈書き出し〉・閉じる・プロパティ・デコード設定・全画面）、表示トグル（情報・ヒストグラム・性能）、ウィンドウボタン
@@ -305,7 +313,9 @@ flowchart LR
 - `main.cpp` の既定サーフェス形式で色バッファ 10:10:10:2 を要求（アルファ 2bit も指定しないと WGL が 8bit 形式を選ぶ）。
   VideoEngine・共有コンテキスト・ウィンドウで同じ形式にそろえる（共有には同じ形式が要る）。取れなければ 8bit に落ちる。
   10bit 経路の RGBA16 をシーングラフがそのまま描くので 10bit で出る。`CUDA_VIEWER_DISPLAY_BITS=8` で従来の 8bit。
-- 実際の深さは `sceneGraphInitialized` で読んで `PlayerController::setDisplayBits`。
+- 自前の表示（既定）では、スワップチェーンと共有テクスチャの形式（R10G10B10A2 / `CUDA_VIEWER_DISPLAY_BITS=8` なら R8G8B8A8）で決まる
+  （`PresentHost::displayBits`）。ウィンドウ表示でも SDR 10bit のまま出る（`tools/dxgi10_test` で確認）。
+- 従来の経路では、実際の深さは `sceneGraphInitialized` で読んで `PlayerController::setDisplayBits`。
 - 画面に出るまでの深さは `displayprobe.*` が読む:
   - モニター出力 = `IDXGIOutput6::GetDesc1().BitsPerColor`（`setOutputBits`）
   - 画面合成 = `DuplicateOutput1` の形式（SDR デスクトップは 8bit、HDR / 自動カラー管理なら FP16。`setCompositionBits`）

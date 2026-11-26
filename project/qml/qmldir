@@ -34,3 +34,4 @@ ToneCurveParams 1.0 ToneCurveParams.qml
 TileSeamParams 1.0 TileSeamParams.qml
 ColorSwatches 1.0 ColorSwatches.qml
 EyedropperParams 1.0 EyedropperParams.qml
+MainView 1.0 MainView.qml

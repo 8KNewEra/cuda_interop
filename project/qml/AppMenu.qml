@@ -5,6 +5,9 @@ import QtQuick.Controls
 //   項目は Action で並べる（delegate を効かせるため）。区切りは AppMenuSeparator
 Menu {
     id: menu
+    // 窓の中に重ねて出す（Popup.Item）。Qt 6.9 以降の Menu は既定で別の窓（Popup.Window）になり、自前の表示（PresentHost）では
+    //   見えない QQuickWindow の位置（画面の左上）を基準に出て場所がずれる。別の窓だと自前のスワップチェーンも通らない
+    popupType: Popup.Item
     padding: 6
     implicitWidth: 220
     topPadding: 6; bottomPadding: 6

@@ -63,7 +63,30 @@ flowchart LR
 
 - `VideoEngine` は自前の `QOpenGLContext` ＋ `QOffscreenSurface` を GUI スレッドで持つ。Qt Quick とは `AA_ShareOpenGLContexts` で共有し、
   ここで描いたテクスチャを `VideoItem` / `HistogramItem` が `QSGOpenGLTexture::fromNative` で包んで表示する。
-- render loop は `threaded`（`main.cpp` が `QSG_RENDER_LOOP=threaded`。シーングラフの描画と swap は描画スレッド）。
+- **表示の経路（2026-11 から既定）: 自前の DXGI スワップチェーン**。部品は `presenthost.*`（いつ描いて出すか）、`dxgiswapchain.*`
+  （スワップチェーン）、`gldxinterop.*`（GL ⇔ D3D11）、`quickinputforwarder.*`（入力）、起動とつなぎは `qmlapp.cpp`。見える窓は素の HWND で、自前のフリップ型
+  スワップチェーン（R10G10B10A2、待ち行列 1 枚、待機ハンドル付き）で出す。Qt Quick は `QQuickRenderControl` で見えない
+  `QQuickWindow` を **GUI スレッド**で描き、描く先は D3D11 のテクスチャ（`WGL_NV_DX_interop2` で GL のテクスチャとして登録）。
+  描き終えたらバックバッファへコピーして Present。描画スレッドは無く、engine の GL の仕事と UI の描画は同じスレッドで順に積む。
+  - なぜ: NVIDIA の OpenGL のウィンドウ表示は、ドライバ内部の DXGI の待ち行列（3〜4 枚。アプリから制御できず、どの vblank に出たかも
+    分からない）を通っていた（PresentMon: PresentRuntime = DXGI、表示まで 56〜64ms）。重い処理（ガウシアン 9x9 ＋ 平均化）で表示の
+    間隔が乱れ、UI の上に映像が出るちらつきもあった。全画面（独立フリップ）では起きない。自前のスワップチェーンなら待ち行列は 1 枚で、
+    `GetFrameStatistics` で実際に出た vblank が取れる（`tools/dxgi10_test` で 10bit・待ち行列 1 枚・GL の受け渡し 1ms 未満を確認）。
+  - 1 枚の流れ: 待機ハンドルの合図（前の絵が画面に入った）→ `polishItems` → `beginFrame` → `sync` → `render` → `endFrame`
+    → unlock → `CopyResource` → `Present`。待機ハンドルは `QWinEventNotifier` で受けるので GUI スレッドは待たない。
+  - engine への知らせは従来と同じ関数: `beforeSynchronizing` → `noteBeforeSync`、`beforeRendering` / `afterRendering` →
+    `noteBeforeRendering` / `noteAfterRendering`（`displayDoneFence`）、待機ハンドルの合図 → `onRenderThreadSwapped`
+    （従来の「vsync の swap が vblank で戻った」と同じ時点）。拍（`kickPresent`）の UpdateRequest は見えない `QQuickWindow` が受けて、
+    描けるならその場で 1 枚描く（描けなければ次の合図で）。
+  - swap の排他（`swapExclusive`）は使わない（`VideoEngine::setPresentOnGuiThread`）。描画も GUI スレッドなので engine の GL と
+    重なりようがない。使うと、拍がその場で描いて swap 中の印が立ったまま `swapReturned` → `tryPresent` が来て、次のコマを毎回見送って
+    映像が止まった。
+  - 入力（マウス・ホイール・キー・フォーカス）は見える窓から見えない `QQuickWindow` へそのまま渡す。`QQuickRenderControl::renderWindow`
+    で見える窓を返すので、Shortcut・カーソル・DPI・メニューの位置は見える窓に従う。
+  - 戻し方（診断）: `CUDA_VIEWER_PRESENT=qt` で従来の Qt の窓（下）。初期化に失敗したとき（GL と D3D11 の GPU が違う等）も自動で戻る。
+  - 段階: いまは 1 段目（UI と映像を新しい経路に載せただけ。表示のペースの中身は従来のまま）。2 段目で engine の GL を同じ文脈へ、
+    3 段目で表示のペースを実際に出た vblank（`GetFrameStatistics`）基準に作り直し、4 段目で拍・swap の排他などの旧い仕組みを外す。
+- 従来の経路（`CUDA_VIEWER_PRESENT=qt`）: render loop は `threaded`（`main.cpp` が `QSG_RENDER_LOOP=threaded`。シーングラフの描画と swap は描画スレッド）。
   engine（upload・処理パス・CUDA）は GUI スレッドのまま。描画スレッドが読むのは「表」の組だけ（3.3）なので、CPU 側の排他は
   「表を書くのは sync の間だけ」で足り、GPU 側の順序はフェンスで渡す。
   - engine → 描画スレッド: 描き終えたら `frameFence`（`publishFrameFence`）。sync で `glWaitSync`（`waitFrameFence`）。

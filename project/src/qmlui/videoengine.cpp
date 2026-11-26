@@ -71,8 +71,18 @@ struct EngineGlSerialLock {   // engine（GUI スレッド）の GL の処理の
 //   GUI スレッドは swap の最中に upload を始めない（PlayerController::tryPresent が swapReturned まで見送る）ので、
 //   錠で待つのは描画スレッドが engine の upload（約 0.5ms）を待つ側だけ。vsync オンだけ。CUDA_VIEWER_SWAP_EXCLUSIVE=0 で切る（診断）
 static QRecursiveMutex s_swapMutex;
+static std::atomic<bool> s_presentOnGuiThread{false};
+
+void VideoEngine::setPresentOnGuiThread(bool on)
+{
+    s_presentOnGuiThread.store(on);
+}
+
 bool VideoEngine::swapExclusive()
 {
+    // 自前の表示（描画も GUI スレッド）では描画スレッドが無いので排他は要らない。使うと、拍（kickPresent）がその場で描いて
+    //   swap 中の印が立ったまま swapReturned → tryPresent が来て、次のコマを毎回見送り映像が止まっていた
+    if (s_presentOnGuiThread.load()) return false;
     static const bool on = [] {
         bool ok = false;
         const int v = qEnvironmentVariableIntValue("CUDA_VIEWER_SWAP_EXCLUSIVE", &ok);

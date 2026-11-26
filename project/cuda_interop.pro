@@ -8,7 +8,7 @@ QT += opengl
 QT += openglwidgets
 LIBS += -lopengl32
 win32: LIBS += -lpdh      # GPU の 3D 使用率（info_thread）
-win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp。モニター出力・画面合成）
+win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp）
 win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine.cpp の表示の計測。DwmGetCompositionTimingInfo）
 
 # ---- 外部ライブラリ（すべて 3rdparty/ に同梱）----
@@ -87,6 +87,11 @@ SOURCES += \
     $$PWD/src/qmlui/mediaprobe.cpp \
     $$PWD/src/qmlui/sparklineitem.cpp \
     $$PWD/src/qmlui/vblankclock.cpp \
+    $$PWD/src/qmlui/presenthost.cpp \
+    $$PWD/src/qmlui/dxgiswapchain.cpp \
+    $$PWD/src/qmlui/gldxinterop.cpp \
+    $$PWD/src/qmlui/quickinputforwarder.cpp \
+    $$PWD/src/qmlui/qmlapp.cpp \
 
 HEADERS += \
     $$PWD/src/__global__.h \
@@ -125,6 +130,11 @@ HEADERS += \
     $$PWD/src/qmlui/mediaprobe.h \
     $$PWD/src/qmlui/sparklineitem.h \
     $$PWD/src/qmlui/vblankclock.h \
+    $$PWD/src/qmlui/presenthost.h \
+    $$PWD/src/qmlui/dxgiswapchain.h \
+    $$PWD/src/qmlui/gldxinterop.h \
+    $$PWD/src/qmlui/quickinputforwarder.h \
+    $$PWD/src/qmlui/qmlapp.h \
     src/main/__global__.h
 
 FORMS += \

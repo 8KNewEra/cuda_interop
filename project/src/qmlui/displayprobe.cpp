@@ -1,6 +1,7 @@
 #include "src/qmlui/displayprobe.h"
 #include "src/qmlui/playercontroller.h"
 
+#include <QWindow>
 #include <QQuickWindow>
 #include <QTimer>
 #include <QDebug>
@@ -169,9 +170,17 @@ int nvDeepColorScanout()
     return cached;
 }
 
+// 窓を描き直させる（新しいフレームを出させる）。
+//   従来の経路（QQuickWindow）は update、自前の表示（PresentHost）は requestUpdate（UpdateRequest で 1 枚描く）
+void requestRedraw(QWindow* w)
+{
+    if (auto* qw = qobject_cast<QQuickWindow*>(w)) qw->update();
+    else w->requestUpdate();
+}
+
 // 全画面で合成を通っているか（非同期）。描き直させながら約 0.4 秒、新しいフレームが来るか見る
 //   来た = 合成を通っている（1）/ 来ない = 直接出している（0）/ 調べられない（-1）
-void probeComposed(QQuickWindow* w, PlayerController* player)
+void probeComposed(QWindow* w, PlayerController* player)
 {
     auto d = std::make_shared<Dup>();
     if (!d->create(reinterpret_cast<HWND>(w->winId()))) { player->setComposed(-1); return; }
@@ -199,10 +208,10 @@ void probeComposed(QQuickWindow* w, PlayerController* player)
             QTimer::singleShot(0, w, [tick] { *tick = nullptr; });   // 自分への参照（循環）を外す
             return;
         }
-        w->update();   // 描き直させてフレームを発生させる
+        requestRedraw(w);   // 描き直させてフレームを発生させる
         QTimer::singleShot(50, w, [tick] { if (*tick) (*tick)(); });
     };
-    w->update();
+    requestRedraw(w);
     QTimer::singleShot(50, w, [tick] { if (*tick) (*tick)(); });
 }
 
@@ -293,7 +302,7 @@ DisplayProbe::VsyncPolicy DisplayProbe::vsyncPolicy()
     return p;
 }
 
-void DisplayProbe::install(QQuickWindow* window, PlayerController* player)
+void DisplayProbe::install(QWindow* window, PlayerController* player)
 {
 #ifdef _WIN32
     // モニター出力と画面合成の深さ（イベントのときだけ読み直す）

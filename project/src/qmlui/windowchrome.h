@@ -21,7 +21,7 @@
 #include <QPointer>
 #include <QQuickItem>
 
-class QQuickWindow;
+class QWindow;
 
 class WindowChrome : public QObject, public QAbstractNativeEventFilter
 {
@@ -35,8 +35,8 @@ public:
     explicit WindowChrome(QObject* parent = nullptr);
     ~WindowChrome() override;
 
-    // QML のウィンドウができた後に 1 回呼ぶ
-    void attach(QQuickWindow* window);
+    // 見える窓ができた後に 1 回呼ぶ（従来の経路は QQuickWindow、自前の表示は PresentHost）
+    void attach(QWindow* window);
 
     bool active() const;
     QQuickItem* titleBar() const { return titleBar_; }
@@ -52,7 +52,7 @@ private:
     bool isOverInteractive(QQuickItem* item, const QPointF& scenePos) const;
     long hitTest(long screenX, long screenY) const;
 
-    QPointer<QQuickWindow> window_;
+    QPointer<QWindow>      window_;
     QPointer<QQuickItem>   titleBar_;
     void* hwnd_ = nullptr;
 };
