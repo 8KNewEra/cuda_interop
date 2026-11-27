@@ -213,6 +213,10 @@ public:
     void   setPresentWindow(QQuickWindow* w);   // kickPresent の UpdateRequest の宛先。拍の間の UpdateRequest をここで止める
     // 拍（表示のペースの最中だけ）: ウィンドウの UpdateRequest を止め、vblank の拍で必要なときだけ描く（onVblankTick）
     void   setHeartbeat(bool on);
+    bool   heartbeatOn() const { return heartbeat_; }
+    // UI の変更で描きたい（PresentHost::requestFrame。Qt Quick の renderRequested / sceneChanged）。拍の最中は描かずに印だけ付け、
+    //   次にコマを出す vblank の描画にまとめる（onVblankTick）。true = 止めた（PresentHost は自分では描かない）
+    bool   holdUiRender() { if (!heartbeat_) return false; deferredUpdate_ = true; return true; }
     // 表示のペースの状態（CSV の target_fps / cap_fps / over。PlayerController が渡す）
     void   setPacingDiag(double targetFps, double capFps, bool over) { diagTargetFps_ = targetFps; diagCapFps_ = capFps; diagOver_ = over; }
     // ログ用の数（読んだら 0 に戻す）: 拍を打った回数、空回り止めで次の vblank まで待った回数
@@ -523,7 +527,7 @@ private:
     QTimer* releaseTimer_ = nullptr;   // 出してよい時刻の 1/4 周期後に、まだ裏に残っていれば kickPresent（拍が止まったときの保険）
     bool   heartbeat_ = false;         // 拍の最中（setHeartbeat）
     bool   inKick_ = false;            // kickPresent が送った UpdateRequest（止めない）
-    bool   deferredUpdate_ = false;    // 拍の間に止めた UpdateRequest がある
+    bool   deferredUpdate_ = false;    // 拍の間に止めた UI の更新がある（holdUiRender・eventFilter）
     int    kicks_ = 0;
     bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、まだ Present していない（vblankDrawIssued を待たせている）
     int    ticksSinceDraw_ = 0;        // 最後に描画を頼んでから何 vblank 経ったか（UI だけの更新をまとめる。onVblankTick）

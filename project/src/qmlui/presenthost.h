@@ -74,6 +74,7 @@ private:
     // ---- いつ描くか ----
     void requestFrame();            // UI の変更: 次に描ける時に 1 枚
     void scheduleRender();          // 同じ回のイベント処理の中では 1 回にまとめる
+    bool wantsRender() const;       // 自分から描いてよいものがあるか（engine の拍の最中は UI の変更だけでは描かない）
     void onSlot();                  // 待機ハンドルの合図: 前の絵が画面に入った
     void onWatchdog();              // 合図が来ない: 固まらないように空いたことにする
     void notifyEngineShown();       // engine へ「前の Present が画面に入った」（待機ハンドルの合図）と、その present の番号
@@ -87,7 +88,8 @@ private:
     QSize pixelSize() const;
 
     void logStats();
-    void noteSlotToPresent(qint64 presentNs);   // 合図から Present までの時間（診断。logStats が出す）
+    void noteSlotToPresent(qint64 presentNs);   // 描けるようになってから Present までの時間（診断。logStats が出す）
+    void noteWant();                            // 描くものができた（wantAtNs_）
 
     DxgiSwapChain        swapChain_;
     GlDxInterop          interop_;
@@ -104,7 +106,8 @@ private:
     bool slotAvailable_ = false;        // 待ち行列に空きがある（最初の合図で true）
     bool presentOutstanding_ = false;   // Present したが、まだ画面に入った合図が来ていない
     unsigned outstandingPresentId_ = 0; // その Present の番号（DXGI の present の数え方）
-    bool dirty_ = true;
+    bool dirty_ = true;                 // 前に描いた後に UI が変わった
+    bool kickPending_ = false;          // engine の拍が描くように頼んだが、まだ描けていない（待ち行列が空くのを待つ）
     bool renderPosted_ = false;
     bool sizeDirty_ = true;
     bool inRender_ = false;
@@ -115,8 +118,10 @@ private:
     int    presents_ = 0;
     double renderMsMax_ = 0;
     int    watchdogHits_ = 0;
-    // 表示側の遅れの診断: 合図（前の絵が画面に入った）から次の Present までの時間。1 周期を超えると次の vblank に間に合わない
+    // 表示側の遅れの診断: 描けるようになってから（合図の後に描くものができた時刻か、合図の時刻の遅い方）Present までの時間。
+    //   1 周期を超えると次の vblank に間に合わない。拍の最中は描かない vblank があるので、合図からだけでは測れない
     qint64 slotAtNs_ = 0;
+    qint64 wantAtNs_ = 0;               // 前の Present の後に、描くものができた最初の時刻（engine の拍・UI の変更）
     double slotToPresentMaxMs_ = 0;
     int    slotToPresentOver_ = 0;      // 1 周期を超えた回数
 };

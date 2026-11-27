@@ -5,6 +5,7 @@
 
 fps_thread::fps_thread(double fps, QObject *parent) : QThread(parent){
     target_fps = fps;
+    g_tick_period_ns.store(fps > 0 ? int64_t(1e9 / fps) : 0);
 }
 
 fps_thread::~fps_thread() {
@@ -35,6 +36,7 @@ void fps_thread::run() {
 
 void fps_thread::change_speed(double fps) {
     target_fps = fps;
+    g_tick_period_ns.store(fps > 0 ? int64_t(1e9 / fps) : 0);
     start_ = std::chrono::steady_clock::now();
     frames = 0;
 }

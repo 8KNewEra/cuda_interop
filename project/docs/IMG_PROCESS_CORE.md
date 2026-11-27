@@ -161,9 +161,13 @@ flowchart LR
     vblank だけ描く（`kickPresent`）。同じ絵の毎 vblank の描き直しはしない。以前は Present の合図を拍にしていたので
     拍を続けるために毎 vblank 描き直しており、その描き直しが GPU の処理の後ろに並んで vblank に遅れると次のコマを 1 vblank 押し出していた
     （240Hz・2 vblank ごとで 12〜13% のコマが 3 vblank ごと、102〜112fps）。
-  - **UI だけの更新はまとめる**: 表示のペースの最中に UI（HUD・時刻の表示など）だけが変わったら、その描画は止めておき（`deferredUpdate_`）、
-    前の描画から表示の間隔（`setPlannedPresentInterval` = N）分の vblank が過ぎたときか、次のコマを出すときに一緒に描く。
-    以前は UI の更新のたびに描いて、240Hz・N = 2 で Present が 220 回/秒（映像のコマは 120）になり、表示用 GPU の描画がコマの処理と取り合っていた。
+  - **UI だけの更新はまとめる**: 表示のペースの最中に UI（HUD・コマ番号・時刻の表示など）だけが変わったら、その描画は止めておき
+    （Qt Quick の `renderRequested` / `sceneChanged` → `PresentHost::requestFrame` → `VideoEngine::holdUiRender` が `deferredUpdate_` に印を付け、
+    PresentHost は待機ハンドルの合図でも自分では描かない。`wantsRender`）、前の描画から表示の間隔（`setPlannedPresentInterval` = N）分の
+    vblank が過ぎたときか、次のコマを出すときに一緒に描く。
+    以前は UI の更新のたびに次の vblank で描いて、240Hz・N = 2 で Present が 220 回/秒（映像のコマは 120。CSV の `swaps` がほぼ 2）になり、
+    表示用 GPU の描画がコマの処理と取り合っていた（最初は見えない窓の UpdateRequest だけを止めていたが、`QQuickRenderControl` の
+    Qt Quick は UpdateRequest を使わないので効いていなかった。2026-11-27）。
   - **次のコマの upload は Present の後**（`vblankDrawIssued`）: 拍で描いた vblank は Present の直後（`notePresentIssued`）に、
     描かない vblank は拍を処理し終えたときに `vblankDrawIssued` を出し、表示のペースが待っていたコマ（`plannedGen_`）を upload する
     （`PlayerController::tryPresent`）。この vblank の描画を GPU に積んでから次のコマの変換・処理を積むので、描画がコマの処理の後ろに
@@ -178,8 +182,11 @@ flowchart LR
     絵は正しく、出る vblank だけずれた）。時刻（sync G の半周期前）は CSV（`sync_late_ms` など）と保険のタイマー（sync G の 1/4 周期後）
     にだけ使う。デコーダの「送らずに捨てる」の見込み（`g_vblank_anchor_ns`）はまだ vblank の時計（見込みだけで、外れても表示は崩れない）。
   - **表示の間隔**（何 vblank ごとに出すか。`PlayerController::presentEveryVblanks`）: 表示用 GPU が N 周期でこなせる仕事に 1 コマの仕事が
-    収まる一番小さい N。1 コマの GPU の仕事 C（変換＋処理 `VideoEngine::gpuWorkMs`。直近 32 枚の 9 割）＋ N 回の描画（vblank ごとに 1 回。
-    `renderGpuMs` = R。直近 64 回の 9 割）≦ N 周期 → N ≧ C ÷（周期 − R）。決め打ちの余裕は足さない。順番待ちは入れない（組の輪で吸う）。
+    収まる一番小さい N。1 コマの GPU の仕事 C（変換＋処理 `VideoEngine::gpuWorkMs`。直近 32 枚の 9 割）＋ 出すコマの描画 1 回
+    （`renderGpuMs` = R。直近 64 回の 9 割）≦ N 周期 → N = ⌈(C ＋ R) ÷ 周期⌉。決め打ちの余裕は足さない。順番待ちは入れない（組の輪で吸う）。
+    N に上限は置かない。以前は 6 で止めていて、240Hz で 1 コマ約 35ms の処理（要るのは 9）が 6 vblank ごとの予定のまま処理が前のコマの
+    後ろに重なり、処理に要る時間（順番待ちを含む）が約 80ms に延びて表示が 9〜16 vblank ごとにばらついた（24fps。60Hz の同じ処理は
+    3 vblank ごとで取りこぼし 0。2026-11-27）。
     展開（圧縮転送のタイルを表示用 GPU で戻す。デコーダが測る `expandMs_`）は入れない。その値は別 GPU の圧縮の終わりを待つ時間などを
     含む経過時間で、入れた試作は 16K の 4 倍速で 3〜4.5ms と出て間隔が 3〜4 に上がり、60〜90fps に落ちた（ログにだけ出す）。
     16K の 4 倍速では 1 と 2 を 1〜1.5 秒ごとに行き来した（2 では GPU が空いて軽く見え 1 に下げ、1 では取り合いで重く見え 2 に上げる）。

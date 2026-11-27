@@ -1515,10 +1515,15 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     //   以前は表示の直前（PlayerController::decode_view）で捨てていたので、捨てるコマも表示用 GPU へ流れ込み続け
     //   （16K 10bit・4 GPU・圧縮なしで約 26GB/s）、表示の GPU の処理が vblank に間に合わずデコードの上限が 60 に下がっていた。
     //   判断はこのスレッドが 1 コマに 1 回だけ行うので、タイルごとに割れることはない。CUDA_VIEWER_DECODE_SKIP=0 で使わない
+    //   ★ 捨てたコマはリングを回さない（次のデコードは同じ枠へ）。GUI に渡していないので、その枠を読む人はいない。
+    //     以前は捨てるたびに回していたので、GUI が出す vblank を待って持っているコマ（未受け取り。表示のペースの待ち行列）の
+    //     枠まで一周して上書きしていた。持っている間にリングの段数（8）より多く捨てると起きる: 60Hz・重い画像処理（1 コマ
+    //     約 33ms、3 vblank ごと）でデコードが約 210 コマ/秒・捨てる約 190 コマ/秒のとき、表示用 GPU でデコードしたタイル
+    //     （画面の 1/4）だけが新しいコマになって絵が割れた（別 GPU のタイルは捨てたコマを転送しないので古いまま）。
+    //     回さなければ枠を使うのは GUI に渡したコマだけになり、未受け取り（max_decode_ahead）と GPU の読み終わり
+    //     （wait_slot_consumed）の勘定どおりに守られる
     if (got && can_skip_for_display()) {
         advance_frame_no(vd[0].hw_frames[ringNo]->best_effort_timestamp);
-        ringNo++;
-        if (ringNo >= ringSize) ringNo = 0;
         if (decode_skipped_ < 65535) ++decode_skipped_;
         return;
     }
@@ -1676,14 +1681,14 @@ void nvgpudecode::harvestDataLatency()
 bool nvgpudecode::can_skip_for_display()
 {
     const int64_t now = mono_now_ns();
-    if (lastPublishNs_ > 0) {   // デコードの間隔の見込み（送らなかったコマも数える。長い止まりは混ぜない）
-        const double dt = double(now - lastPublishNs_);
-        if (dt > 0 && dt < 200e6) {
-            if (publishIntervalNs_ > 0) publishIntervalDevNs_ = publishIntervalDevNs_ * 0.8 + std::abs(dt - publishIntervalNs_) * 0.2;
-            publishIntervalNs_ = publishIntervalNs_ > 0 ? publishIntervalNs_ * 0.8 + dt * 0.2 : dt;
+    // 1 コマのデコードにかかる時間（この刻みでデコードを始めてから今まで。GUI の受け取りを待った時間は入らない）
+    if (cur_decode_begin_ns_ > 0) {
+        const double cost = double(now - cur_decode_begin_ns_);
+        if (cost > 0 && cost < 200e6) {
+            if (decodeCostNs_ > 0) decodeCostDevNs_ = decodeCostDevNs_ * 0.8 + std::abs(cost - decodeCostNs_) * 0.2;
+            decodeCostNs_ = decodeCostNs_ > 0 ? decodeCostNs_ * 0.8 + cost * 0.2 : cost;
         }
     }
-    lastPublishNs_ = now;
 
     static const bool enabled = qEnvironmentVariable("CUDA_VIEWER_DECODE_SKIP").trimmed() != "0";
     if (!enabled) return false;
@@ -1694,15 +1699,22 @@ bool nvgpudecode::can_skip_for_display()
     if (encode_state.load() != STATE_NOT_ENCODE) return false;
     const int64_t per    = g_vblank_period_ns.load(std::memory_order_acquire);
     const int64_t anchor = g_vblank_anchor_ns.load(std::memory_order_acquire);
-    if (per <= 0 || anchor <= 0 || publishIntervalNs_ <= 0) return false;
+    // 次のコマが出てくる見込みの間隔 = 刻みの間隔（fps_thread。再生速度・デコードの上限込み）と 1 コマのデコードにかかる時間の長い方。
+    //   以前は前に送るか決めた時刻からの間隔を測っていた。それは GUI の受け取り（未受け取りの上限）を待った時間を含むので、
+    //   捨てないと受け取り待ちで間隔が延び → 延びた間隔では次のコマが間に合わないと見て捨てない、が続いて抜けられなかった
+    //   （240Hz・重い画像処理で、捨てる 0 コマ/秒・デコーダ 30%・進み 60 コマ/秒（等倍）。60Hz の同じ処理は捨てる約 210 コマ/秒・
+    //   進み 230（4 倍））。モニターで変わるのは表示の間隔だけなのに、デコードの速さが別の落ち着き先に入っていた
+    const double tick = double(g_tick_period_ns.load(std::memory_order_relaxed));
+    const double nextIn = (std::max)(tick, decodeCostNs_);
+    if (per <= 0 || anchor <= 0 || nextIn <= 0) return false;
     harvestDataLatency();
     const int64_t readyThis = now + int64_t(dataLatencyNs_);
     const int64_t swapAt    = anchor + int64_t(std::ceil(double(readyThis - anchor) / double(per))) * per;   // このコマが出るはずの入れ替え
-    // 次のコマが揃う見込みに足す余裕は、測ったばらつき（デコードの間隔と揃うまでの時間の、平均からの差）の 2 倍。
+    // 次のコマが揃う見込みに足す余裕は、測ったばらつき（1 コマのデコードの時間と揃うまでの時間の、平均からの差）の 2 倍。
     //   以前は決め打ちの「× 1.25 ＋ 1.5ms」（16K の 4 倍速で約 3.9ms）で、コマを選ぶ間隔 8.3ms（240Hz・2 vblank ごと）のうち捨てられるのが
     //   3% だけになり、届いた 216 コマ/秒のうち出たのは 112 だった（出ないコマも転送・展開して表示用 GPU を取り合う）
-    const double margin = 2.0 * (publishIntervalDevNs_ + dataLatencyDevNs_);
-    const int64_t readyNext = now + int64_t(publishIntervalNs_ + dataLatencyNs_ + margin);
+    const double margin = 2.0 * (decodeCostDevNs_ + dataLatencyDevNs_);
+    const int64_t readyNext = now + int64_t(nextIn + dataLatencyNs_ + margin);
     return readyNext < swapAt;
 }
 

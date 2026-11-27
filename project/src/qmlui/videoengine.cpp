@@ -666,7 +666,8 @@ void VideoEngine::kickPresent()
 
 // ==============================================================
 // 拍（表示のペースの最中だけ）: 描くのは vblank の拍（onVblankTick）で、出してよいコマがある・UI が変わった vblank だけ。
-//   その間ウィンドウに来る UpdateRequest（UI の更新の requestUpdate）は止めて印だけ付け（eventFilter）、次の拍でまとめて描く
+//   その間の UI の変更は描かずに印だけ付け、次の拍でまとめて描く。入口は PresentHost::requestFrame → holdUiRender
+//   （Qt Quick は QQuickRenderControl の renderRequested / sceneChanged で知らせる）と、見えない窓へ来る UpdateRequest（eventFilter）
 // ==============================================================
 void VideoEngine::setHeartbeat(bool on)
 {

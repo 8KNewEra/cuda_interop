@@ -39,6 +39,8 @@ inline std::atomic<int64_t> g_vblank_period_ns{0};
 
 // fps_thread が最後に刻んだ時刻（mono_now_ns。decode_thread がフレームに写す。表示の計測用）
 inline std::atomic<int64_t> g_last_tick_ns{0};
+// fps_thread の刻みの間隔（ns。再生速度とデコードの上限を掛けた後）。デコーダが次のコマを出せる見込みに使う（can_skip_for_display）
+inline std::atomic<int64_t> g_tick_period_ns{0};
 #define STATE_NOT_ENCODE 0
 #define STATE_ENCODE_READY 1
 #define STATE_ENCODING 2

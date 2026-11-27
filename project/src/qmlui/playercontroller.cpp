@@ -34,7 +34,6 @@ extern "C" {
 
 namespace {
 // 表示の間隔（presentEveryVblanks / notePresentMiss）
-constexpr int    kMaxPresentEvery  = 6;
 constexpr qint64 kLowerWaitMinNs   = 1000000000LL;    // 下げるまで待つ長さ（初め）
 constexpr qint64 kLowerWaitMaxNs   = 16000000000LL;   // 同（最大）
 }
@@ -1275,10 +1274,11 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
     const double work = conv;
     const double perMs = perNs / 1e6;
     // N 周期に描画は出すコマの 1 回（同じ絵の描き直しはしない。VideoEngine::onVblankTick）
-    int need = work > 0 ? kMaxPresentEvery : 1;
-    for (int n = 1; work > 0 && n <= kMaxPresentEvery; ++n) {
-        if (work + draw <= n * perMs) { need = n; break; }
-    }
+    //   上限は置かない（1 コマの仕事は gpuWork_ が 200ms で頭打ち）。以前は 6 で止めていたので、240Hz で 1 コマ約 35ms の処理
+    //   （要るのは 9）が 6 vblank（25ms）ごとの予定のまま、処理が次々に重なって（前のコマの処理の後ろに並ぶ）処理に要る時間が
+    //   約 80ms に延び、表示は 9〜16 vblank ごとにばらついて 24fps・取りこぼし 10 秒で約 100 回だった（60Hz の同じ処理は 3 vblank
+    //   ごと = 50ms で取りこぼし 0）。モニターの周期が短いほど同じ仕事に要る N は大きくなる
+    const int need = (work > 0 && perMs > 0) ? (std::max)(1, int(std::ceil((work + draw) / perMs))) : 1;
     const QString measured = QString("1 コマの変換と処理 %1ms・描画 %2ms（展開 %3ms は数えない）")
                              .arg(conv, 0, 'f', 2).arg(draw, 0, 'f', 2).arg(expand, 0, 'f', 2);
     // 下げた後、待った長さだけ上げずに済んだ: 境目ではなかったので待つ長さを初めに戻す
@@ -1322,7 +1322,6 @@ void PlayerController::notePresentMiss(int missCls, qint64 now)
     if (presentFramesSinceRaise_ < engine_->ringSize()) { ++presentFramesSinceRaise_; return; }
     if (missCls != 3) return;
     noteIntervalRaise(now);
-    if (presentEveryN_ >= kMaxPresentEvery) return;
     setPresentInterval(presentEveryN_ + 1, QString("処理が予定の sync に間に合わなかった。変換と処理 %1ms・処理に要る時間 %2ms。"
                                                    "次に下げるまで %3 秒")
                            .arg(engine_->gpuWorkMs(), 0, 'f', 2).arg(engine_->readySpanMs(), 0, 'f', 2)

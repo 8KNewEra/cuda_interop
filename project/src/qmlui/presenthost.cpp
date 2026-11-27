@@ -178,29 +178,42 @@ void PresentHost::setRootItem(QQuickItem* item)
 // いつ描くか
 // ==============================================================
 
-// UI の変更（Qt Quick の renderRequested / sceneChanged、窓の大きさ・露出）: 次に描ける時に 1 枚
+// UI の変更（Qt Quick の renderRequested / sceneChanged、窓の大きさ・露出）: 次に描ける時に 1 枚。
+//   engine の拍の最中（表示のペース）は自分では描かず、engine に印を付けてもらう（holdUiRender）。拍が次にコマを出す vblank で
+//   一緒に描く。以前はここで次の合図（= 次の vblank）に描いていたので、コマ番号・HUD などがコマごとに変わるたびに
+//   コマとは別の vblank でもう 1 枚描き、2 vblank ごとに出すときも Present が約 220 枚/秒（CSV の swaps がほぼ 2）になって、
+//   その描画が次のコマの処理と表示用 GPU を取り合っていた
 void PresentHost::requestFrame()
 {
     dirty_ = true;
+    if (VideoEngine* eng = VideoEngine::instance(); eng && eng->holdUiRender()) return;
+    noteWant();
     if (slotAvailable_) scheduleRender();
 }
 
-// 映像のコマと UI の更新は vblank の拍（VideoEngine::onVblankTick → kickPresent）でも描く。拍が先に描いていれば、
-// ここに来た時には描くものが残っていない
+bool PresentHost::wantsRender() const
+{
+    if (kickPending_) return true;
+    const VideoEngine* eng = VideoEngine::instance();
+    return dirty_ && !(eng && eng->heartbeatOn());
+}
+
 void PresentHost::scheduleRender()
 {
     if (renderPosted_) return;
     renderPosted_ = true;
     QMetaObject::invokeMethod(this, [this] {
         renderPosted_ = false;
-        if (dirty_ && slotAvailable_) renderFrame();
+        if (wantsRender() && slotAvailable_) renderFrame();
     }, Qt::QueuedConnection);
 }
 
 // engine の拍: 描けるならその場で。描けなければ次の合図で
 void PresentHost::kick()
 {
+    kickPending_ = true;
     dirty_ = true;
+    noteWant();
     if (slotAvailable_ && !inRender_) renderFrame();
 }
 
@@ -214,7 +227,7 @@ void PresentHost::onSlot()
     sampleDisplayStats();
     notifyEngineShown();
     logStats();
-    if (dirty_) scheduleRender();
+    if (wantsRender()) scheduleRender();
 }
 
 void PresentHost::onWatchdog()
@@ -225,7 +238,7 @@ void PresentHost::onWatchdog()
     slotNotifier_->setEnabled(false);
     slotAvailable_ = true;
     notifyEngineShown();
-    if (dirty_) scheduleRender();
+    if (wantsRender()) scheduleRender();
 }
 
 void PresentHost::notifyEngineShown()
@@ -259,6 +272,7 @@ void PresentHost::renderFrame()
     sampleDisplayStats();
     if (drawScene() && swapChain_.present()) {
         slotAvailable_ = false;
+        kickPending_ = false;
         presentOutstanding_ = true;
         outstandingPresentId_ = swapChain_.lastPresentCount();
         slotNotifier_->setEnabled(true);
@@ -334,11 +348,18 @@ QSize PresentHost::pixelSize() const
     return size() * devicePixelRatio();
 }
 
+void PresentHost::noteWant()
+{
+    if (wantAtNs_ == 0) wantAtNs_ = mono_now_ns();
+}
+
 void PresentHost::noteSlotToPresent(qint64 presentNs)
 {
-    if (slotAtNs_ <= 0) return;
-    const double ms = (presentNs - slotAtNs_) / 1e6;
+    const qint64 from = (std::max)(slotAtNs_, wantAtNs_);
     slotAtNs_ = 0;
+    wantAtNs_ = 0;
+    if (from <= 0) return;
+    const double ms = (presentNs - from) / 1e6;
     slotToPresentMaxMs_ = (std::max)(slotToPresentMaxMs_, ms);
     qint64 vb = 0; double per = 0;
     VideoEngine* eng = VideoEngine::instance();
@@ -346,7 +367,7 @@ void PresentHost::noteSlotToPresent(qint64 presentNs)
 }
 
 // 5 秒ごと: 何枚出したか、待ち行列の深さ（出るまで何回か）、1 枚の描画にかかった時間、
-//   表示側の遅れの手がかり（合図から Present まで・予定の vblank に遅れたコマ）
+//   表示側の遅れの手がかり（描けるようになってから Present まで・予定の vblank に遅れたコマ）
 void PresentHost::logStats()
 {
     const qint64 now = mono_now_ns();
@@ -359,7 +380,7 @@ void PresentHost::logStats()
     const QString render = QString::number(renderMsMax_, 'f', 1);
     int compared = 0, late = 0;
     timeline_.takeLateCount(compared, late);
-    const QString slot = QString("合図から Present まで 最大 %1 ms（1 周期超え %2 回）")
+    const QString slot = QString("描けるようになってから Present まで 最大 %1 ms（1 周期超え %2 回）")
                          .arg(slotToPresentMaxMs_, 0, 'f', 1).arg(slotToPresentOver_);
     if (s.valid)
         qDebug().noquote() << QString("[present] %1 枚/秒、最後の present %2・画面に出た present %3（vblank %4、出るまで %5 回）、1 枚の描画 最大 %6 ms、"
