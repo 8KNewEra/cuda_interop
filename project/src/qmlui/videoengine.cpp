@@ -13,6 +13,7 @@
 #include "src/qmlui/presenttimeline.h"
 #include "src/qmlui/drawdonewaiter.h"
 #include "src/qmlui/draworderfence.h"
+#include "src/qmlui/guiactivity.h"
 #include "src/main/gpuworklog.h"
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -388,7 +389,7 @@ bool VideoEngine::initialize()
     releaseTimer_ = new QTimer(this);
     releaseTimer_->setSingleShot(true);
     releaseTimer_->setTimerType(Qt::PreciseTimer);
-    connect(releaseTimer_, &QTimer::timeout, this, [this] { if (frameDue()) kickPresent(); });
+    connect(releaseTimer_, &QTimer::timeout, this, [this] { GuiActivity::Scope gui("releaseTimer"); if (frameDue()) kickPresent(); });
     // この vblank の描画が GPU で終わるのを見直す（notePresentIssued）
     drawDoneTimer_ = new QTimer(this);
     drawDoneTimer_->setSingleShot(true);
@@ -727,7 +728,7 @@ void VideoEngine::setPresentWindow(QQuickWindow* w)
     presentWindow_ = w;
     if (w) w->installEventFilter(this);
     // vblank の拍（自前の表示のときだけ使う。onVblankTick が見る）
-    if (w) VblankClock::instance().setTick(this, [this](qint64 ns, int n) { onVblankTick(ns, n); });
+    if (w) VblankClock::instance().setTick(this, [this](qint64 ns, int n, qint64 post) { onVblankTick(ns, n, post); });
     else   VblankClock::instance().setTick(nullptr, {});
 }
 
@@ -738,10 +739,11 @@ void VideoEngine::setPresentWindow(QQuickWindow* w)
 //   GPU の処理の後ろに並んで vblank に遅れると、次のコマを 1 vblank 押し出していた（240Hz・2 vblank ごとで 12〜13% のコマが
 //   3 vblank ごとになり 102〜112fps）
 // ==============================================================
-void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks)
+void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs)
 {
     lastSyncNs_.store(vblankNs);
     lastTickRecvNs_ = mono_now_ns();
+    lastTickPostNs_ = postNs;
     syncGen_.fetch_add(quint64(std::max(1, vblanks)));
     if (!heartbeat_) return;   // 表示のペースの外: 描くのは今までどおり（frameReady・UI の requestUpdate）
     // 前の拍の描画が Present まで行かなかった（待機ハンドルの合図を待っていた等）: 待たせたままにしない
@@ -869,7 +871,8 @@ void VideoEngine::releaseAfterDraw()
 {
     drawReleaseOffNs_ = drawKickNs_ > 0 ? std::max<qint64>(0, mono_now_ns() - drawKickNs_) : -1;
     awaitingPresent_ = false;
-    emit vblankDrawIssued();
+    emit vblankDrawIssued();   // 先に次のコマの upload（PlayerController::tryPresent）
+    emit drawIssued();         // その後に UI の定期更新
 }
 
 // 次の描画で表に入るコマがある = 出してよい sync・時刻を過ぎ、GPU の処理も終わっている（syncFront が選ぶ条件と同じ）。
@@ -975,6 +978,7 @@ void VideoEngine::setInteropNonBlocking(bool nb)
 
 void VideoEngine::upload(const VideoFrame& Frame)
 {
+    GuiActivity::Scope gui("upload");
     if (!initialize_completed_flag) return;
     if (!makeCurrent()) return;
 
@@ -1156,7 +1160,7 @@ void VideoEngine::reset()
     gpuWork_.clear();
     renderGpu_.clear();
     readySpan_.clear();
-    frameCycle_.clear();
+    restartFrameCycle();
     lateFrames_ = 0;
     if (timeline_) timeline_->resetChain();
     dropAllReady();             // 処理済みのコマは出さない
@@ -1368,7 +1372,9 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     rendered_.serial   = frame_serial_;
     rendered_.frameNo  = Frame.FrameNo;
     rendered_.uploadNs = pendingUploadNs_ >= 0 ? pendingUploadNs_ : mono_now_ns();
-    rendered_.releaseOffNs = heartbeat_ ? drawReleaseOffNs_ : -1;   // 拍の外（ペースなし・一時停止）は 1 コマに要る時間に数えない
+    rendered_.releaseOffNs = heartbeat_ ? drawReleaseOffNs_ : -1;
+    rendered_.cycleEpoch   = cycleEpoch_;
+    rendered_.workEpoch    = workEpoch_;   // 拍の外（ペースなし・一時停止）は 1 コマに要る時間に数えない
     pendingUploadNs_   = -1;
     rendered_.tickNs        = Frame.t_tick_ns;
     rendered_.decodeBeginNs = Frame.t_decode_begin_ns;
@@ -1492,6 +1498,7 @@ void VideoEngine::setSteadyPlayback(bool on)
 void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame& painted, quint64 syncGenAtSwap,
                                  const RenderGpu& rg, unsigned presentId)
 {
+    GuiActivity::Scope gui("frameShown");
     {   // 計測（CSV の swap_to_gui_max_ms）: Present が画面に入った合図から、この通知を処理し始めるまで（GUI の混み具合）
         const double lag = (mono_now_ns() - now) / 1e6;
         if (lag > swapToGuiMaxMs_) swapToGuiMaxMs_ = lag;
@@ -1532,9 +1539,9 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     if (procH.gpuEndNs > 0 && painted.uploadNs > 0) {
         const double ms = std::clamp((procH.gpuEndNs - painted.uploadNs) / 1e6, 0.0, 200.0);
         readyLat_.add(ms);
-        if (steady_ && lastPresentNs_ >= 0) {
+        if (steady_ && lastPresentNs_ >= 0 && painted.workEpoch == workEpoch_) {
             readySpan_.add(ms);
-            if (painted.releaseOffNs >= 0) frameCycle_.add(std::min(painted.releaseOffNs / 1e6 + ms, 200.0));
+            if (painted.releaseOffNs >= 0 && painted.cycleEpoch == cycleEpoch_) frameCycle_.add(std::min(painted.releaseOffNs / 1e6 + ms, 200.0));
         }
     }
     // 1 コマの GPU の仕事の時間 = 変換（CUDA。データが揃ってから変換が終わるまで）＋ GL の処理（フィルタ・ヒストグラム・表示の
@@ -1547,7 +1554,7 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
             if (rd > 0 && cv > rd) convMs = (cv - rd) / 1e6;
         }
         const double ms = convMs + (procH.gpuEndNs - procH.gpuStartNs) / 1e6;
-        if (ms > 0) gpuWork_.add(std::min(ms, 200.0));
+        if (ms > 0 && painted.workEpoch == workEpoch_) gpuWork_.add(std::min(ms, 200.0));
     }
     const double intervalMs = lastPresentNs_ >= 0 ? (now - lastPresentNs_) / 1e6 : -1.0;
     const double uploadIvMs = (lastPresentNs_ >= 0 && presented_.uploadNs >= 0 && painted.uploadNs >= 0)

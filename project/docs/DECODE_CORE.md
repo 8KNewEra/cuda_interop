@@ -206,9 +206,13 @@ sequenceDiagram
     取り直すのは 0.25 秒（または 4 コマ）以上遅れたときだけ（2 コマ遅れで取り直していた頃は、4 倍速が画面 60fps のとき
     再生そのものが 60fps = 実質 2 倍速に落ちていた）。
   - 裏が空かないまま 100ms 経ったら（最小化などで描画が止まっている）、まだ出ていないコマを上書きして進める（`presentTimer_`）。
-- **UI の定期更新はコマが画面に入った直後へ寄せる**: 性能 HUD（`perfTimer_` 250ms）・動画情報（`infoTimer_` 500ms）・推移の記録（1 秒。
-  `infoSampleTick`）の通知は、表示のペースの最中は印だけ付け（`deferUi`）、コマが画面に入った直後（`VideoEngine::framePresented` を
-  Queued で受けて）にまとめて出す（`flushDeferredUi`）。印が付いたまま次の刻みが来たら（コマが出ていない）その場で出す。
+- **UI の定期更新は描画を積んだ直後へ寄せる**: 性能 HUD（`perfTimer_` 500ms。以前は 250ms）・動画情報（`infoTimer_` 500ms）・推移の記録（1 秒。
+  `infoSampleTick`）の通知は、表示のペースの最中・拍で描いている間（`uiPaced`）は印だけ付け（`deferUi`）、拍の描画を積んだ直後（`VideoEngine::drawIssued` を
+  Queued で受けて。次のコマの upload の後）にまとめて出す（`onDrawIssuedUi` → `flushDeferredUi`）。性能 HUD の集計（`collectPerf`。
+  1.4〜2.2ms）もそこで行う。印が付いたまま次の刻みが来たら（コマが出ていない）その場で出す。拍で描いていないとき（表示のペースの外の
+  描き方）はコマが画面に入った知らせ（`framePresented`）で出す。以前はコマが画面に入った知らせで出していたが、その知らせは vblank の
+  ちょうどその時に届くので次の拍と重なり、QML の評価（2.4〜3.5ms）で拍が GUI スレッドに届くのが遅れ、240Hz・2 vblank ごとで遅れたコマの
+  約 4 割（描き始めが締め切りに遅れた A の半分）になっていた（2026-11-29。Present ごとの記録の `gui_busy`）。
   以前はタイマーの時刻のまま出していて、`infoChanged` の評価（約 5ms）が upload の時刻に重なるとタイマーが遅れ（5→3 vblank、2.5 秒ごと）、
   追加の描画が 1 つの vblank に 3〜4 回重なると swap が 10〜16ms 止まった（6→2 vblank）。あわせて `videoInfo` / `gpus` は
   `infoChanged` / `stateChanged` ごとに 1 回だけ作って使い回す（バインディングごとに作り直していた）。

@@ -115,7 +115,8 @@ private:
     bool dirty_ = true;                 // 前に描いた後に UI が変わった
     bool kickPending_ = false;          // engine の拍が描くように頼んだが、まだ描けていない（待ち行列が空くのを待つ）
     // 診断（PresentTrace）: 描くように頼んだ拍の時刻（VblankClock）・GUI がその拍を受けた時刻・頼まれたときに描けず空きを待ったか
-    qint64 kickTickVbNs_ = 0, kickTickRecvNs_ = 0;
+    qint64 kickTickVbNs_ = 0, kickTickRecvNs_ = 0, kickTickPostNs_ = 0;
+    GuiActivity::Blame kickGui_;        // 拍が送られてから GUI に届くまで GUI スレッドを塞いでいた処理
     bool   kickWaitedSlot_ = false;
     quint64 lastFrontSerial_ = 0;       // 前に描いたときの表のコマ（新しいコマを運んだ present か）
     bool renderPosted_ = false;

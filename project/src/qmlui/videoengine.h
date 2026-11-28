@@ -209,6 +209,7 @@ public:
     quint64 syncGen() const { return syncGen_.load(); }      // これまでの sync の回数（GUI スレッドから読む）
     qint64 lastSyncNs() const { return lastSyncNs_.load(); }  // 最後の sync の時刻（拍の vblank の時刻。VblankClock）
     qint64 lastTickRecvNs() const { return lastTickRecvNs_; }  // GUI スレッドがその拍を受けた時刻（診断。PresentTrace）
+    qint64 lastTickPostNs() const { return lastTickPostNs_; }  // その拍を VblankClock が送った時刻（診断。GuiActivity）
     quint64 frontSerial() const { return front_.valid ? front_.shown.serial : 0; }   // 表にあるコマ（診断。PresentTrace）
     // 次の upload / rerender で描くコマを出してよい時刻（mono_now_ns。0 = すぐ）。1 回の描画で使い捨て
     void   setNextRelease(qint64 releaseAtNs) { nextReleaseNs_ = releaseAtNs; }
@@ -231,6 +232,12 @@ public:
     //   表示の間隔 N は、これが N 周期に収まる一番小さい数（PlayerController::presentEveryVblanks）。
     //   p = 0.9（上げる）・1.0 = 最大（下げる）。画面に出たコマの直近 64 枚。測れていなければ -1
     double frameCycleMs(double p) const { return frameCycle_.percentile(p, 16); }
+    // 1 コマに要る時間を測り直す（表示の間隔を変えた: 前の間隔で測った値は、その間隔の順番待ちを含むので使わない）。
+    //   変える前に upload したコマ（前の間隔の予定で処理した分）も数えない
+    void   restartFrameCycle() { frameCycle_.clear(); ++cycleEpoch_; }
+    // 1 コマの仕事が変わった（画像処理の ON / OFF・カーネルの大きさ・ヒストグラム等）: 1 コマの GPU の仕事・処理に要る時間・
+    //   1 コマに要る時間をすべて測り直す（前の仕事で測った値は使わない。変える前に upload したコマも数えない）
+    void   restartWorkMeasure() { gpuWork_.clear(); readySpan_.clear(); ++workEpoch_; restartFrameCycle(); }
     // 映像を出すウィンドウ（PresentHost の見えない QQuickWindow。qmlapp.cpp が渡す）
     void   setPresentWindow(QQuickWindow* w);   // kickPresent の UpdateRequest の宛先。拍の間の UpdateRequest をここで止める
     // 拍（表示のペースの最中だけ）: ウィンドウの UpdateRequest を止め、vblank の拍で必要なときだけ描く（onVblankTick）
@@ -262,6 +269,9 @@ signals:
     // この vblank の描画を GPU に積み終えた（Present した。描かない vblank は拍を処理し終えたとき）。
     //   PlayerController::tryPresent は次のコマの処理（upload）をこの後に積む（描画が処理の後ろに並んで vblank に遅れないように）
     void vblankDrawIssued();
+    // この拍で映像のコマを含む描画を積んだ（vblankDrawIssued の後に出す）。次の描画の拍まで GUI スレッドが空く: UI の定期更新はここで出す
+    //   （PlayerController::onDrawIssuedUi）
+    void drawIssued();
     void presentRequested();          // 出してよい時刻を待つコマがある。VideoItem / HistogramItem は update する
     void histogramChanged();
     void pickUpdated();               // スポイトの値が新しいフレームの分に更新された
@@ -309,7 +319,7 @@ private:
     void retireGl(GLuint tex, GLuint fb, qint64 bytes = 0);   // 描画が貼っているかもしれない GL の名前は後で消す
     void collectRetiredGl();                         // 表から外れ、sync を 2 回過ぎたものを消す
     void kickPresent();                              // 待っているコマを sync に拾わせる（GUI スレッド）
-    void onVblankTick(qint64 vblankNs, int vblanks); // vblank の拍（自前の表示。VblankClock から GUI スレッドへ）
+    void onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs); // vblank の拍（自前の表示。VblankClock から GUI スレッドへ）
     bool frameDue();                                 // 次の描画で表に入るコマがある（出してよい sync・時刻を過ぎ、GPU の処理も終わった）
     void setInteropNonBlocking(bool nb);             // 変換のストリームを blocking / non-blocking に（videoengine.cpp）
     bool interopNonBlocking_ = false;
@@ -476,6 +486,8 @@ private:
         int     frameNo  = -1;
         qint64  uploadNs = -1;   // upload の先頭（一時停止中の描き直しは描いた時刻）
         qint64  releaseOffNs = -1;   // その upload の前に描いた拍で、描画を頼んでから次のコマを積んでよくなるまで（frameCycleMs）
+        quint32 cycleEpoch = 0;      // upload したときの cycleEpoch_
+        quint32 workEpoch = 0;       // upload したときの workEpoch_
         qint64  tickNs = 0, decodeBeginNs = 0, emitNs = 0, recvNs = 0;   // VideoFrame の t_*（0 = なし）
         int     paced = 0;                                              // VideoFrame::paced
         qint64  wakePlanNs = 0, wakeNs = 0; int pendWaits = 0;          // VideoFrame::t_wake_plan_ns / t_wake_ns / pend_waits
@@ -542,6 +554,7 @@ private:
     bool   ringDecided_ = false;                   // 今のファイルの組の数を決めた（reset で false）
     std::atomic<qint64> lastSyncNs_{0};
     qint64 lastTickRecvNs_ = 0;
+    qint64 lastTickPostNs_ = 0;
     std::atomic<bool> frontReset_{false};   // reset で表を消す（次の sync で）
     std::atomic<quint64> syncGen_{0};     // vblank の拍の回数（onVblankTick）
     std::atomic<int> plannedEvery_{1};    // 表示の間隔の予定（vblank の数。setPlannedPresentInterval）
@@ -576,6 +589,8 @@ private:
     RecentSamples<64> renderGpu_;     // 1 回の描画の GPU の時間（renderGpuMs）
     RecentSamples<64> readySpan_;     // 処理に要る時間（readySpanMs）
     RecentSamples<64> frameCycle_;    // 1 コマに要る時間（frameCycleMs）
+    quint32 cycleEpoch_ = 0;          // 測り直した回数（restartFrameCycle。その前に upload したコマは数えない）
+    quint32 workEpoch_ = 0;           // 1 コマの仕事が変わった回数（restartWorkMeasure。その前に upload したコマは数えない）
     // 表示の実績（自前の表示のときだけ。onPresentShown）
     PresentTimeline* timeline_ = nullptr;
     unsigned shownPresentId_ = 0;      // onPresentShown で受けた present の番号（recordShownFrame が onFrameShown へ渡す）

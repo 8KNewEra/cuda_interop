@@ -3,6 +3,7 @@
 #include <QSGGeometryNode>
 #include <QSGVertexColorMaterial>
 #include <algorithm>
+#include <cstddef>
 #include <cmath>
 #include <limits>
 
@@ -13,21 +14,55 @@ SparklineItem::SparklineItem(QQuickItem* parent)
 }
 
 // ---- プロパティ ----
+namespace {
+double toPoint(const QVariant& e)
+{
+    if (e.isValid() && !e.isNull()) {
+        bool ok = false;
+        const double x = e.toDouble(&ok);
+        if (ok && std::isfinite(x)) return x;
+    }
+    return std::numeric_limits<double>::quiet_NaN();   // 欠け
+}
+}
+
+QVariantList SparklineItem::values() const
+{
+    QVariantList out;
+    out.reserve(int(values_.size()));
+    for (double d : values_) out << (std::isnan(d) ? QVariant() : QVariant(d));
+    return out;
+}
+
 void SparklineItem::setValues(const QVariantList& v)
 {
     // 推移は呼び出し側が毎回作り直した配列を渡す（中身が同じでも描き直す。点は数百なので安い）
-    valuesVar_ = v;
     values_.resize(size_t(v.size()));
-    for (int i = 0; i < v.size(); ++i) {
-        const QVariant& e = v.at(i);
-        double d = std::numeric_limits<double>::quiet_NaN();
-        if (e.isValid() && !e.isNull()) {
-            bool ok = false;
-            const double x = e.toDouble(&ok);
-            if (ok && std::isfinite(x)) d = x;
-        }
-        values_[size_t(i)] = d;
-    }
+    for (int i = 0; i < v.size(); ++i) values_[size_t(i)] = toPoint(v.at(i));
+    valuesUpdated();
+}
+
+void SparklineItem::append(const QVariantList& add)
+{
+    if (add.isEmpty()) return;
+    for (const QVariant& e : add) values_.push_back(toPoint(e));
+    const size_t cap = size_t(std::max(1, capacity_));
+    if (values_.size() > cap) values_.erase(values_.begin(), values_.end() - std::ptrdiff_t(cap));
+    valuesUpdated();
+}
+
+void SparklineItem::clearValues()
+{
+    if (values_.empty()) return;
+    values_.clear();
+    valuesUpdated();
+}
+
+void SparklineItem::valuesUpdated()
+{
+    double m = 0;
+    for (double d : values_) if (!std::isnan(d) && d > m) m = d;
+    peak_ = m;
     emit valuesChanged();
     changed();
 }

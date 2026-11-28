@@ -305,6 +305,8 @@ private:
     int     presentEveryVblanks(double perNs, qint64 now);   // 測り値（VideoEngine::frameCycleMs）から。下げるのはここだけ
     void    notePresentMiss(int missCls, qint64 now);        // 処理が予定の sync に間に合わなかった: すぐ 1 つ上げる
     void    noteIntervalRaise(qint64 now);                   // 上げる前に: 下げたのが早すぎたら次に下げるまでの間を倍に
+    void    noteWorkChanged();                               // 1 コマの仕事が変わった: 測り値を取り直し、測れたら待たずに決める
+    bool    workChanged_ = false;                            // 仕事が変わってから、測り直した値でまだ間隔を決めていない
     RecentSamples<32> expandMs_;                             // 展開の時間（圧縮転送。デコーダが測る。presentEveryVblanks）
     void    setPresentInterval(int n, const QString& why, bool workChanged);
     // リフレッシュより速い再生（目標 fps > 画面のリフレッシュ）: デコードは刻みに任せ、vblank ごとに一番新しいコマを 1 枚出す
@@ -348,14 +350,18 @@ private:
 
     // ---- UI の定期更新を表示のペースの空き時間に寄せる（docs/DECODE_CORE.md 3.6）----
     //   性能 HUD（250ms）・動画情報（500ms）・推移の記録（1 秒）の通知は QML の評価と追加の描画を起こす。
-    //   表示のペースの最中は印だけ付け、コマが画面に入った直後（framePresented）にまとめて出す
+    //   表示のペースの最中は印だけ付け、この拍の描画を積んだ直後（VideoEngine::drawIssued）にまとめて出す
     enum UiTick { UiPerf = 1, UiInfo = 2 };
     int     pendingUi_ = 0;
     int     infoTicks_ = 0;
     bool    pacingActive() const;       // 待ち行列にコマがあるか、裏のコマがまだ表に入っていない
+    bool    uiPaced() const;            // UI の定期更新を描画の直後まで待たせるか（表示のペースの最中・拍で描いている）
     void    deferUi(int what);          // 表示のペースの最中なら印だけ、そうでなければすぐ出す
     void    emitUi(int what);
-    void    flushDeferredUi();          // 印の付いた通知を出す（コマが画面に入った直後・待ち行列を空けたとき）
+    void    flushDeferredUi();          // 印の付いた通知を出す（描画を積んだ直後・待ち行列を空けたとき）
+    void    onDrawIssuedUi();           // この拍の描画を積んだ直後: 性能 HUD の集計と印の付いた通知を出す
+    void    collectPerf();              // 性能 HUD の集計を取り出す（perfTimer_。表示のペースの最中は onDrawIssuedUi で）
+    bool    perfDue_ = false;           // 性能 HUD の集計が描画の直後を待っている
 
     // videoInfo / gpus の作り置き（バインディングごとに作り直すと 1 回の通知で数 ms かかっていた）
     QVariantMap  buildVideoInfo() const;

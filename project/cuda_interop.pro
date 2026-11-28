@@ -97,6 +97,7 @@ SOURCES += \
     $$PWD/src/qmlui/presenttrace.cpp \
     $$PWD/src/qmlui/drawdonewaiter.cpp \
     $$PWD/src/qmlui/draworderfence.cpp \
+    $$PWD/src/qmlui/guiactivity.cpp \
     $$PWD/src/qmlui/gldxinterop.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
@@ -147,6 +148,7 @@ HEADERS += \
     $$PWD/src/qmlui/presenttrace.h \
     $$PWD/src/qmlui/drawdonewaiter.h \
     $$PWD/src/qmlui/draworderfence.h \
+    $$PWD/src/qmlui/guiactivity.h \
     $$PWD/src/qmlui/gldxinterop.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \

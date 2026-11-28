@@ -42,8 +42,9 @@ public:
     // 直近の vblank の時刻（mono_now_ns）と周期（ns）。測れていなければ false
     bool grid(qint64& vbNs, double& perNs) const;
 
-    // 拍の受け手（GUI スレッドから。receiver = nullptr で外す）。fn は receiver のスレッドで呼ばれる
-    using TickFn = std::function<void(qint64 vblankNs, int vblanks)>;
+    // 拍の受け手（GUI スレッドから。receiver = nullptr で外す）。fn は receiver のスレッドで呼ばれる。
+    //   postNs = この拍を受け手のスレッドへ送った時刻（診断: GUI スレッドに届くまでの遅れ。GuiActivity）
+    using TickFn = std::function<void(qint64 vblankNs, int vblanks, qint64 postNs)>;
     void setTick(QObject* receiver, TickFn fn);
 
 private:

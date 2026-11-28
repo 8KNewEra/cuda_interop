@@ -3,8 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // 性能 HUD（映像の左下。Ctrl+Shift+P / 表示トグルの「性能」で ON/OFF）
-//   1 フレームの処理を段に分けた時間（直近 0.25 秒の平均と最大）と、フレーム間隔の推移を出す
-//   値は PlayerController::perf（0.25 秒ごと。中身は PerfMeter::take、perfmeter.h）
+//   1 フレームの処理を段に分けた時間（直近 0.5 秒の平均と最大）と、フレーム間隔の推移を出す
+//   値は PlayerController::perf（0.5 秒ごと。中身は PerfMeter::take、perfmeter.h）
 //     段: decode / convert / filter / display / hist / cpu（各 {avg, max, n}。n = 0 は「—」）
 //     マルチ GPU デコード: compress / transfer / expand と内訳 decodeParts / expandParts、nvdecs、frozen
 //     （意味は docs/DECODE_CORE.md の 8.9）
@@ -42,46 +42,30 @@ Rectangle {
     border.color: Theme.border
 
     // ---- フレーム間隔の推移（直近 histLen フレーム）----
+    //   点は推移グラフ（SparklineItem。C++）が持ち、新しい点だけ足す（append）。最大もグラフが数える（peak）。
+    //   以前は更新のたびにここで 300 点の配列を作り直して最大を数え直し、丸ごと渡していて、HUD の更新 1 回の
+    //   QML の評価が 1〜7.7ms かかり、240Hz で拍が GUI スレッドに届くのを遅らせていた（2026-11-29）
     readonly property int histLen: 300
-    property var hist: []
     onPerfChanged: {
         if (perf.frozen) return   // 再生していない間は直前の値のまま（推移も足さない）
-        const add = perf.intervals || []
-        if (add.length > 0) {
-            const b = hist.concat(add)
-            hist = b.length > histLen ? b.slice(b.length - histLen) : b   // 作り直して代入（変更通知のため）
-        }
+        ivSpark.append(perf.intervals || [])
         addPresent()
     }
     // ---- 表示（画面に出たフレーム）の推移と累計（PerfMeter::addPresent）----
     //   present: 表示間隔 {avg, max, n, sd}、latency: upload → 表示、presentIntervals: 表示間隔の列
     //   frameSkips / overwritten: 区間の番号の飛び / 未表示の上書き。累計は再生している間だけ足す（ファイルごと）
     readonly property var pv: perf.present || ({})
-    property var presentHist: []
     property int skipTotal: 0
     property int overTotal: 0
     property int shownTotal: 0
     function addPresent() {
         const add = perf.presentIntervals || []
-        if (add.length > 0) {
-            const b = presentHist.concat(add)
-            presentHist = b.length > histLen ? b.slice(b.length - histLen) : b
-        }
+        presentSpark.append(add)
         skipTotal  += perf.frameSkips  || 0
         overTotal  += perf.overwritten || 0
         shownTotal += add.length
     }
-    readonly property real presentMax: {
-        let m = 0
-        for (const v of presentHist) if (v > m) m = v
-        return m
-    }
-    onFileKeyChanged: { hist = []; presentHist = []; skipTotal = 0; overTotal = 0; shownTotal = 0 }
-    readonly property real histMax: {
-        let m = 0
-        for (const v of hist) if (v > m) m = v
-        return m
-    }
+    onFileKeyChanged: { ivSpark.clearValues(); presentSpark.clearValues(); skipTotal = 0; overTotal = 0; shownTotal = 0 }
 
     // NVDEC 使用率（%。PlayerController::perf。player.gpus は動画情報が出ている間しか更新されないので使わない）
     //   nvdec: デコードに使っている GPU の最大（-1 = 取れない）、nvdecs: GPU ごと [{id, dec, tiles, engines}]（表示用 GPU が先頭）
@@ -302,12 +286,12 @@ Rectangle {
                 }
             }
             Sparkline {
+                id: ivSpark
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 capacity: root.histLen
-                values: root.hist
                 refValue: root.budget > 0 ? root.budget : -1
-                maxValue: Math.max(root.budget * 2, root.histMax * 1.1, 1)
+                maxValue: Math.max(root.budget * 2, peak * 1.1, 1)
                 lineColor: Theme.accent
             }
 
@@ -344,12 +328,12 @@ Rectangle {
                 }
             }
             Sparkline {
+                id: presentSpark
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 capacity: root.histLen
-                values: root.presentHist
                 refValue: root.budget > 0 ? root.budget : -1
-                maxValue: Math.max(root.budget * 2, root.presentMax * 1.1, 1)
+                maxValue: Math.max(root.budget * 2, peak * 1.1, 1)
                 lineColor: Theme.marker
             }
 

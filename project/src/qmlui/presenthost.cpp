@@ -228,6 +228,8 @@ void PresentHost::kick()
         if (const VideoEngine* eng = VideoEngine::instance()) {
             kickTickVbNs_ = eng->lastSyncNs();
             kickTickRecvNs_ = eng->lastTickRecvNs();
+            kickTickPostNs_ = eng->lastTickPostNs();
+            kickGui_ = trace_.enabled() ? GuiActivity::blame(kickTickPostNs_, kickTickRecvNs_) : GuiActivity::Blame{};
         }
     }
     kickPending_ = true;
@@ -239,6 +241,7 @@ void PresentHost::kick()
 
 void PresentHost::onSlot()
 {
+    GuiActivity::Scope gui("presentSlot");
     if (!ready_) return;
     slotNotifier_->setEnabled(false);   // 合図 1 回につき Present 1 回。次は Present の後に受ける
     watchdog_->stop();
@@ -285,6 +288,7 @@ void PresentHost::sampleDisplayStats()
 
 void PresentHost::renderFrame()
 {
+    GuiActivity::Scope gui("render");
     if (!ready_ || inRender_ || !slotAvailable_) return;
     if (!isExposed()) return;   // 最小化中などは描かない（dirty_ は残す。見えたら描く）
     if (!syncTargetSize()) return;
@@ -293,7 +297,8 @@ void PresentHost::renderFrame()
     const qint64 t0 = mono_now_ns();
     sampleDisplayStats();
     if (trace_.enabled() && ctx_->makeCurrent(surface_))   // 拍が頼んだ描画だけ、その拍から測る
-        trace_.beginDraw(ctx_, t0, kickPending_ ? kickTickVbNs_ : 0, kickPending_ ? kickTickRecvNs_ : 0, kickPending_ && kickWaitedSlot_);
+        trace_.beginDraw(ctx_, t0, kickPending_ ? kickTickVbNs_ : 0, kickPending_ ? kickTickRecvNs_ : 0,
+                         kickPending_ ? kickTickPostNs_ : 0, kickPending_ ? kickGui_ : GuiActivity::Blame{}, kickPending_ && kickWaitedSlot_);
     if (drawScene() && swapChain_.present()) {
         slotAvailable_ = false;
         kickPending_ = false;
@@ -330,6 +335,7 @@ bool PresentHost::drawScene()
     if (!interop_.lock()) return false;
     rc_->beginFrame();
     rc_->sync();
+    trace_.noteSynced();   // 診断: QML の変更をシーングラフへ写し終えた
     rc_->render();
     rc_->endFrame();
     ctx_->makeCurrent(surface_);
@@ -424,7 +430,12 @@ void PresentHost::logStats()
     else
         qDebug().noquote() << QString("[present] %1 枚/秒、表示の統計なし（画面合成を通っている）、1 枚の描画 最大 %2 ms、%3").arg(perSec, render, slot);
     const QString trace = trace_.takeSummary();
-    if (!trace.isEmpty()) qDebug().noquote() << "[present]" << trace;
+    if (!trace.isEmpty()) {
+        qDebug().noquote() << "[present]" << trace;
+        // 診断: GUI スレッドの主な処理の回数と時間（GuiActivity の印。この 5 秒）
+        const QString gui = GuiActivity::takeStats();
+        if (!gui.isEmpty()) qDebug().noquote() << "[present] GUI スレッド:" << gui;
+    }
     presents_ = 0;
     renderMsMax_ = 0;
     slotToPresentMaxMs_ = 0;

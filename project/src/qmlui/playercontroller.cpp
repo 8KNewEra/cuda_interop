@@ -1,5 +1,6 @@
 #include "src/qmlui/playercontroller.h"
 #include "src/qmlui/videoengine.h"
+#include "src/qmlui/guiactivity.h"
 #include <QStringList>
 
 #include "src/videoprocess/avidecode.h"
@@ -65,58 +66,20 @@ PlayerController::PlayerController(QObject* parent)
     connect(this, &PlayerController::infoChanged,  this, [this] { ++infoGen_; });
     connect(this, &PlayerController::stateChanged, this, [this] { ++infoGen_; });
 
-    // 性能 HUD: 0.25 秒ごとに集計を取り出して QML へ（毎フレーム通知すると描画が増えて計測を乱す）
-    perfTimer_.setInterval(250);
+    // 性能 HUD: 0.5 秒ごとに集計を取り出して QML へ（毎フレーム通知すると描画が増えて計測を乱す）。
+    //   0.25 秒ごとだった頃は、1 回の更新（集計 1.4〜2.2ms ＋ QML の評価 2.4〜3.5ms ＋ 次の描画が約 3ms 長くなる）が拍・描画と
+    //   重なって、240Hz・2 vblank ごとで描き始めが遅れたコマの多くを占めていた（2026-11-29）
+    perfTimer_.setInterval(500);
     connect(&perfTimer_, &QTimer::timeout, this, [this] {
-        if (!engine_) return;
-        QVariantMap m = engine_->perf().take();
-        // 再生中（安定して順方向に再生している間）だけ更新する。シーク・コマ送り・一時停止・逆再生の間は
-        //   集計を捨てて、直前の再生の値を出したままにする（段が出たり消えたりしてちらつくため）。HUD には frozen で知らせる
-        if (!render_active_ || reverse_flag) {
-            if (!perf_.isEmpty() && !perf_.value("frozen").toBool()) {
-                perf_["frozen"] = true;
-                emit perfChanged();
-            }
-            return;
-        }
-        m["fps"]      = engine_->fps;                                       // 描画 fps（1 秒平均）
-        // 目標 = 動画の fps × 再生速度（動画情報の「描画フレームレート」と同じ）。持ち時間 = 1 フレームに使える時間
-        const double target = VideoInfo.fps * (speed() > 0 ? speed() : 1.0);
-        m["videoFps"] = target;
-        m["budget"]   = target > 0 ? 1000.0 / target : 0.0;
-        m["encoding"] = encode_state == STATE_ENCODING;
-        // デコードに使っている GPU の NVDEC 使用率（info_thread が 1 秒ごとに更新）。gpus は動画情報が
-        //   出ている間しか通知されないので、HUD 用にここで直接読む。表示用 GPU が先頭
-        //   nvdecs: [{id, dec}]（マルチ GPU デコードなら複数）、nvdec: その最大（上限 fps の目安に使う。-1 = なし）
-        {
-            std::vector<int> ids{ g_openglDeviceID };
-            const bool gpuDecode = fileOpen() && dynamic_cast<nvgpudecode*>(decodestream) != nullptr;
-            if (gpuDecode)
-                for (int id : VideoInfo.tile_gpu)
-                    if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
-            QVariantList list;
-            int mx = -1;
-            // tiles: その GPU が受け持つタイル数、engines: NVDEC の基数（0 = 不明）。HUD の上限の目安に使う
-            std::map<int, int> tiles;
-            if (gpuDecode) for (int id : VideoInfo.tile_gpu) tiles[id]++;
-            for (int id : ids)
-                for (const GPUInfo& g : g_GPUInfo)
-                    if (g.deviceID == id) {
-                        const auto e = VideoInfo.gpu_nvdecs.find(id);
-                        list << QVariantMap{ {"id", id}, {"dec", g.Decoder_Usage},
-                                             {"tiles", tiles.count(id) ? tiles[id] : 0},
-                                             {"engines", e != VideoInfo.gpu_nvdecs.end() ? e->second : 0} };
-                        mx = std::max(mx, g.Decoder_Usage);
-                    }
-            m["nvdecs"] = list;
-            m["nvdec"]  = mx;
-        }
-        perf_ = m;
-        deferUi(UiPerf);   // 表示のペースの最中はコマが画面に入った直後に出す
+        // 表示のペースの最中は集計も描画の直後へ（onDrawIssuedUi）。集計（PerfMeter::take と GPU 情報）に 1.4〜2.2ms かかり、
+        //   タイマーの時刻のまま行うと拍が GUI スレッドに届くのが遅れていた（2026-11-29）
+        if (uiPaced()) { perfDue_ = true; return; }
+        collectPerf();
     });
 
     infoTimer_.setInterval(500);
     connect(&infoTimer_, &QTimer::timeout, this, [this] {
+        GuiActivity::Scope gui("infoTimer");
         // エンコード中は動画情報も更新しない（後ろは隠れている）
         if (g_AppSettings.videoInfo_flag && encode_state != STATE_ENCODING) deferUi(UiInfo);
     });
@@ -153,7 +116,9 @@ bool PlayerController::initialize()
     //   Queued: 画面に入った知らせの中（PresentHost の処理の途中）で QML を動かさない
     connect(engine_, &VideoEngine::framePresented, this,
             [this](qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs) {
-                flushDeferredUi();
+                GuiActivity::Scope gui("framePresented");
+                // 拍で描いていない（表示のペースの外の描き方）: 描画の直後の知らせ（drawIssued）が来ないので、ここで出す
+                if (engine_ && !engine_->heartbeatOn()) onDrawIssuedUi();
                 notePresentMiss(missCls, presentNs > 0 ? presentNs : mono_now_ns());
                 notePresentedForCap(presentNs, missCls, swapMaxMs, guiLagMs);
             }, Qt::QueuedConnection);
@@ -161,6 +126,8 @@ bool PlayerController::initialize()
     connect(engine_, &VideoEngine::backFreed, this, [this] { tryPresent(); }, Qt::QueuedConnection);
     // この vblank の描画を GPU に積み終えた: 処理を始める時刻を待っていたコマを見直す（描画の後に処理を積む。tryPresent）
     connect(engine_, &VideoEngine::vblankDrawIssued, this, [this] { if (plannedGen_ > 0) tryPresent(); }, Qt::QueuedConnection);
+    // この拍の描画を積んだ後（upload の後）: UI の定期更新を出す（onDrawIssuedUi）
+    connect(engine_, &VideoEngine::drawIssued, this, &PlayerController::onDrawIssuedUi, Qt::QueuedConnection);
     connect(engine_, &VideoEngine::pickUpdated,      this, &PlayerController::pickChanged);
 
     // フィルタ係数。変わったら次の描画でシェーダへ送る（一時停止中も同じフレームを描き直す）
@@ -171,8 +138,11 @@ bool PlayerController::initialize()
         const QVector<float> e = k->effective();
         engine_->setFilterKernel(k == gaussKernel_, k->size(), std::vector<float>(e.begin(), e.end()));
     };
-    connect(gaussKernel_, &FilterKernel::changed, this, [=] { pushKernel(gaussKernel_); });
-    connect(avgKernel_,   &FilterKernel::changed, this, [=] { pushKernel(avgKernel_); });
+    connect(gaussKernel_, &FilterKernel::changed, this, [=] { pushKernel(gaussKernel_); noteWorkChanged(); });
+    connect(avgKernel_,   &FilterKernel::changed, this, [=] { pushKernel(avgKernel_); noteWorkChanged(); });
+    // 画像処理の ON / OFF・ヒストグラムの表示: 1 コマの仕事が変わる（表示の間隔の測り値を取り直す）
+    connect(this, &PlayerController::filterChanged,  this, &PlayerController::noteWorkChanged);
+    connect(this, &PlayerController::displayChanged, this, &PlayerController::noteWorkChanged);
     pushKernel(gaussKernel_);
     pushKernel(avgKernel_);
 
@@ -224,7 +194,7 @@ void PlayerController::applyPerf()
     const bool on = g_AppSettings.perf_hud && engine_;
     if (engine_) engine_->perf().setEnabled(on);
     if (on) perfTimer_.start();
-    else  { perfTimer_.stop(); perf_.clear(); emit perfChanged(); }
+    else  { perfTimer_.stop(); perfDue_ = false; perf_.clear(); emit perfChanged(); }
 }
 
 void PlayerController::setHistVisible(bool on)
@@ -619,16 +589,25 @@ QVariantList PlayerController::gpus() const
 // UI の定期更新を表示のペースの空き時間に寄せる
 //   表示のペースの最中に HUD / 動画情報の通知をタイマーの時刻のまま出すと、QML の評価（数 ms）が upload の時刻に重なって
 //   タイマーが遅れたり（5→3 vblank）、追加の描画が 1 つの vblank に 3〜4 回重なって swap が 10〜16ms 止まったり（6→2。以前の Qt の窓）した。
-//   印だけ付けて、コマが画面に入った直後（framePresented）に出す。印が付いたまま次の刻みが来たら（コマが出ていない）その場で出す
+//   印だけ付けて、この拍の描画を積んだ直後（drawIssued → onDrawIssuedUi）に出す。印が付いたまま次の刻みが来たら（コマが出ていない）その場で出す
 // ==============================================================
 bool PlayerController::pacingActive() const
 {
     return !presentQueue_.empty() || (engine_ && !engine_->backFree());
 }
 
+// UI の定期更新を描画の直後まで待たせるか: 表示のペースの最中か、拍で描いている（描画の直後の知らせ drawIssued が来る）。
+//   pacingActive（待ち行列にコマがある・裏のコマがまだ表に入っていない）だけで見ていた頃は、2 vblank ごとで一番新しいコマだけを
+//   出すとき、コマとコマの間はどちらも偽になるので、多くの更新が待たずにタイマーの時刻のまま出て、拍と重なっていた
+//   （性能 HUD の QML の評価 1〜7.5ms で拍が GUI スレッドに届くのが遅れた 21 回のうち 16 回。2026-11-29）
+bool PlayerController::uiPaced() const
+{
+    return pacingActive() || (engine_ && engine_->heartbeatOn());
+}
+
 void PlayerController::deferUi(int what)
 {
-    if (!pacingActive() || (pendingUi_ & what)) {
+    if (!uiPaced() || (pendingUi_ & what)) {
         pendingUi_ &= ~what;
         emitUi(what);
         return;
@@ -638,10 +617,11 @@ void PlayerController::deferUi(int what)
 
 void PlayerController::emitUi(int what)
 {
-    if (what & UiPerf) emit perfChanged();
+    // 印（GuiActivity）: QML の評価にかかる時間を通知ごとに測る。次の描画がどの通知を写したかも記録する（ui_flushed）
+    if (what & UiPerf) { GuiActivity::Scope g("emitPerf"); GuiActivity::noteUi(1); emit perfChanged(); }
     if (what & UiInfo) {
-        emit infoChanged();
-        if ((++infoTicks_ & 1) == 0) emit infoSampleTick();   // 1 秒ごと
+        { GuiActivity::Scope g("emitInfo"); GuiActivity::noteUi(2); emit infoChanged(); }
+        if ((++infoTicks_ & 1) == 0) { GuiActivity::Scope g("emitSample"); GuiActivity::noteUi(4); emit infoSampleTick(); }   // 1 秒ごと
     }
 }
 
@@ -650,6 +630,72 @@ void PlayerController::flushDeferredUi()
     const int w = pendingUi_;
     pendingUi_ = 0;
     if (w) emitUi(w);
+}
+
+// この拍の描画を積んだ直後（VideoEngine::drawIssued。次のコマの upload の後）: 次の描画の拍まで GUI スレッドが空いているので、
+//   止めておいた性能 HUD の集計と UI の定期更新をここで出す。以前はコマが画面に入った知らせ（framePresented）で出していたが、
+//   その知らせは vblank のちょうどその時に届くので次の拍と重なり、QML の評価（2.4〜3.5ms）で拍が GUI スレッドに届くのが遅れて
+//   描き始めが締め切りに遅れていた（240Hz・2 vblank ごとで遅れたコマの 4 割。2026-11-29）
+void PlayerController::onDrawIssuedUi()
+{
+    GuiActivity::Scope gui("uiFlush");
+    if (perfDue_) { perfDue_ = false; collectPerf(); }
+    flushDeferredUi();
+}
+
+// 性能 HUD の集計を取り出して QML へ（perfTimer_ の 500ms ごと。表示のペースの最中は描画の直後 = onDrawIssuedUi）
+void PlayerController::collectPerf()
+{
+    GuiActivity::Scope gui("perfCollect");
+    if (!engine_) return;
+    QVariantMap m;
+    {
+        GuiActivity::Scope g2("perfTake");
+        m = engine_->perf().take();
+    }
+    // 再生中（安定して順方向に再生している間）だけ更新する。シーク・コマ送り・一時停止・逆再生の間は
+    //   集計を捨てて、直前の再生の値を出したままにする（段が出たり消えたりしてちらつくため）。HUD には frozen で知らせる
+    if (!render_active_ || reverse_flag) {
+        if (!perf_.isEmpty() && !perf_.value("frozen").toBool()) {
+            perf_["frozen"] = true;
+            emit perfChanged();
+        }
+        return;
+    }
+    m["fps"]      = engine_->fps;                                       // 描画 fps（1 秒平均）
+    // 目標 = 動画の fps × 再生速度（動画情報の「描画フレームレート」と同じ）。持ち時間 = 1 フレームに使える時間
+    const double target = VideoInfo.fps * (speed() > 0 ? speed() : 1.0);
+    m["videoFps"] = target;
+    m["budget"]   = target > 0 ? 1000.0 / target : 0.0;
+    m["encoding"] = encode_state == STATE_ENCODING;
+    // デコードに使っている GPU の NVDEC 使用率（info_thread が 1 秒ごとに更新）。gpus は動画情報が
+    //   出ている間しか通知されないので、HUD 用にここで直接読む。表示用 GPU が先頭
+    //   nvdecs: [{id, dec}]（マルチ GPU デコードなら複数）、nvdec: その最大（上限 fps の目安に使う。-1 = なし）
+    {
+        std::vector<int> ids{ g_openglDeviceID };
+        const bool gpuDecode = fileOpen() && dynamic_cast<nvgpudecode*>(decodestream) != nullptr;
+        if (gpuDecode)
+            for (int id : VideoInfo.tile_gpu)
+                if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+        QVariantList list;
+        int mx = -1;
+        // tiles: その GPU が受け持つタイル数、engines: NVDEC の基数（0 = 不明）。HUD の上限の目安に使う
+        std::map<int, int> tiles;
+        if (gpuDecode) for (int id : VideoInfo.tile_gpu) tiles[id]++;
+        for (int id : ids)
+            for (const GPUInfo& g : g_GPUInfo)
+                if (g.deviceID == id) {
+                    const auto e = VideoInfo.gpu_nvdecs.find(id);
+                    list << QVariantMap{ {"id", id}, {"dec", g.Decoder_Usage},
+                                         {"tiles", tiles.count(id) ? tiles[id] : 0},
+                                         {"engines", e != VideoInfo.gpu_nvdecs.end() ? e->second : 0} };
+                    mx = std::max(mx, g.Decoder_Usage);
+                }
+        m["nvdecs"] = list;
+        m["nvdec"]  = mx;
+    }
+    perf_ = m;
+    deferUi(UiPerf);   // 表示のペースの最中は描画の直後（onDrawIssuedUi）に出す
 }
 
 QVariantMap PlayerController::buildVideoInfo() const
@@ -1043,6 +1089,7 @@ void PlayerController::setControlsEnabled(bool on)
 // ==============================================================
 void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
 {
+    GuiActivity::Scope gui("decode_view");
     Frame.t_recv_ns = mono_now_ns();   // 表示の計測: GUI が受け取った時刻
     const bool playingBefore = playing();
     const bool reverseBefore = reverse_flag;
@@ -1291,7 +1338,7 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
         measured = QString("1 コマに要る時間 %1ms（最大 %2ms）・変換と処理 %3ms・描画 %4ms")
                    .arg(cycUp, 0, 'f', 2).arg(cycMax, 0, 'f', 2).arg(conv, 0, 'f', 2).arg(draw, 0, 'f', 2);
     } else {
-        // 測れるまで: 1 コマの GPU の仕事 ＋ 描画（展開は数えない: デコーダが測る値は別 GPU の圧縮の終わりを待つ時間を含む）
+        // 測れるまで（下では上げるだけに使う）: 1 コマの GPU の仕事 ＋ 描画（展開は数えない: デコーダが測る値は別 GPU の圧縮の終わりを待つ時間を含む）
         needUp = needDown = conv > 0 ? vblanksFor(conv + draw) : 1;
         measured = QString("まだ 1 コマに要る時間が測れていない。変換と処理 %1ms・描画 %2ms（展開 %3ms は数えない）")
                    .arg(conv, 0, 'f', 2).arg(draw, 0, 'f', 2).arg(expand, 0, 'f', 2);
@@ -1302,19 +1349,35 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
         presentLoweredAtNs_ = 0;
     }
     const int n = presentEveryN_;
+    // 1 コマの GPU の仕事 ＋ 描画: 順番待ちを含まない（GPU で動いていた時間だけ）ので、要る間隔の下限
+    const int floorN = conv > 0 ? vblanksFor(conv + draw) : 1;
     if (needUp > n) {
+        // 上げる先: 1 つ上か、下限のうち大きい方。1 コマに要る時間は今の間隔で測った値で、今の間隔が足りないと順番待ちが
+        //   積み重なって長く出る（240Hz・16K の 4 倍速で、1 vblank ごとの間に 12.7ms と出て 1 → 4 に上げ、2 に戻るまで約 2 秒
+        //   30fps だった。2 で測ると 6〜7ms）。上げた先で測り直して（restartFrameCycle）、まだ足りなければもう 1 つ上げる
         noteIntervalRaise(now);
-        setPresentInterval(needUp, measured, true);
+        setPresentInterval(std::max(n + 1, floorN), measured, true);
+        workChanged_ = false;
+    } else if (cycUp <= 0 || cycMax <= 0) {
+        // まだ測れていない（ファイルを開いた直後・間隔を変えた直後）: 下限より小さければ上げるだけ（下げるのは測ってから）
+        if (floorN > n) {
+            noteIntervalRaise(now);
+            setPresentInterval(floorN, measured, true);
+        }
+        presentLowerSinceNs_ = 0;
     } else if (needDown < n) {
         // 遅れて上げた分を戻すのは試し: 1 つずつ。最大が 2 つ以上下に収まる（画像処理を外した等）なら重さが変わったので、
         //   初めの 1 秒でそこまで下げる（処理を外したのに戻るのが遅いことがない）
         const bool bigDrop = needDown <= n - 2;
-        const bool trial = presentMissRaised_ && !bigDrop;
-        const qint64 wait = bigDrop ? kLowerWaitMinNs : presentLowerWaitNs_;
+        const bool trial = presentMissRaised_ && !bigDrop && !workChanged_;
+        // 1 コマの仕事が変わった直後（測り直した値で決める）は待たない。待つのは境目の揺れを避けるためで、仕事が変わったのは
+        //   理由のはっきりした変化
+        const qint64 wait = workChanged_ ? 0 : bigDrop ? kLowerWaitMinNs : presentLowerWaitNs_;
         const int target = trial ? n - 1 : needDown;
-        if (presentLowerSinceNs_ == 0) {
+        if (presentLowerSinceNs_ == 0 && wait > 0) {
             presentLowerSinceNs_ = now;
-        } else if (now - presentLowerSinceNs_ >= wait) {
+        } else if (wait == 0 || now - presentLowerSinceNs_ >= wait) {
+            workChanged_ = false;
             setPresentInterval(target, QString("%1 が %2 周期に収まる%3").arg(measured).arg(needDown)
                                            .arg(trial ? "。遅れて上げた分を 1 つ戻して試す" : ""),
                                bigDrop);
@@ -1323,8 +1386,21 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
         }
     } else {
         presentLowerSinceNs_ = 0;
+        workChanged_ = false;   // 測り直した値でも今の間隔のまま
     }
     return presentEveryN_;
+}
+
+// 1 コマの仕事が変わった（画像処理の ON / OFF・カーネルの大きさ・ヒストグラムの表示）: 測り値を取り直し、
+//   測れたら待たずにその値で表示の間隔を決める（presentEveryVblanks）。
+//   以前は前の仕事で測った値（直近 64 枚）が抜けるまで待ってから、さらに下げるまで待つ長さ（1 秒）待っていたので、
+//   重い画像処理を外しても、9 vblank ごと（約 27fps）で 1 コマ 37ms → 2 vblank ごとに戻るまで 1.6〜3.5 秒かかり、
+//   途中で 9 → 6 → 5 → 2 と段を踏んでいた（2026-11-29）
+void PlayerController::noteWorkChanged()
+{
+    if (engine_) engine_->restartWorkMeasure();
+    workChanged_ = true;
+    presentLowerSinceNs_ = 0;
 }
 
 // 処理が予定の sync に間に合わず、表に入るのが遅れたコマがあった（missCls 3。VideoEngine::classifyMiss）: すぐ 1 つ上げる。
@@ -1352,7 +1428,8 @@ void PlayerController::setPresentInterval(int n, const QString& why, bool workCh
     presentLowerSinceNs_ = 0;
     presentMissRaised_ = false;
     presentFramesSinceRaise_ = 0;
-    if (engine_) engine_->setPlannedPresentInterval(n);   // UI だけの更新をまとめる間隔・表示の統計が無いときの取りこぼし
+    if (engine_) engine_->setPlannedPresentInterval(n);
+    if (engine_) engine_->restartFrameCycle();   // 1 コマに要る時間は新しい間隔で測り直す（前の間隔の順番待ちを含むので使わない）   // UI だけの更新をまとめる間隔・表示の統計が無いときの取りこぼし
     // 出せる速さ（リフレッシュ ÷ 間隔）が変わったので、リフレッシュより速い再生（デコーダが出ないコマを捨てる）かを決め直す
     updatePacing();
     // 今の区間は前の予定で数えていたので捨てて数え直す。再生の始めは 1 コマに要る時間がまだ測れておらず予定が 1 のまま
@@ -1424,6 +1501,7 @@ void PlayerController::syncDecodeSkip()
 //   force: 裏が空かないまま 100ms 経った（最小化などで描画が止まっている）。まだ出ていないコマを上書きして進める
 void PlayerController::tryPresent(bool force)
 {
+    GuiActivity::Scope gui("tryPresent");
     struct SkipSync { PlayerController* p; ~SkipSync() { p->syncDecodeSkip(); } } skipSync{this};   // 待ち行列が変わる
     if (presentQueue_.empty() || !engine_ || !run_decode_thread) {
         presentTimer_.stop(); readyPollTimer_.stop();

@@ -55,7 +55,8 @@ void VblankClock::postTick(qint64 vblankNs, int vblanks)
     std::lock_guard<std::mutex> lock(tickMutex_);
     if (!tickReceiver_ || !tickFn_) return;
     TickFn fn = tickFn_;
-    QMetaObject::invokeMethod(tickReceiver_, [fn, vblankNs, vblanks] { fn(vblankNs, vblanks); }, Qt::QueuedConnection);
+    const qint64 postNs = mono_now_ns();
+    QMetaObject::invokeMethod(tickReceiver_, [fn, vblankNs, vblanks, postNs] { fn(vblankNs, vblanks, postNs); }, Qt::QueuedConnection);
 }
 
 bool VblankClock::grid(qint64& vbNs, double& perNs) const

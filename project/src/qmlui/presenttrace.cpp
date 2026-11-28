@@ -29,7 +29,8 @@ PresentTrace::PresentTrace()
     }
     out_ = std::make_unique<QTextStream>(file_.get());
     *out_ << "present_id,t_ms,new_frame,waited_slot,period_ms,tick_wake_ms,tick_recv_ms,draw_begin_ms,draw_submit_ms,"
-             "present_ret_ms,gpu_start_ms,gpu_end_ms,shown_ms,late_vb,base_vb,cause\n";
+             "present_ret_ms,gpu_start_ms,gpu_end_ms,shown_ms,late_vb,base_vb,cause,"
+             "tick_post_ms,gui_busy,gui_busy_ms,gui_child,gui_child_ms,gui_other_ms,draw_sync_ms,ui_flushed\n";
     t0Ns_ = mono_now_ns();
     enabled_ = true;
     qDebug().noquote() << QString("[present] Present ごとの記録: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
@@ -94,7 +95,8 @@ qint64 PresentTrace::readStamp(QOpenGLContext* ctx, unsigned& q, bool& pending)
 
 // ---- 1 回の描画 ----
 
-void PresentTrace::beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, bool waitedSlot)
+void PresentTrace::beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, qint64 tickPostNs,
+                             const GuiActivity::Blame& gui, bool waitedSlot)
 {
     if (!enabled_) return;
     if (drawing_) abandon(ctx);
@@ -103,9 +105,17 @@ void PresentTrace::beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tic
     cur_.beginNs = drawBeginNs;
     cur_.tickVbNs = tickVbNs;
     cur_.tickRecvNs = tickRecvNs;
+    cur_.tickPostNs = tickPostNs;
+    cur_.gui = gui;
+    cur_.uiFlushed = GuiActivity::takeUi();
     cur_.waitedSlot = waitedSlot;
     cur_.qs = stamp(ctx);
     drawing_ = true;
+}
+
+void PresentTrace::noteSynced()
+{
+    if (enabled_ && drawing_) cur_.syncedNs = mono_now_ns();
 }
 
 void PresentTrace::endDraw(QOpenGLContext* ctx)
@@ -225,7 +235,10 @@ void PresentTrace::write(const Rec& r)
           << num(rel(r.tickVbNs)) << ',' << num(rel(r.tickRecvNs)) << ',' << num(rel(r.beginNs)) << ','
           << num(rel(r.submitNs)) << ',' << num(rel(r.retNs)) << ','
           << num(rel(r.gpuStartNs)) << ',' << num(rel(r.gpuEndNs)) << ',' << num(rel(r.shownQpcNs)) << ','
-          << lateVb << ',' << base << ',' << cause << '\n';
+          << lateVb << ',' << base << ',' << cause << ','
+          << num(rel(r.tickPostNs)) << ',' << (r.gui.top ? r.gui.top : "-") << ',' << num(r.gui.topMs) << ','
+          << (r.gui.child ? r.gui.child : "-") << ',' << num(r.gui.childMs) << ',' << num(r.gui.otherMs) << ','
+          << num(rel(r.syncedNs)) << ',' << r.uiFlushed << '\n';
     if (++lines_ % 240 == 0) out_->flush();
 }
 

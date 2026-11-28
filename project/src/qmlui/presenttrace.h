@@ -21,6 +21,7 @@
 // ==============================================================
 
 #include "src/qmlui/dxgiswapchain.h"
+#include "src/qmlui/guiactivity.h"
 
 #include <QtGlobal>
 #include <QString>
@@ -40,8 +41,12 @@ public:
     bool enabled() const { return enabled_; }
 
     // 描く前（GL の文脈がカレント）。tickVbNs = この描画を起こした拍の時刻（VblankClock）、tickRecvNs = GUI がその拍を受けた時刻、
+    //   tickPostNs = VblankClock がその拍を送った時刻、gui = 送ってから受けるまで GUI スレッドを塞いでいた処理（GuiActivity）、
     //   waitedSlot = 拍のときに前の Present がまだ画面に入っておらず、空くまで待ってから描いた
-    void beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, bool waitedSlot);
+    void beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, qint64 tickPostNs,
+                   const GuiActivity::Blame& gui, bool waitedSlot);
+    // Qt Quick の sync（QML の変更をシーングラフへ写す）が終わった（描く CPU の時間のうち、どこが長いかを分ける）
+    void noteSynced();
     // 描画のコマンドを出し終えた（GL の文脈がカレント。glFlush の前）
     void endDraw(QOpenGLContext* ctx);
     // Present が返った。presentId = DXGI の present の番号、newFrame = 新しい映像のコマを運んだ
@@ -60,6 +65,9 @@ private:
         unsigned presentId = 0;
         bool     newFrame = false, waitedSlot = false, presentedOk = false;
         qint64   tickVbNs = 0, tickRecvNs = 0, beginNs = 0, submitNs = 0, retNs = 0;
+        qint64   tickPostNs = 0, syncedNs = 0;
+        int      uiFlushed = 0;            // この描画が写した UI の定期更新（GuiActivity::takeUi）
+        GuiActivity::Blame gui;
         unsigned qs = 0, qe = 0;           // GL のタイムスタンプのクエリ（描画の始まり・終わり）
         qint64   gpuStartNs = -1, gpuEndNs = -1;
         qint64   shownQpcNs = 0;           // 画面に出た vblank の時刻（0 = まだ分からない）

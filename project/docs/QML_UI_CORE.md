@@ -101,7 +101,7 @@ flowchart LR
     end
     VC[VblankClock<br/>WaitForVBlank]
     VC -->|拍（onVblankTick。Queued）| VE
-    VE -->|vblankDrawIssued・backFreed・framePresented| PC
+    VE -->|vblankDrawIssued・drawIssued・backFreed・framePresented| PC
     subgraph DT[デコードスレッド]
         D[decode_thread<br/>nvgpudecode / cpudecode / avidecode]
     end
@@ -126,9 +126,10 @@ flowchart LR
 - **デコードスレッド**: ファイルごとに作る（`start_decode_thread`）。受け渡しのハンドシェイクは `DECODE_CORE.md` 3.2。
 - **fps_thread**: 目標 fps（素材の fps × 再生速度）で `processFrame` を叩く。エンコード中は切り離す（`set_fps_driving(false)`）。
 - **info_thread**: GPU ごとの使用率（NVML ＋ PDH）を `g_GPUInfo` に書く。PlayerController が 0.5 秒ごと（`infoTimer_`）に読んで `infoChanged`。
-- 性能 HUD は 0.25 秒ごと（`perfTimer_`）に `PerfMeter::take` → `perfChanged`。
+- 性能 HUD は 0.5 秒ごと（`perfTimer_`。以前は 0.25 秒）に `PerfMeter::take` → `perfChanged`。
 - 動画情報の推移グラフの記録は 1 秒ごとの `infoSampleTick`（`infoChanged` の 2 回に 1 回。以前は InfoPanel の QML の Timer）。
-- 再生中（表示のペースの最中）はこの 3 つの通知をコマが画面に入った直後に寄せる（`DECODE_CORE.md` 3.6）。映像のタイミングに UI の処理を重ねないため。
+- 再生中（表示のペースの最中）はこの 3 つの通知（と性能 HUD の集計）を拍の描画を積んだ直後に寄せる（`VideoEngine::drawIssued`。`DECODE_CORE.md` 3.6）。
+  映像のタイミング（拍の受け取り・描画）に UI の処理を重ねないため。
 
 ### 2.3 C++（`src/qmlui/`）
 
@@ -176,7 +177,7 @@ flowchart LR
 | PeakingParams | ソーベル（エッジのみ / ピーキング） |
 | CompareParams / ChannelParams / TileSeamParams / EyedropperParams / ZebraParams | 表示ツール |
 | EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
-| Sparkline | 推移グラフ（動画情報・性能 HUD・エンコード設定で共用）。中身は C++ の `SparklineItem`（`CudaViewer`）。Canvas は使わない（8 節） |
+| Sparkline | 推移グラフ（動画情報・性能 HUD・エンコード設定で共用）。中身は C++ の `SparklineItem`（`CudaViewer`）。Canvas は使わない（8 節）。点は `values` に丸ごと渡すか、`append` で新しい点だけ足す（性能 HUD。最大は `peak`） |
 | MiniSlider / NumberSpin / ValueRow / Segmented / Select / ColorSwatches / ToggleSwitch / Icon / IconButton / ChipButton / AppMenu / AppMenuSeparator | 共通部品 |
 | Theme | 色・フォント定数（シングルトン）。`seamColors` は C++ の `kSeamColors` と同じ順 |
 
@@ -265,13 +266,13 @@ flowchart LR
 
 ### 4.4 性能 HUD（PerfHud.qml / PerfMeter。Ctrl+Shift+P・表示トグル「性能」）
 
-- 映像の左下。段ごとの時間（直近 0.25 秒の平均・最大 ms）と受け取り間隔（upload の間隔）の推移（直近 300 フレーム、破線 = 持ち時間）、NVDEC 使用率。
+- 映像の左下。段ごとの時間（直近 0.5 秒の平均・最大 ms）と受け取り間隔（upload の間隔）の推移（直近 300 フレーム、破線 = 持ち時間）、NVDEC 使用率。
 - 「表示（画面に出たフレーム）」: 表示間隔（画面に入った合図の間隔）・upload→表示・表示間隔のばらつき σ（持ち時間の 10% 超で橙、25% 超で赤）・
   出なかったコマの累計（番号の飛び、うち表に入る前に上書きした枚数 / 表示した枚数。ファイルごと）と表示間隔の推移。
   受け取り間隔が一定でも表示間隔がばらつけばカクついて見える。測り方は `IMG_PROCESS_CORE.md` 13.1（CSV ログもそこ）。
 - 段と測り方は `IMG_PROCESS_CORE.md` 13 節。デコード = `decode_thread::decode_time_ms`（`get_decode_image` の実時間）。
   GPU の結果は 4 フレームのリングで待たずに回収。
-- `PlayerController::perf` は 0.25 秒ごと。持ち時間 = 1000 / (fps × 再生速度)。ON/OFF は ini `Info/perf_hud`。
+- `PlayerController::perf` は 0.5 秒ごと。持ち時間 = 1000 / (fps × 再生速度)。ON/OFF は ini `Info/perf_hud`。
   更新は安定して順方向に再生している間（`render_active_` かつ逆再生でない）だけ。シーク・コマ送り・一時停止・逆再生の間は直前の値のまま
   （`frozen`、見出しに「停止中 ·」）。ファイルを閉じたら消す。
 - デコードの時間は「待ち」（NVDEC は先読みで並行）なので限界は分からない。NVDEC の使用率と基数から上限 fps の目安を出す。
