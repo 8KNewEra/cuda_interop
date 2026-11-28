@@ -8,6 +8,7 @@
 //   部品（それぞれの責任はヘッダーの冒頭）:
 //     ・DxgiSwapChain      … D3D11 とスワップチェーン（待ち行列 1 枚・待機ハンドル）、描く先の canvas、Present
 //     ・GlDxInterop        … canvas を GL のテクスチャとして使う（WGL_NV_DX_interop2）
+//     ・DrawOrderFence     … 描画の後に合図を積み、次のコマの CUDA の仕事にそれを GPU で待たせる（描画と処理の順番）
 //     ・QuickInputForwarder… 見える窓の入力を見えない QQuickWindow へ渡す
 //     ・QQuickRenderControl… 見えない QQuickWindow を GL で canvas へ描く
 //     ・PresentTimeline    … どの present がどの vblank に出たか（表示の統計）。映像のコマが予定の vblank に出たかを engine が判定する
@@ -26,6 +27,7 @@
 
 #include "src/qmlui/dxgiswapchain.h"
 #include "src/qmlui/gldxinterop.h"
+#include "src/qmlui/draworderfence.h"
 #include "src/qmlui/presenttimeline.h"
 #include "src/qmlui/presenttrace.h"
 
@@ -95,6 +97,7 @@ private:
 
     DxgiSwapChain        swapChain_;
     GlDxInterop          interop_;
+    DrawOrderFence       drawOrder_;   // 描画と次のコマの処理の順番を GPU で決める（描画の後に合図。VideoEngine::upload が待つ）
     PresentTimeline      timeline_;
     PresentTrace         trace_;
     QOpenGLContext*      ctx_ = nullptr;

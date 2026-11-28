@@ -71,6 +71,8 @@ class QFile;
 class QTextStream;
 class QQuickWindow;
 class PresentTimeline;
+class DrawDoneWaiter;
+class DrawOrderFence;
 
 class VideoEngine : public QObject, protected QOpenGLFunctions_4_5_Core
 {
@@ -156,8 +158,14 @@ public:
     void onPresentShown(unsigned presentId, PresentTimeline* timeline);
     // 取りこぼしを表示の実績（PresentTimeline）で判定しているか（false = 表示の統計が取れない。Present の間隔から推測する）
     bool hasDisplayFeedback() const;
-    // この vblank の描画を Present した（PresentHost::renderFrame）。待っていた次のコマの処理を始めてよい（vblankDrawIssued）
+    // この vblank の描画を Present した（PresentHost::renderFrame）。その描画が GPU で終わったら、待っていた次のコマの処理を始めてよい
+    //   （vblankDrawIssued。描画の終わりは待つ専用のスレッド DrawDoneWaiter が見て、通ったらすぐ知らせる。onDrawDone）
     void notePresentIssued();
+    // 描画と次のコマの処理の順番を GPU で決める（PresentHost が持つ DrawOrderFence を CUDA に読み込む）。
+    //   読み込めたら、upload は次のコマの CUDA の仕事の前に、最後に積んだ描画の合図を GPU で待つ。CPU は描画の終わりを待たない。
+    //   読み込めなければ CPU が描画の終わりを待つ（DrawDoneWaiter）。detach は PresentHost が消える前に
+    void attachDrawOrder(DrawOrderFence* fence);
+    void detachDrawOrder();
     // QQuickWindow::afterRendering（Present の直前）から: 描き終えたフェンス（displayDoneFence_）を張り、Present の時間を測る起点を記録する
     void noteAfterRendering(QQuickWindow* w);
     // QQuickWindow::beforeRendering から（計測: 描画が GPU で始まった時刻）
@@ -174,6 +182,12 @@ public:
     // 実際の vblank の格子。vbNs = 直近の vblank の時刻（mono_now_ns と同じ物差し）、perNs = 周期。取れなければ false
     bool   vblankGrid(qint64& vbNs, double& perNs) const;   // ウィンドウのモニター（VblankClock）→ 測れなければ DWM
     // 次のコマを書く組がある（裏・空き・まだ作っていない組のどれか）。無いうちに upload すると、まだ出ていない一番古いコマを上書きする
+    // 次のコマを upload してはいけない（PlayerController::tryPresent。終われば・次の拍で vblankDrawIssued が来る）:
+    //   ・この vblank の拍で描画を頼み、その描画をまだ積んでいない（GPU で順番を決めるとき）・GPU で終わっていない（決められないとき）
+    //   ・拍の最中に、処理済みでまだ描いていないコマがある（それを描く拍がまだ来ていない・GUI スレッドに届いていない）。
+    //     その前に upload すると、次のコマの変換・処理がそのコマの描画の前に GPU で走る（拍が GUI に届く前に、データが揃った
+    //     見直し・裏が空いた知らせから upload したコマが、描画の GPU が遅れたコマ（B）の 99% だった。2026-11-29）
+    bool   drawPending() const { return awaitingPresent_ || (heartbeat_ && !ready_.empty()); }
     bool   backFree() const { return fbo != 0 || !spare_.empty() || slotsMade_ < ringSize_; }
     int    ringSize() const { return ringSize_; }       // 組の数（2〜4。ファイルを開いたときに決める）
     int    readyCount() const { return int(ready_.size()); }   // 処理済みで表を待つコマの数
@@ -211,6 +225,12 @@ public:
     // 処理に要る時間（ms）: upload を始めてから、そのコマの GPU の処理が終わるまで（順番待ちを含む）。画面に出たコマの直近 64 枚の
     //   99 パーセンタイル。測れていなければ -1。表示のペースは、出す sync のこの時間前に upload する（PlayerController::tryPresent）
     double readySpanMs() const { return readySpan_.percentile(0.99, 16); }
+    // 1 コマに要る時間（ms）: 拍で描き始めてから次のコマを積んでよくなるまで（その拍の描画を積む。GPU で順番を決められないときは
+    //   描画が終わるまで）＋ そのコマの処理に要る時間（upload の始めから GPU の処理の終わり。描画を GPU で待つ分を含む）。
+    //   拍が GUI スレッドに届くまでの遅れは入れない（GUI スレッドが他の仕事で塞がった一時の遅れで、1 コマごとに掛かるものではない）。
+    //   表示の間隔 N は、これが N 周期に収まる一番小さい数（PlayerController::presentEveryVblanks）。
+    //   p = 0.9（上げる）・1.0 = 最大（下げる）。画面に出たコマの直近 64 枚。測れていなければ -1
+    double frameCycleMs(double p) const { return frameCycle_.percentile(p, 16); }
     // 映像を出すウィンドウ（PresentHost の見えない QQuickWindow。qmlapp.cpp が渡す）
     void   setPresentWindow(QQuickWindow* w);   // kickPresent の UpdateRequest の宛先。拍の間の UpdateRequest をここで止める
     // 拍（表示のペースの最中だけ）: ウィンドウの UpdateRequest を止め、vblank の拍で必要なときだけ描く（onVblankTick）
@@ -455,6 +475,7 @@ private:
         quint64 serial   = 0;    // frame_serial_（0 = なし）
         int     frameNo  = -1;
         qint64  uploadNs = -1;   // upload の先頭（一時停止中の描き直しは描いた時刻）
+        qint64  releaseOffNs = -1;   // その upload の前に描いた拍で、描画を頼んでから次のコマを積んでよくなるまで（frameCycleMs）
         qint64  tickNs = 0, decodeBeginNs = 0, emitNs = 0, recvNs = 0;   // VideoFrame の t_*（0 = なし）
         int     paced = 0;                                              // VideoFrame::paced
         qint64  wakePlanNs = 0, wakeNs = 0; int pendWaits = 0;          // VideoFrame::t_wake_plan_ns / t_wake_ns / pend_waits
@@ -533,7 +554,19 @@ private:
     bool   inKick_ = false;            // kickPresent が送った UpdateRequest（止めない）
     bool   deferredUpdate_ = false;    // 拍の間に止めた UI の更新がある（holdUiRender・eventFilter）
     int    kicks_ = 0;
-    bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、まだ Present していない（vblankDrawIssued を待たせている）
+    bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、その描画がまだ GPU で終わっていない（vblankDrawIssued を待たせている）
+    GLsync drawDoneWaitFence_ = nullptr;   // その描画の終わりのフェンス（displayDoneFence_ の写し。比べるだけで消さない）
+    QTimer* drawDoneTimer_ = nullptr;      // その終わりを 1ms ごとに見直す（pollDrawDone。DrawDoneWaiter が使えないときだけ）
+    void   pollDrawDone();
+    DrawDoneWaiter* drawDoneWaiter_ = nullptr;   // 描画の終わりを待つ専用のスレッド（通ったら onDrawDone。GPU で順番を決められないとき）
+    DrawOrderFence* drawOrder_ = nullptr;        // 描画の合図（PresentHost のもの）
+    cudaExternalSemaphore_t drawOrderSem_ = nullptr;   // それを CUDA に読み込んだもの（あれば GPU で順番を決める）
+    GLsync drawWaitFence_ = nullptr;   // DrawDoneWaiter に渡すフェンス（noteAfterRendering が描画の終わりに張る。渡したらそちらのもの）
+    quint64 drawWaitToken_ = 0;        // 拍で描画を頼むたびに進める。古い拍の知らせ（onDrawDone）を捨てる
+    qint64 drawKickNs_ = 0;            // 拍で描画を頼んだ時刻（onVblankTick → kickPresent。frameCycleMs の起点）
+    qint64 drawReleaseOffNs_ = -1;     // 最後に描いた拍で、描画を頼んでから次のコマを積んでよくなるまで（releaseAfterDraw。frameCycleMs）
+    void   releaseAfterDraw();         // この拍の描画の後: 次のコマを積んでよい（vblankDrawIssued）
+    void   onDrawDone(quint64 token, qint64 doneNs);
     int    ticksSinceDraw_ = 0;        // 最後に描画を頼んでから何 vblank 経ったか（UI だけの更新をまとめる。onVblankTick）
     double diagTargetFps_ = 0, diagCapFps_ = 0;
     bool   diagOver_ = false;
@@ -542,6 +575,7 @@ private:
     RecentSamples<32> gpuWork_;       // 1 コマの GPU の仕事（gpuWorkMs）
     RecentSamples<64> renderGpu_;     // 1 回の描画の GPU の時間（renderGpuMs）
     RecentSamples<64> readySpan_;     // 処理に要る時間（readySpanMs）
+    RecentSamples<64> frameCycle_;    // 1 コマに要る時間（frameCycleMs）
     // 表示の実績（自前の表示のときだけ。onPresentShown）
     PresentTimeline* timeline_ = nullptr;
     unsigned shownPresentId_ = 0;      // onPresentShown で受けた present の番号（recordShownFrame が onFrameShown へ渡す）

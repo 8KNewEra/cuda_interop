@@ -9,6 +9,7 @@ QT += openglwidgets
 LIBS += -lopengl32
 win32: LIBS += -lpdh      # GPU の 3D 使用率（info_thread）
 win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp）
+win32: LIBS += -ld3d12          # 描画と処理の順番を決める共有フェンス（draworderfence.cpp）
 win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine.cpp の表示の計測。DwmGetCompositionTimingInfo）
 
 # ---- 外部ライブラリ（すべて 3rdparty/ に同梱）----
@@ -94,6 +95,8 @@ SOURCES += \
     $$PWD/src/qmlui/dxgiswapchain.cpp \
     $$PWD/src/qmlui/presenttimeline.cpp \
     $$PWD/src/qmlui/presenttrace.cpp \
+    $$PWD/src/qmlui/drawdonewaiter.cpp \
+    $$PWD/src/qmlui/draworderfence.cpp \
     $$PWD/src/qmlui/gldxinterop.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
@@ -142,6 +145,8 @@ HEADERS += \
     $$PWD/src/qmlui/dxgiswapchain.h \
     $$PWD/src/qmlui/presenttimeline.h \
     $$PWD/src/qmlui/presenttrace.h \
+    $$PWD/src/qmlui/drawdonewaiter.h \
+    $$PWD/src/qmlui/draworderfence.h \
     $$PWD/src/qmlui/gldxinterop.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \

@@ -78,6 +78,8 @@ PresentHost::~PresentHost()
     if (ctx_ && surface_) ctx_->makeCurrent(surface_);
     delete rc_;  rc_ = nullptr;
     delete qw_;  qw_ = nullptr;
+    if (VideoEngine* eng = VideoEngine::instance()) eng->detachDrawOrder();   // engine が読み込んだフェンスを先に外す
+    drawOrder_.destroy(ctx_);   // GL の文脈がカレントのうちに
     interop_.close();       // GL の文脈がカレントのうちに
     if (ctx_) ctx_->doneCurrent();
     delete surface_; surface_ = nullptr;
@@ -94,6 +96,17 @@ bool PresentHost::initialize(QString* error)
                            g_vsync_swap_interval > 0, pixelSize(), error))
         return false;
     if (!interop_.open(ctx_, swapChain_.device(), error)) return false;
+    // 描画と次のコマの処理の順番を GPU で決める（DrawOrderFence）。検証用: CUDA_VIEWER_DRAW_ORDER=cpu で CPU が描画の終わりを待つ
+    if (qgetenv("CUDA_VIEWER_DRAW_ORDER") == "cpu") {
+        qDebug() << "[present] 描画の順番: CPU が描画の終わりを待つ（CUDA_VIEWER_DRAW_ORDER=cpu）";
+    } else {
+        QString why;
+        if (drawOrder_.create(ctx_, GlDxInterop::glAdapterLuid(ctx_), &why)) {
+            if (VideoEngine* eng = VideoEngine::instance()) eng->attachDrawOrder(&drawOrder_);   // 結果は engine がログに出す
+        } else {
+            qWarning().noquote() << "[present] 描画の順番を GPU で決められない（CPU が描画の終わりを待つ）:" << why;
+        }
+    }
     if (!createQuick(error)) return false;
     if (!syncTargetSize()) { if (error) *error = "描く先のテクスチャを作れない"; return false; }
     startSlotNotifier();
@@ -321,6 +334,7 @@ bool PresentHost::drawScene()
     rc_->endFrame();
     ctx_->makeCurrent(surface_);
     trace_.endDraw(ctx_);   // 診断: 描画のコマンドの終わり（endFrame で GL に出た後）
+    drawOrder_.signalAfterDraw();   // この描画の後に合図（次のコマの CUDA の仕事が GPU で待つ。VideoEngine::upload）
     ctx_->functions()->glFlush();
     interop_.unlock();   // ここで D3D11 側に戻る
     return true;

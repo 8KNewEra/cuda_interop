@@ -1233,25 +1233,25 @@ bool PlayerController::updatePacing()
 
 // ==============================================================
 // 表示の間隔（何 vblank ごとに出すか。docs/IMG_PROCESS_CORE.md）
-//   決め方: 表示用 GPU が N 周期でこなせる仕事に、1 コマの仕事が収まる一番小さい N。
-//     1 コマの GPU の仕事 C ＋ 描画（出すコマの 1 回。VideoEngine::renderGpuMs = R）≦ N 周期。
-//     C = 変換＋処理（VideoEngine::gpuWorkMs）。決め打ちの余裕は足さない。どれも直近の 9 割の値。
-//     展開（別 GPU から圧縮して送ったタイルを表示用 GPU で戻す。expandMs_）は入れない: デコーダが測る値は別 GPU の圧縮の終わりを
-//     待つ時間などを含む経過時間で、入れると 16K の 4 倍速で 3〜4.5ms と出て間隔が 3〜4 に上がり、60〜90fps に落ちた。
-//     展開の負荷は、出ないコマをデコーダが捨てる（出せる速さより速い再生）ことで減らす
-//   順番待ち（前のコマが表に入るのを待ってから処理する・処理の順番が回ってくるまで）はここに入れない。処理済みのコマを置く組が
-//   3 つ以上あれば（VideoEngine の輪）、前のコマが表に入る前に次のコマを処理しておけるので、順番待ちは出す sync の何周期前に
-//   upload するか（tryPresent。VideoEngine::readySpanMs）で吸収する。
-//   足りなければ処理が予定の sync に間に合わず表に入るのが遅れるので、それを見てすぐ 1 つ上げる（notePresentMiss。
-//   表示側の遅れ = 表に入った後に vblank を取りこぼしたのは、間隔を広げても直らないので上げない）。
-//   上げるのはすぐ。下げるのは下げてよい状態が presentLowerWaitNs_（初め 1 秒）続いてから（下げるのは試し: noteIntervalRaise）。
-//   遅れて上げた分は 1 つずつ戻す。測り値が 2 つ以上下がった（画像処理を外した等。境目の揺れではない）ときは初めの 1 秒で測り値まで下げる。
-//   以前の経緯: 「間に合えば出す」だけでは、16K のガウシアン 9x9 ＋ 平均化 9x9（GPU の仕事 約 34ms）で 2 vblank と 3 vblank の間隔が
-//   不規則に入れ替わって映像ががくがくした。「GPU の仕事 ＋ 1ms が N 周期の 9 割に収まる」は、決め打ちの余裕のせいで 240Hz（1 周期
-//   4.17ms）では GPU の仕事 2.3〜2.9ms が 1 と 2 の境目になり 122fps。「裏が空いてから処理が終わるまで（順番待ちを含む）」は、
-//   組が 2 つ（表と裏）の作りでは正しかったが、順番待ちで 5ms かかり 120fps だった。16K の 4 倍速では 1 と 2 を 1〜1.5 秒ごとに
-//   行き来した（2 では GPU が空いて軽く見え 1 に下げ、1 では取り合いで重く見え 2 に上げる。下げるまでの間を倍にしていく
-//   noteIntervalRaise で、境目の行き来を抑える）
+//   決め方: 1 コマに要る時間（VideoEngine::frameCycleMs）が N 周期に収まる一番小さい N。決め打ちの余裕は足さない。
+//     1 コマに要る時間 = 拍で描き始めてから次のコマを積んでよくなるまで（その拍の描画を積む）＋ そのコマの処理に要る時間
+//     （upload の始めから GPU の処理の終わり。描画を GPU で待つ分を含む）。次のコマは前のコマの描画の後でないと処理しない
+//     （描画と処理の順番は GPU で決める。DrawOrderFence）ので、これより短い間隔では次のコマが表に入れない。
+//     上げるのは 9 割の値（ほかの測り値と同じ）が収まらないとき（すぐ）、下げるのは直近の最大が 1 つ下に収まるとき（下げてよい状態が
+//     presentLowerWaitNs_ 続いてから）。上げる・下げるで見る値が違うので、境目で行き来しない。
+//     一時の遅れ（GUI スレッドが塞がって拍が遅れて届く・描画の CPU が一度だけ長い。約 1% のコマ）は上げる理由にしない: 間隔を
+//     広げても一時の遅れはなくならず、そのコマが 1 つ遅れるだけで済む。99 パーセンタイル（直近 64 枚の上から 2 番目）で上げていた
+//     頃は、それだけで 2 → 3 に上がっては戻るのを繰り返し、表示が 80〜110fps に落ちた（2026-11-29）。
+//     処理が予定の sync に間に合わなかったコマがあれば、それでもすぐ 1 つ上げる（notePresentMiss）。
+//   測れるまで（ファイルを開いた直後）は 1 コマの GPU の仕事 ＋ 描画（gpuWorkMs ＋ renderGpuMs）で決める。
+//   以前の経緯: 1 コマの GPU の仕事 ＋ 描画 で決めていた頃は、描画の後に処理する（直列）ことが入っておらず、240Hz・16K の 4 倍速で
+//   3.5ms（1 周期 4.17ms に収まる）から N = 1 を選んだが、実際は拍から描画を積むまで約 2.1ms ＋ 処理に要る時間 約 4.2ms で 1 周期に
+//   収まらず、1・2・3 vblank の間隔が混ざって 127〜135fps・再生は約 3.5 倍に落ちた（2026-11-29）。その頃は下げすぎを、
+//   表示用 GPU の 3D 使用率（PDH）を今の間隔の倍にして 100% を超えるなら下げない、で止めていた（ドライバ・GPU で意味の違う値で、
+//   始めの使用率しだいで N = 1 に落ちたまま戻らなかった）。
+//   それより前の経緯: 「間に合えば出す」だけでは、16K のガウシアン 9x9 ＋ 平均化 9x9（GPU の仕事 約 34ms）で 2 vblank と 3 vblank の
+//   間隔が不規則に入れ替わって映像ががくがくした。「GPU の仕事 ＋ 1ms が N 周期の 9 割に収まる」は決め打ちの余裕のせいで 240Hz の
+//   境目が 2.3〜2.9ms になり 122fps
 // ==============================================================
 
 // 表示用 GPU の情報（info_thread が書く。使用率は 1 秒ごと）
@@ -1275,71 +1275,54 @@ void PlayerController::noteIntervalRaise(qint64 now)
 int PlayerController::presentEveryVblanks(double perNs, qint64 now)
 {
     const double conv = engine_ ? engine_->gpuWorkMs() : -1.0;
-    const double expand = std::max(0.0, expandMs_.percentile(0.9, 8));   // 圧縮転送でなければ 0
+    const double expand = std::max(0.0, expandMs_.percentile(0.9, 8));   // 圧縮転送でなければ 0（ログだけ）
     const double draw = engine_ ? std::max(0.0, engine_->renderGpuMs()) : 0.0;
-    // 展開は数えない（ログだけ）: デコーダが測る展開の時間は、別 GPU の圧縮の終わりを待つ時間などを含む経過時間で、GPU の仕事ではない
-    //   （16K の 4 倍速で 3〜4.5ms と出て、間隔が 3〜4 に上がり 60〜90fps に落ちた。性能表示の展開は約 1.6ms）
-    const double work = conv;
+    const double cycUp  = engine_ ? engine_->frameCycleMs(0.9) : -1.0;    // 上げる: 9 割の値（ほかの測り値と同じ）
+    const double cycMax = engine_ ? engine_->frameCycleMs(1.0) : -1.0;    // 下げる: 最大
     const double perMs = perNs / 1e6;
-    // N 周期に描画は出すコマの 1 回（同じ絵の描き直しはしない。VideoEngine::onVblankTick）
-    //   上限は置かない（1 コマの仕事は gpuWork_ が 200ms で頭打ち）。以前は 6 で止めていたので、240Hz で 1 コマ約 35ms の処理
-    //   （要るのは 9）が 6 vblank（25ms）ごとの予定のまま、処理が次々に重なって（前のコマの処理の後ろに並ぶ）処理に要る時間が
-    //   約 80ms に延び、表示は 9〜16 vblank ごとにばらついて 24fps・取りこぼし 10 秒で約 100 回だった（60Hz の同じ処理は 3 vblank
-    //   ごと = 50ms で取りこぼし 0）。モニターの周期が短いほど同じ仕事に要る N は大きくなる
-    const int need = (work > 0 && perMs > 0) ? (std::max)(1, int(std::ceil((work + draw) / perMs))) : 1;
-    const QString measured = QString("1 コマの変換と処理 %1ms・描画 %2ms（展開 %3ms は数えない）")
-                             .arg(conv, 0, 'f', 2).arg(draw, 0, 'f', 2).arg(expand, 0, 'f', 2);
+    // 上限は置かない（1 コマに要る時間は 200ms で頭打ち）。以前は 6 で止めていて、240Hz で 1 コマ約 35ms の処理（要るのは 9）が
+    //   6 vblank ごとの予定のまま処理が重なり、表示が 9〜16 vblank ごとにばらついて 24fps だった。モニターの周期が短いほど N は大きくなる
+    auto vblanksFor = [&](double ms) { return (ms > 0 && perMs > 0) ? (std::max)(1, int(std::ceil(ms / perMs))) : 1; };
+    int needUp, needDown;
+    QString measured;
+    if (cycUp > 0 && cycMax > 0) {
+        needUp   = vblanksFor(cycUp);
+        needDown = vblanksFor(cycMax);
+        measured = QString("1 コマに要る時間 %1ms（最大 %2ms）・変換と処理 %3ms・描画 %4ms")
+                   .arg(cycUp, 0, 'f', 2).arg(cycMax, 0, 'f', 2).arg(conv, 0, 'f', 2).arg(draw, 0, 'f', 2);
+    } else {
+        // 測れるまで: 1 コマの GPU の仕事 ＋ 描画（展開は数えない: デコーダが測る値は別 GPU の圧縮の終わりを待つ時間を含む）
+        needUp = needDown = conv > 0 ? vblanksFor(conv + draw) : 1;
+        measured = QString("まだ 1 コマに要る時間が測れていない。変換と処理 %1ms・描画 %2ms（展開 %3ms は数えない）")
+                   .arg(conv, 0, 'f', 2).arg(draw, 0, 'f', 2).arg(expand, 0, 'f', 2);
+    }
     // 下げた後、待った長さだけ上げずに済んだ: 境目ではなかったので待つ長さを初めに戻す
     if (presentLoweredAtNs_ > 0 && now - presentLoweredAtNs_ >= presentLowerWaitNs_) {
         presentLowerWaitNs_ = kLowerWaitMinNs;
         presentLoweredAtNs_ = 0;
     }
     const int n = presentEveryN_;
-    if (need > n) {
+    if (needUp > n) {
         noteIntervalRaise(now);
-        setPresentInterval(need, measured, true);
-    } else if (need < n) {
-        // 遅れて上げた分を戻すのは試し（1 コマの重さは変わっていない）: 1 つずつ。測り値が 2 つ以上下がった（画像処理を外した等）なら
-        //   重さが変わったので、初めの 1 秒で測り値まで下げる（処理を外したのに戻るのが遅いことがない）
-        const bool bigDrop = need <= n - 2;
+        setPresentInterval(needUp, measured, true);
+    } else if (needDown < n) {
+        // 遅れて上げた分を戻すのは試し: 1 つずつ。最大が 2 つ以上下に収まる（画像処理を外した等）なら重さが変わったので、
+        //   初めの 1 秒でそこまで下げる（処理を外したのに戻るのが遅いことがない）
+        const bool bigDrop = needDown <= n - 2;
         const bool trial = presentMissRaised_ && !bigDrop;
         const qint64 wait = bigDrop ? kLowerWaitMinNs : presentLowerWaitNs_;
-        const int target = trial ? n - 1 : need;
-        // 表示用 GPU の空き: 下げると出すコマが n / target 倍になり、表示用 GPU の仕事（変換・処理・描画・展開・画面合成）もほぼ
-        //   その倍になる。今の使用率（3D。タスクマネージャーと同じ値）をその倍にして 100% を超えるなら下げない。
-        //   1 コマの仕事（上の need）は今の間隔で GPU が空いているときに測った値なので、下げたときの取り合いが入らず軽く見える。
-        //   それだけで下げていた頃は、240Hz・16K の 4 倍速（2 vblank ごとで 3D 70〜78%）で 1 に下げては 0.04〜0.15 秒で 2 に戻し、
-        //   その試しと前後 1.5 秒で遅れたコマが 26%（全体の遅れの約 4 割）だった（Present ごとの記録。2026-11-29）。
-        //   測り値が 2 つ以上下がった（画像処理を外した等）ときは、今の使用率が重い処理のときの値なので見ない
-        bool gpuRoom = true;
-        int  use3d = -1;
-        if (!bigDrop) {
-            if (const GPUInfo* g = displayGpuInfo(); g && g->Graphics3D_Usage >= 0) {
-                use3d = g->Graphics3D_Usage;
-                gpuRoom = use3d * n < 100 * target;
-            }
-        }
-        if (!gpuRoom) {
-            presentLowerSinceNs_ = 0;
-            if (!presentLowerBlocked_) {
-                presentLowerBlocked_ = true;
-                qDebug().noquote() << QString("[pacing] 表示の間隔: %1 → %2 vblank ごとに下げない（%3 が %4 周期に収まるが、表示用 GPU の 3D %5% が"
-                                              "約 %6% になる）")
-                                      .arg(n).arg(target).arg(measured).arg(need).arg(use3d).arg(use3d * n / target);
-            }
-        } else if (presentLowerSinceNs_ == 0) {
-            presentLowerBlocked_ = false;
+        const int target = trial ? n - 1 : needDown;
+        if (presentLowerSinceNs_ == 0) {
             presentLowerSinceNs_ = now;
         } else if (now - presentLowerSinceNs_ >= wait) {
-            setPresentInterval(target, QString("%1 が %2 周期に収まる%3").arg(measured).arg(need)
+            setPresentInterval(target, QString("%1 が %2 周期に収まる%3").arg(measured).arg(needDown)
                                            .arg(trial ? "。遅れて上げた分を 1 つ戻して試す" : ""),
                                bigDrop);
-            if (trial && target > need) presentMissRaised_ = true;   // まだ遅れて上げた分が残っている
+            if (trial && target > needDown) presentMissRaised_ = true;   // まだ遅れて上げた分が残っている
             presentLoweredAtNs_ = now;
         }
     } else {
         presentLowerSinceNs_ = 0;
-        presentLowerBlocked_ = false;
     }
     return presentEveryN_;
 }
@@ -1544,7 +1527,12 @@ void PlayerController::tryPresent(bool force)
     //   リフレッシュより速い再生では、待つ間に届いたもっと新しいコマを出せる。
     //   G == gMin なら今すぐ（gMin の sync は「今 ＋ 処理に要る時間」より後なので、時刻で比べると必ず待つことになり、
     //   ずっと先送りして映像が止まった）。以前は処理を始める時刻をタイマーで待っていて、描画と処理の積む順は決まっていなかった
-    if (!force && G > gMin) {
+    //   描画を待つあいだ（VideoEngine::drawPending: この拍の描画がまだ GPU で終わっていない・処理済みでまだ描いていないコマがある）も、
+    //   G == gMin でも待つ。ここへは vblankDrawIssued の知らせだけでなく、裏が空いた（backFreed）・データが揃った（1ms おきの見直し）
+    //   でも来るため。その前に upload すると、次のコマの変換・展開・処理が描画の前に GPU で走る（Present ごとの記録で、描画の GPU が
+    //   遅れたコマ（B）の 99% が次のコマの upload を描画の前に始めていた。間に合ったコマでは 0.6%。2026-11-29）。描画が終われば
+    //   すぐ vblankDrawIssued で戻り（描画の終わりは待つ専用のスレッドが見る）、出す sync（plannedGen_）はその sync が来ていなければそのまま使う
+    if (!force && (G > gMin || engine_->drawPending())) {
         plannedGen_ = G;
         return;
     }
@@ -1722,13 +1710,14 @@ void PlayerController::notePacingSummary(qint64 presentNs, int missCls, double s
                           .arg(engine_->takeKicks() / sec, 0, 'f', 1)
                           .arg(hz, 0, 'f', 2);
     // 同じ 10 秒: 表示の間隔とその測り値、処理済みのコマの組の数（減っていればファイルを開いたときのログに理由）
-    qDebug().noquote() << QString("[pacing] 10 秒: 表示の間隔 %1 vblank ごと%2（展開 %3ms・変換と処理 %4ms・描画 %5ms・処理に要る時間 %6ms）、"
-                                  "処理済みのコマの組 %7（処理済み %8 枚）、次に下げるまで %9 秒")
+    qDebug().noquote() << QString("[pacing] 10 秒: 表示の間隔 %1 vblank ごと%2（1 コマに要る時間 %10ms・最大 %11ms、展開 %3ms・変換と処理 %4ms・"
+                                  "描画 %5ms・処理に要る時間 %6ms）、処理済みのコマの組 %7（処理済み %8 枚）、次に下げるまで %9 秒")
                           .arg(presentEveryN_).arg(presentMissRaised_ ? "（処理の遅れで上げた）" : "")
                           .arg(expandMs_.percentile(0.9, 8), 0, 'f', 2)
                           .arg(engine_->gpuWorkMs(), 0, 'f', 2).arg(engine_->renderGpuMs(), 0, 'f', 2)
                           .arg(engine_->readySpanMs(), 0, 'f', 2)
-                          .arg(engine_->ringSize()).arg(engine_->readyCount()).arg(presentLowerWaitNs_ / 1e9, 0, 'f', 0);
+                          .arg(engine_->ringSize()).arg(engine_->readyCount()).arg(presentLowerWaitNs_ / 1e9, 0, 'f', 0)
+                          .arg(engine_->frameCycleMs(0.99), 0, 'f', 2).arg(engine_->frameCycleMs(1.0), 0, 'f', 2);
     // 同じ 10 秒: デコーダから届いたコマと、デコーダが送らずに捨てたコマ（届いたコマは表示用 GPU で展開・変換する）、
     //   表示用 GPU のクロック（最低と今）・下げている理由（0x1 = GPU が暇とドライバが判断）・エンジンごとの使用率（今）
     if (const GPUInfo* g = displayGpuInfo()) {

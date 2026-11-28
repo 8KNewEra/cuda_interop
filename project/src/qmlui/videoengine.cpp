@@ -11,6 +11,8 @@
 #include <QEvent>
 #include "src/qmlui/vblankclock.h"
 #include "src/qmlui/presenttimeline.h"
+#include "src/qmlui/drawdonewaiter.h"
+#include "src/qmlui/draworderfence.h"
 #include "src/main/gpuworklog.h"
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -108,6 +110,7 @@ VideoEngine::~VideoEngine()
     }
 
     if (interop_stream) { cudaStreamSynchronize(interop_stream); cudaStreamDestroy(interop_stream); interop_stream = nullptr; }
+    detachDrawOrder();
     if (pickEvent_) { cudaEventDestroy(pickEvent_); pickEvent_ = nullptr; }
     if (h_pick_)    { cudaFreeHost(h_pick_);        h_pick_ = nullptr; }
     if (encode_gl_event) { cudaEventDestroy(encode_gl_event); encode_gl_event = nullptr; }
@@ -119,9 +122,11 @@ VideoEngine::~VideoEngine()
 
     if (d_cudaScreenshot) { cudaFree(d_cudaScreenshot); d_cudaScreenshot = nullptr; }
 
+    if (drawDoneWaiter_) drawDoneWaiter_->stop();   // 待っているフェンスを消してから（共有のコンテキストが先に消えないように）
     if (current) {
         {
             QMutexLocker lock(&fenceMutex_);
+            if (drawWaitFence_)    { glDeleteSync(drawWaitFence_);    drawWaitFence_ = nullptr; }
             if (frameFence_)       { glDeleteSync(frameFence_);       frameFence_ = nullptr; }
             if (displayDoneFence_) { glDeleteSync(displayDoneFence_); displayDoneFence_ = nullptr; }
             if (backFreeFence_)    { glDeleteSync(backFreeFence_);    backFreeFence_ = nullptr; }
@@ -384,6 +389,16 @@ bool VideoEngine::initialize()
     releaseTimer_->setSingleShot(true);
     releaseTimer_->setTimerType(Qt::PreciseTimer);
     connect(releaseTimer_, &QTimer::timeout, this, [this] { if (frameDue()) kickPresent(); });
+    // この vblank の描画が GPU で終わるのを見直す（notePresentIssued）
+    drawDoneTimer_ = new QTimer(this);
+    drawDoneTimer_->setSingleShot(true);
+    drawDoneTimer_->setTimerType(Qt::PreciseTimer);
+    drawDoneTimer_->setInterval(1);
+    connect(drawDoneTimer_, &QTimer::timeout, this, [this] { pollDrawDone(); });
+    // 描画の終わりを待つ専用のスレッド（作れなければ上のタイマーで見る）
+    drawDoneWaiter_ = new DrawDoneWaiter(this);
+    if (drawDoneWaiter_->start(ctx_))
+        connect(drawDoneWaiter_, &DrawDoneWaiter::done, this, &VideoEngine::onDrawDone, Qt::QueuedConnection);
 
     fpsTimer.start();
     initialize_completed_flag = true;
@@ -518,11 +533,18 @@ void VideoEngine::noteAfterRendering(QQuickWindow* w)
     if (rsQe_) { f->glDeleteQueries(1, &rsQe_); rsQe_ = 0; }
     if (renderStampsOn_.load()) rsQe_ = renderStamp();   // 計測（CSV の rnd_*）: 描画の終わり
     GLsync s = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    // 拍で頼んだ描画: 描画の終わりを待つスレッドに渡すフェンスも張る（displayDoneFence_ は次の描画で消すので渡せない）
+    GLsync w2 = (heartbeat_ && awaitingPresent_ && !drawOrderSem_ && drawDoneWaiter_ && drawDoneWaiter_->running())
+                    ? f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : nullptr;
     f->glFlush();
     {
         QMutexLocker lock(&fenceMutex_);
         if (displayDoneFence_) f->glDeleteSync(displayDoneFence_);
         displayDoneFence_ = s;
+        if (w2) {
+            if (drawWaitFence_) f->glDeleteSync(drawWaitFence_);   // Present まで行かなかった描画の分
+            drawWaitFence_ = w2;
+        }
     }
     if (w) w->endExternalCommands();
 }
@@ -723,7 +745,11 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks)
     syncGen_.fetch_add(quint64(std::max(1, vblanks)));
     if (!heartbeat_) return;   // 表示のペースの外: 描くのは今までどおり（frameReady・UI の requestUpdate）
     // 前の拍の描画が Present まで行かなかった（待機ハンドルの合図を待っていた等）: 待たせたままにしない
-    if (std::exchange(awaitingPresent_, false)) emit vblankDrawIssued();
+    if (std::exchange(awaitingPresent_, false)) {
+        if (drawDoneTimer_) drawDoneTimer_->stop();
+        drawDoneWaitFence_ = nullptr;
+        emit vblankDrawIssued();
+    }
     ticksSinceDraw_ += std::max(1, vblanks);
     // UI だけの更新（コマ番号・性能表示など。コマを upload するたびに出る）は、次にコマを出す vblank の描画にまとめる。
     //   別の vblank で描くと、2 vblank ごとに出すときも描画が毎 vblank になっていた（Present 約 220 枚/秒）。
@@ -732,17 +758,118 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks)
     const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load() && ready_.empty();
     if (frameDue() || uiDue) {
         awaitingPresent_ = true;
+        ++drawWaitToken_;   // 前の拍の描画の知らせ（onDrawDone）はもう使わない
+        drawKickNs_ = mono_now_ns();
         kickPresent();   // 書く組が空いていればその場で描いて Present する（notePresentIssued）
     } else {
-        emit vblankDrawIssued();   // この vblank は描かない
+        // この vblank は描かない: すぐ次のコマを積んでよい。1 コマに要る時間には最後に描いた拍の遅れを使う（描かない拍から測ると、
+        //   描画を積むまでの分が入らず短く見え、1 つ下の間隔で収まると誤る）
+        emit vblankDrawIssued();
     }
 }
 
-// この vblank の描画を Present した（PresentHost::renderFrame）。次のコマの処理（upload）はこの後に GPU へ積む
-//   （PlayerController::tryPresent が vblankDrawIssued を待つ）。描画が処理の後ろに並んで vblank に遅れないように
+// この vblank の描画を Present した（PresentHost::renderFrame）。次のコマの処理（upload）は、この描画が GPU で終わってから積む
+//   （PlayerController::tryPresent が vblankDrawIssued を待つ）。
+//   積んだ順に GPU が動くとは限らない: 描画（PresentHost の GL）と次のコマの変換（CUDA）・処理（engine の GL）は別の文脈で、
+//   GPU はそれらを切り替えながら動かす。以前は Present の直後に次のコマを積んでいて、Present ごとの記録で遅れたコマ（B）の
+//   描画の前に、後から積んだ次のコマの変換 約 2.0ms・処理 約 0.7ms が GPU で先に走っていた（間に合ったコマでは 0.0ms）
 void VideoEngine::notePresentIssued()
 {
-    if (std::exchange(awaitingPresent_, false)) emit vblankDrawIssued();
+    if (!awaitingPresent_) return;
+    if (drawOrderSem_) {
+        // 順番は GPU が守る（次のコマの CUDA の仕事はこの描画の合図を待つ。upload）: 積んだらすぐ次のコマを積んでよい
+        releaseAfterDraw();
+        return;
+    }
+    if (drawDoneWaiter_ && drawDoneWaiter_->running()) {
+        GLsync w = nullptr;
+        {
+            QMutexLocker lock(&fenceMutex_);
+            w = std::exchange(drawWaitFence_, nullptr);
+        }
+        if (w) { drawDoneWaiter_->watch(w, drawWaitToken_); return; }   // 通ったら onDrawDone
+        // フェンスが無い（この拍の描画で張れなかった）: 下のタイマーで見る
+    }
+    {
+        QMutexLocker lock(&fenceMutex_);
+        drawDoneWaitFence_ = displayDoneFence_;   // この描画の終わり（noteAfterRendering）
+    }
+    pollDrawDone();
+}
+
+// この vblank の描画が GPU で終わったら vblankDrawIssued。まだなら 1ms 後に見直す（GUI スレッドは待たない）。
+//   次の描画が始まった（フェンスが替わった）・フェンスが無いときはすぐ。次の拍が来たらそこで出す（onVblankTick）
+void VideoEngine::pollDrawDone()
+{
+    if (!awaitingPresent_) return;
+    bool done = true;
+    {
+        QMutexLocker lock(&fenceMutex_);
+        const GLsync f = drawDoneWaitFence_;
+        if (f && f == displayDoneFence_) {
+            QOpenGLContext* cur = QOpenGLContext::currentContext();
+            if (!cur && makeCurrent()) cur = QOpenGLContext::currentContext();
+            if (cur) {
+                const GLenum st = cur->extraFunctions()->glClientWaitSync(f, 0, 0);
+                done = st == GL_ALREADY_SIGNALED || st == GL_CONDITION_SATISFIED || st == GL_WAIT_FAILED;
+            }
+        }
+    }
+    if (!done) { drawDoneTimer_->start(); return; }
+    drawDoneTimer_->stop();
+    drawDoneWaitFence_ = nullptr;
+    releaseAfterDraw();
+}
+
+// 描画の合図（DrawOrderFence。D3D12 の共有フェンス）を CUDA に読み込む。GUI スレッド（表示用 GPU がカレントの CUDA）
+void VideoEngine::attachDrawOrder(DrawOrderFence* fence)
+{
+    detachDrawOrder();
+    if (!fence || !fence->valid() || !fence->sharedHandle()) return;
+    cudaExternalSemaphoreHandleDesc d = {};
+    d.type = cudaExternalSemaphoreHandleTypeD3D12Fence;
+    d.handle.win32.handle = fence->sharedHandle();
+    cudaExternalSemaphore_t sem = nullptr;
+    const cudaError_t e = cudaImportExternalSemaphore(&sem, &d);
+    if (e != cudaSuccess) {
+        qWarning() << "[VideoEngine] 描画の順番を GPU で決められない（CUDA にフェンスを読み込めない:" << cudaGetErrorString(e)
+                   << "）。CPU が描画の終わりを待つ";
+        cudaGetLastError();
+        return;
+    }
+    drawOrder_ = fence;
+    drawOrderSem_ = sem;
+    qDebug() << "[VideoEngine] 描画の順番: GPU で決める（描画の後の合図を次のコマの CUDA が待つ。D3D12 の共有フェンス）";
+}
+
+void VideoEngine::detachDrawOrder()
+{
+    if (!drawOrderSem_) { drawOrder_ = nullptr; return; }
+    if (interop_stream) cudaStreamSynchronize(interop_stream);   // 待っている仕事が終わってから
+    cudaDestroyExternalSemaphore(drawOrderSem_);
+    drawOrderSem_ = nullptr;
+    drawOrder_ = nullptr;
+}
+
+// 描画の終わりを待つスレッドから: この拍の描画が GPU で終わった。古い拍の分（次の拍が先に来て出し済み）は捨てる
+void VideoEngine::onDrawDone(quint64 token, qint64 doneNs)
+{
+    (void)doneNs;
+    if (token != drawWaitToken_ || !awaitingPresent_) return;
+    if (drawDoneTimer_) drawDoneTimer_->stop();
+    drawDoneWaitFence_ = nullptr;
+    releaseAfterDraw();
+}
+
+// この拍の描画の後（GPU で順番を決めるときは積んだ後、決められないときは GPU で終わった後）: 次のコマを積んでよい。
+//   描画を頼んでからここまでを記録する（次のコマの 1 コマに要る時間 = これ ＋ 処理に要る時間。frameCycleMs）。
+//   起点は拍の vblank ではなく描画を頼んだ時刻: 拍が GUI スレッドに届くまでの遅れ（GUI スレッドが他の仕事で塞がった一時の遅れ。
+//   約 0.5% のコマで 2〜4ms）を入れると、それだけで 2 vblank ごとが 3 に上がり、表示が 80fps 台に落ちていた（2026-11-29）
+void VideoEngine::releaseAfterDraw()
+{
+    drawReleaseOffNs_ = drawKickNs_ > 0 ? std::max<qint64>(0, mono_now_ns() - drawKickNs_) : -1;
+    awaitingPresent_ = false;
+    emit vblankDrawIssued();
 }
 
 // 次の描画で表に入るコマがある = 出してよい sync・時刻を過ぎ、GPU の処理も終わっている（syncFront が選ぶ条件と同じ）。
@@ -939,6 +1066,13 @@ void VideoEngine::upload(const VideoFrame& Frame)
         if (Frame.decode_ready) {
             cudaStreamWaitEvent(interop_stream, Frame.decode_ready, 0);
         }
+        // 最後に積んだ表示の描画が GPU で終わるのを待つ（DrawOrderFence）。このコマの解凍・変換・処理が、その描画の前に
+        //   GPU で走らない（描画と処理は別の文脈で、GPU は積んだ順に動かすとは限らない）。下のデータが揃った時刻は描画を待った後
+        if (drawOrderSem_) {
+            cudaExternalSemaphoreWaitParams wp = {};
+            wp.params.fence.value = drawOrder_->lastSignaled();
+            cudaWaitExternalSemaphoresAsync(&drawOrderSem_, &wp, 1, interop_stream);
+        }
         // 計測（CSV の data_ready_ms / conv_done_ms）: 変換のストリームがここまで進んだ時刻 = コマのデータが揃った時刻を
         //   CPU のコールバックで記録する（コールバックの前後はストリームが止まるが、ずれは数十 µs）
         HostStamp* hs = &hostStamps_[(++uploadSeq_) % kHostStamps];
@@ -1022,6 +1156,7 @@ void VideoEngine::reset()
     gpuWork_.clear();
     renderGpu_.clear();
     readySpan_.clear();
+    frameCycle_.clear();
     lateFrames_ = 0;
     if (timeline_) timeline_->resetChain();
     dropAllReady();             // 処理済みのコマは出さない
@@ -1233,6 +1368,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     rendered_.serial   = frame_serial_;
     rendered_.frameNo  = Frame.FrameNo;
     rendered_.uploadNs = pendingUploadNs_ >= 0 ? pendingUploadNs_ : mono_now_ns();
+    rendered_.releaseOffNs = heartbeat_ ? drawReleaseOffNs_ : -1;   // 拍の外（ペースなし・一時停止）は 1 コマに要る時間に数えない
     pendingUploadNs_   = -1;
     rendered_.tickNs        = Frame.t_tick_ns;
     rendered_.decodeBeginNs = Frame.t_decode_begin_ns;
@@ -1396,7 +1532,10 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     if (procH.gpuEndNs > 0 && painted.uploadNs > 0) {
         const double ms = std::clamp((procH.gpuEndNs - painted.uploadNs) / 1e6, 0.0, 200.0);
         readyLat_.add(ms);
-        if (steady_ && lastPresentNs_ >= 0) readySpan_.add(ms);
+        if (steady_ && lastPresentNs_ >= 0) {
+            readySpan_.add(ms);
+            if (painted.releaseOffNs >= 0) frameCycle_.add(std::min(painted.releaseOffNs / 1e6 + ms, 200.0));
+        }
     }
     // 1 コマの GPU の仕事の時間 = 変換（CUDA。データが揃ってから変換が終わるまで）＋ GL の処理（フィルタ・ヒストグラム・表示の
     //   最終パス。GL タイムスタンプの始まりから終わり）。待ち時間は含まない（gpuWorkMs）
