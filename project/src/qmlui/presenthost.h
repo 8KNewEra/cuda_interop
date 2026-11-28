@@ -11,6 +11,7 @@
 //     ・QuickInputForwarder… 見える窓の入力を見えない QQuickWindow へ渡す
 //     ・QQuickRenderControl… 見えない QQuickWindow を GL で canvas へ描く
 //     ・PresentTimeline    … どの present がどの vblank に出たか（表示の統計）。映像のコマが予定の vblank に出たかを engine が判定する
+//     ・PresentTrace       … 診断（CUDA_VIEWER_PRESENT_TRACE）。Present ごとに、遅れたならどこで vblank を越えたか
 //
 //   なぜ: NVIDIA の OpenGL のウィンドウ表示（10bit）は、ドライバ内部の DXGI の待ち行列（3〜4 枚・アプリから制御できない）を
 //   通って出ていて、重い処理で表示の間隔が乱れ、UI の上に映像が出るちらつきもあった（docs/IMG_PROCESS_CORE.md 3.1）
@@ -26,6 +27,7 @@
 #include "src/qmlui/dxgiswapchain.h"
 #include "src/qmlui/gldxinterop.h"
 #include "src/qmlui/presenttimeline.h"
+#include "src/qmlui/presenttrace.h"
 
 #include <QWindow>
 #include <QPointer>
@@ -94,6 +96,7 @@ private:
     DxgiSwapChain        swapChain_;
     GlDxInterop          interop_;
     PresentTimeline      timeline_;
+    PresentTrace         trace_;
     QOpenGLContext*      ctx_ = nullptr;
     QOffscreenSurface*   surface_ = nullptr;
     QQuickRenderControl* rc_ = nullptr;
@@ -108,6 +111,10 @@ private:
     unsigned outstandingPresentId_ = 0; // その Present の番号（DXGI の present の数え方）
     bool dirty_ = true;                 // 前に描いた後に UI が変わった
     bool kickPending_ = false;          // engine の拍が描くように頼んだが、まだ描けていない（待ち行列が空くのを待つ）
+    // 診断（PresentTrace）: 描くように頼んだ拍の時刻（VblankClock）・GUI がその拍を受けた時刻・頼まれたときに描けず空きを待ったか
+    qint64 kickTickVbNs_ = 0, kickTickRecvNs_ = 0;
+    bool   kickWaitedSlot_ = false;
+    quint64 lastFrontSerial_ = 0;       // 前に描いたときの表のコマ（新しいコマを運んだ present か）
     bool renderPosted_ = false;
     bool sizeDirty_ = true;
     bool inRender_ = false;

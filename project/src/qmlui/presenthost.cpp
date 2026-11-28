@@ -211,10 +211,17 @@ void PresentHost::scheduleRender()
 // engine の拍: 描けるならその場で。描けなければ次の合図で
 void PresentHost::kick()
 {
+    if (!kickPending_) {
+        if (const VideoEngine* eng = VideoEngine::instance()) {
+            kickTickVbNs_ = eng->lastSyncNs();
+            kickTickRecvNs_ = eng->lastTickRecvNs();
+        }
+    }
     kickPending_ = true;
     dirty_ = true;
     noteWant();
     if (slotAvailable_ && !inRender_) renderFrame();
+    if (kickPending_) kickWaitedSlot_ = true;   // 描けなかった: 前の Present が画面に入るのを待つ（診断）
 }
 
 void PresentHost::onSlot()
@@ -254,7 +261,9 @@ void PresentHost::notifyEngineShown()
 // 表示の統計は「最後に画面に出た present」しか教えないので、取りこぼさないよう合図のたびと Present の直前に見る
 void PresentHost::sampleDisplayStats()
 {
-    timeline_.noteStats(swapChain_.stats());
+    const DxgiSwapChain::Stats s = swapChain_.stats();
+    timeline_.noteStats(s);
+    if (trace_.enabled() && ctx_ && ctx_->makeCurrent(surface_)) trace_.noteStats(ctx_, s);
 }
 
 // ==============================================================
@@ -270,9 +279,12 @@ void PresentHost::renderFrame()
     inRender_ = true;
     const qint64 t0 = mono_now_ns();
     sampleDisplayStats();
+    if (trace_.enabled() && ctx_->makeCurrent(surface_))   // 拍が頼んだ描画だけ、その拍から測る
+        trace_.beginDraw(ctx_, t0, kickPending_ ? kickTickVbNs_ : 0, kickPending_ ? kickTickRecvNs_ : 0, kickPending_ && kickWaitedSlot_);
     if (drawScene() && swapChain_.present()) {
         slotAvailable_ = false;
         kickPending_ = false;
+        kickWaitedSlot_ = false;
         presentOutstanding_ = true;
         outstandingPresentId_ = swapChain_.lastPresentCount();
         slotNotifier_->setEnabled(true);
@@ -281,9 +293,16 @@ void PresentHost::renderFrame()
         const qint64 t1 = mono_now_ns();
         renderMsMax_ = (std::max)(renderMsMax_, (t1 - t0) / 1e6);
         noteSlotToPresent(t1);
-        if (VideoEngine* eng = VideoEngine::instance()) eng->notePresentIssued();   // 次のコマの処理はこの描画の後に積む
+        VideoEngine* eng = VideoEngine::instance();
+        if (trace_.enabled()) {
+            const quint64 serial = eng ? eng->frontSerial() : 0;
+            trace_.presented(outstandingPresentId_, t1, serial != 0 && serial != lastFrontSerial_);
+            lastFrontSerial_ = serial;
+        }
+        if (eng) eng->notePresentIssued();   // 次のコマの処理はこの描画の後に積む
     } else {
         dirty_ = true;   // 次の機会にもう一度
+        if (trace_.enabled() && ctx_->makeCurrent(surface_)) trace_.abandon(ctx_);
     }
     inRender_ = false;
 }
@@ -301,6 +320,7 @@ bool PresentHost::drawScene()
     rc_->render();
     rc_->endFrame();
     ctx_->makeCurrent(surface_);
+    trace_.endDraw(ctx_);   // 診断: 描画のコマンドの終わり（endFrame で GL に出た後）
     ctx_->functions()->glFlush();
     interop_.unlock();   // ここで D3D11 側に戻る
     return true;
@@ -389,6 +409,8 @@ void PresentHost::logStats()
                               .arg(int(s.lastPresent) - int(s.shownPresent)).arg(render, slot).arg(late).arg(compared);
     else
         qDebug().noquote() << QString("[present] %1 枚/秒、表示の統計なし（画面合成を通っている）、1 枚の描画 最大 %2 ms、%3").arg(perSec, render, slot);
+    const QString trace = trace_.takeSummary();
+    if (!trace.isEmpty()) qDebug().noquote() << "[present]" << trace;
     presents_ = 0;
     renderMsMax_ = 0;
     slotToPresentMaxMs_ = 0;

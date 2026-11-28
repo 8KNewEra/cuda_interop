@@ -298,6 +298,7 @@ private:
     int     presentEveryN_ = 1;
     void    resetDecodeCap();           // デコードの上限を忘れて取り直す（前提が変わった: 再生速度・1 コマの GPU の仕事）
     qint64  presentLowerSinceNs_ = 0;   // 下げてよい状態が続いている起点（下げるのは presentLowerWaitNs_ 続いてから）
+    bool    presentLowerBlocked_ = false;   // 表示用 GPU の空きが足りず下げずにいる（ログを 1 回だけ出す）
     qint64  presentLowerWaitNs_ = 1000000000LL;   // 下げるまで待つ長さ（下げた後すぐ上げたら倍。最大 16 秒。noteIntervalRaise）
     qint64  presentLoweredAtNs_ = 0;    // 最後に下げた時刻（その後すぐ遅れたら、下げたのが早すぎた）
     bool    presentMissRaised_ = false; // 今の間隔は予定の vblank に遅れて上げたもの（測り値では 1 つ下で足りる）

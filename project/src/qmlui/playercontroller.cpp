@@ -1254,6 +1254,14 @@ bool PlayerController::updatePacing()
 //   noteIntervalRaise で、境目の行き来を抑える）
 // ==============================================================
 
+// 表示用 GPU の情報（info_thread が書く。使用率は 1 秒ごと）
+static const GPUInfo* displayGpuInfo()
+{
+    for (const GPUInfo& g : g_GPUInfo)
+        if (g.deviceID == g_openglDeviceID) return &g;
+    return nullptr;
+}
+
 // 下げてから上げるまでが、下げるまで待った長さより短い: 下げたのが早すぎた（境目にいる）ので、次に下げるまでの間を倍に
 //   （最大 16 秒。境目で行き来して映像ががくつかない）。下げた後その長さだけ上げずに済んだら、初めの 1 秒に戻す（presentEveryVblanks）
 void PlayerController::noteIntervalRaise(qint64 now)
@@ -1296,10 +1304,33 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
         const bool bigDrop = need <= n - 2;
         const bool trial = presentMissRaised_ && !bigDrop;
         const qint64 wait = bigDrop ? kLowerWaitMinNs : presentLowerWaitNs_;
-        if (presentLowerSinceNs_ == 0) {
+        const int target = trial ? n - 1 : need;
+        // 表示用 GPU の空き: 下げると出すコマが n / target 倍になり、表示用 GPU の仕事（変換・処理・描画・展開・画面合成）もほぼ
+        //   その倍になる。今の使用率（3D。タスクマネージャーと同じ値）をその倍にして 100% を超えるなら下げない。
+        //   1 コマの仕事（上の need）は今の間隔で GPU が空いているときに測った値なので、下げたときの取り合いが入らず軽く見える。
+        //   それだけで下げていた頃は、240Hz・16K の 4 倍速（2 vblank ごとで 3D 70〜78%）で 1 に下げては 0.04〜0.15 秒で 2 に戻し、
+        //   その試しと前後 1.5 秒で遅れたコマが 26%（全体の遅れの約 4 割）だった（Present ごとの記録。2026-11-29）。
+        //   測り値が 2 つ以上下がった（画像処理を外した等）ときは、今の使用率が重い処理のときの値なので見ない
+        bool gpuRoom = true;
+        int  use3d = -1;
+        if (!bigDrop) {
+            if (const GPUInfo* g = displayGpuInfo(); g && g->Graphics3D_Usage >= 0) {
+                use3d = g->Graphics3D_Usage;
+                gpuRoom = use3d * n < 100 * target;
+            }
+        }
+        if (!gpuRoom) {
+            presentLowerSinceNs_ = 0;
+            if (!presentLowerBlocked_) {
+                presentLowerBlocked_ = true;
+                qDebug().noquote() << QString("[pacing] 表示の間隔: %1 → %2 vblank ごとに下げない（%3 が %4 周期に収まるが、表示用 GPU の 3D %5% が"
+                                              "約 %6% になる）")
+                                      .arg(n).arg(target).arg(measured).arg(need).arg(use3d).arg(use3d * n / target);
+            }
+        } else if (presentLowerSinceNs_ == 0) {
+            presentLowerBlocked_ = false;
             presentLowerSinceNs_ = now;
         } else if (now - presentLowerSinceNs_ >= wait) {
-            const int target = trial ? n - 1 : need;
             setPresentInterval(target, QString("%1 が %2 周期に収まる%3").arg(measured).arg(need)
                                            .arg(trial ? "。遅れて上げた分を 1 つ戻して試す" : ""),
                                bigDrop);
@@ -1308,6 +1339,7 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
         }
     } else {
         presentLowerSinceNs_ = 0;
+        presentLowerBlocked_ = false;
     }
     return presentEveryN_;
 }
@@ -1645,14 +1677,6 @@ void PlayerController::notePresentedForCap(qint64 presentNs, int missCls, double
     }
     capWinStartNs_ = now;
     capPresents_ = capMisses_ = capArrivals_ = 0;
-}
-
-// 表示用 GPU の情報（info_thread が 0.5 秒ごとに書く）
-static const GPUInfo* displayGpuInfo()
-{
-    for (const GPUInfo& g : g_GPUInfo)
-        if (g.deviceID == g_openglDeviceID) return &g;
-    return nullptr;
 }
 
 // 表示のペースのまとめ（10 秒ごとにログ。再生中だけ）

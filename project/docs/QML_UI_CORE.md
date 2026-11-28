@@ -19,7 +19,7 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 ## 1. 起動とビルド
 
 - 表示は自前の DXGI スワップチェーン（`PresentHost`。`IMG_PROCESS_CORE.md` 3.1）だけ。初期化に失敗したら理由をダイアログで出して終了する。
-- 表示まわりの検証用の環境変数: `CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_PROC_BANDS=N`（フィルタのパスを上下 N 本の帯に分けて描き、帯ごとに glFlush。切り分け用。2〜64）、`CUDA_VIEWER_DISPLAY_BITS=8`（表示を 8bit に）。
+- 表示まわりの検証用の環境変数: `CUDA_VIEWER_LOG_FILE=<パス>`（ログをファイルへ。各行の先頭は CSV と同じ時計の ms とスレッド）、`QT_LOGGING_RULES=cuda.pacing=true`（拍・sync・入れ替え・描画の記録。Ctrl+Shift+M でログに印）、`CUDA_VIEWER_PRESENT_LOG=<パス>`（表示の CSV）、`CUDA_VIEWER_PRESENT_TRACE=<パス>`（Present ごとの CSV と、遅れたコマの内訳のログ。`IMG_PROCESS_CORE.md` 13.1）、`CUDA_VIEWER_PACING=0`（表示のペースを切る）、`CUDA_VIEWER_PROC_BANDS=N`（フィルタのパスを上下 N 本の帯に分けて描き、帯ごとに glFlush。切り分け用。2〜64）、`CUDA_VIEWER_DISPLAY_BITS=8`（表示を 8bit に）。
   `CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DECODE_SKIP=0`（表示に回らないコマも表示用 GPU へ送る。診断用）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`DECODE_CORE.md` 3.6）。
   以前の Qt の窓の経路と一緒に `CUDA_VIEWER_PRESENT`・`QSG_RENDER_LOOP`・`CUDA_VIEWER_HEARTBEAT`・`CUDA_VIEWER_GL_SERIALIZE`・`CUDA_VIEWER_SWAP_FINISH`・`CUDA_VIEWER_PRESWAP_FINISH`・`CUDA_VIEWER_UPLOAD_AFTER_RENDER`・`CUDA_VIEWER_SWAP_EXCLUSIVE`・`CUDA_VIEWER_RENDER_DELAY` は削除した。
   中身は `DECODE_CORE.md` 3.6 と `IMG_PROCESS_CORE.md` 13.1。
@@ -153,6 +153,7 @@ flowchart LR
 | dxgiswapchain | 自前の DXGI フリップ型スワップチェーン（D3D11 デバイス・待ち行列 1 枚・待機ハンドル・描く先の canvas・Present・表示の統計）。GL は知らない |
 | videoengine_ring | VideoEngine の組の輪（表・処理済み・裏・空き）。どの組に書くか、どのコマを表に入れるか、組の数（表示用 GPU の空きメモリで 2〜4）（`IMG_PROCESS_CORE.md` 3.3） |
 | recentsamples | 直近 N 個の測り値の百分位（表示の計測） |
+| presenttrace | 診断（`CUDA_VIEWER_PRESENT_TRACE`）。Present ごとに、締め切りの vblank に出たか・遅れたならどの段で越えたか（描き始め / GPU の描画 / 画面に入るまで）を実測で分ける |
 | presenttimeline | 表示の実績（どの present がどの vblank に出たか）。映像のコマが予定の vblank に出たかを、前のコマとの vblank の差と予定の sync の差で判定する（`IMG_PROCESS_CORE.md` 3.1） |
 | gldxinterop | D3D11 のテクスチャを GL のテクスチャとして使う（WGL_NV_DX_interop2。lock / unlock） |
 | quickinputforwarder | 見える窓の入力（マウス・ホイール・キー・フォーカス）を見えない `QQuickWindow` へ渡す |

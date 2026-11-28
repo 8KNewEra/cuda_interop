@@ -181,14 +181,18 @@ bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
 
     // ---- 受ける側の GPU（dst_。デコード: 表示用 GPU、エンコード: 別 GPU）----
     cudaSetDevice(dst_);
-    chk(cudaMalloc(&dData_, maxComp_ * n_));
-    chk(cudaMalloc(&dHdr_, sizeof(uint64_t) * (2 + 2 * size_t(n_))));
-    if (algo_ == Bitcomp) makePlan(&dPlan_, nullptr);   // ストリームは decompress で結び付ける
-    lastComp_ = 0;
-    chk(cudaMalloc(&dCompPtrs_, sizeof(void*) * n_));
-    chk(cudaMalloc(&dCompBytes_, sizeof(size_t) * n_));
-    // 展開先: 普段は 1 面（差分を戻して転送先へ書く）。詰めたまま渡すときはリングの段数ぶん（GUI が読む間は残す）
+    // 取り込み先・展開先: 普段は 1 組（差分を戻して転送先へ書く）。詰めたまま渡すときはリングの段数ぶん
+    //   （解凍は GUI の upload まで遅れ、展開先は GUI が読む間は残す）
     const int nOut = ringSize_ > 0 ? ringSize_ : 1;
+    dData_.assign(nOut, nullptr); dHdr_.assign(nOut, nullptr); dCompPtrs_.assign(nOut, nullptr); dCompBytes_.assign(nOut, nullptr);
+    for (int j = 0; j < nOut; j++) {
+        chk(cudaMalloc(&dData_[j], maxComp_ * n_));
+        chk(cudaMalloc(&dHdr_[j], sizeof(uint64_t) * (2 + 2 * size_t(n_))));
+        chk(cudaMalloc(&dCompPtrs_[j], sizeof(void*) * n_));
+        chk(cudaMalloc(&dCompBytes_[j], sizeof(size_t) * n_));
+    }
+    if (algo_ == Bitcomp) makePlan(&dPlan_, nullptr);   // ストリームは解凍で結び付ける
+    lastComp_ = 0;
     dTight_.assign(nOut, nullptr);
     dOutPtrs_.assign(nOut, nullptr);
     for (int j = 0; j < nOut; j++) {
@@ -324,42 +328,11 @@ bool XferCodec::compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inp
 bool XferCodec::decompress(int s, int ring, cudaStream_t st, const std::vector<Dst>& dst)
 {
     if (!ready_) return false;
-    const int o = ringSize_ > 0 ? ring : 0;   // 展開先
+    const int o = ringSize_ > 0 ? ring : 0;   // 取り込み先・展開先
     if (o < 0 || o >= int(dTight_.size())) return false;
     if (ringSize_ == 0 && dst.size() * 2 != planes_.size()) return false;
-    bool ok = true;
+    bool ok = fetchImpl(s, o, st) && expandImpl(o, st);
     auto ck = [&](cudaError_t e) { if (e != cudaSuccess) ok = false; };
-    ck(cudaSetDevice(dst_));
-    ck(cudaEventRecord(decBeg_[s], st));
-    // 取り込み: 見込み（直近の実績 × 1.25 + 1MB。最初は全体の 1/4）までは DMA、超えた分はカーネル。外れても速さだけの問題
-    //   ヘッダ（チャンクの大きさ・位置）はカーネルが検査し、壊れていたら hFlag_[1]
-    const size_t cap = maxComp_ * size_t(n_);
-    const size_t est = lastComp_ ? lastComp_ + lastComp_ / 4 + (size_t(1) << 20) : cap / 4;
-    ck(xfer_fetch(hHdr_[s], dHdr_, n_, hData_[s], dData_, std::min(est, cap), maxComp_, cap,
-                  (const void**)dCompPtrs_, dCompBytes_, &hFlag_[1], st));
-    ck(cudaEventRecord(fetchEnd_[s], st));
-    nvcompStatus_t r = nvcompSuccess;
-    switch (algo_) {
-    case Cascaded:
-        r = nvcompBatchedCascadedDecompressAsync(dCompPtrs_, dCompBytes_, dOutBufBytes_, dOutBytes_, n_, dTemp_, dTempBytes_,
-                                                 dOutPtrs_[o], cascadedDOpts(bps_), (nvcompStatus_t*)dStatus_, st);
-        break;
-    case Bitcomp: {
-        const bitcompHandle_t h = static_cast<bitcompHandle_t>(dPlan_);
-        r = (bitcompSetStream(h, st) == BITCOMP_SUCCESS && bitcompUncompress(h, dData_, dTight_[o]) == BITCOMP_SUCCESS)
-          ? nvcompSuccess : nvcompErrorInternal;
-        break;
-    }
-    case ANS:
-        r = nvcompBatchedANSDecompressAsync(dCompPtrs_, dCompBytes_, dOutBufBytes_, dOutBytes_, n_, dTemp_, dTempBytes_,
-                                            dOutPtrs_[o], nvcompBatchedANSDecompressDefaultOpts, (nvcompStatus_t*)dStatus_, st);
-        break;
-    default: r = nvcompErrorInvalidValue; break;
-    }
-    ok = ok && r == nvcompSuccess;
-    // チャンクごとの結果と展開後の大きさを GPU 上で検査して hFlag_[1] へ（Bitcomp は状態を返さない）
-    if (r == nvcompSuccess && algo_ != Bitcomp)
-        ck(xfer_status((const int*)dStatus_, n_, dOutBytes_, dOutBufBytes_, &hFlag_[1], st));
     ck(cudaEventRecord(decompEnd_[s], st));
     // 差分戻し（詰めたまま渡すときは GUI の変換カーネルが戻すので、ここでは何もしない）
     for (size_t t = 0; ok && ringSize_ == 0 && t < dst.size(); t++) {
@@ -369,8 +342,72 @@ bool XferCodec::decompress(int s, int ring, cudaStream_t st, const std::vector<D
           && xfer_inv(dTight_[0] + pu.off, dst[t].uv, dst[t].uvPitch, pu.elems, pu.rows, bps_, pu.lag, delta_, st) == cudaSuccess;
     }
     ck(cudaEventRecord(decEnd_[s], st));
-    if (!ok) qWarning() << "[xfer] 展開に失敗:" << int(r) << cudaGetErrorString(cudaGetLastError());
+    if (!ok) qWarning() << "[xfer] 展開に失敗:" << cudaGetErrorString(cudaGetLastError());
     return ok;
+}
+
+bool XferCodec::fetch(int s, int ring, cudaStream_t st)
+{
+    if (!ready_ || ringSize_ <= 0 || ring < 0 || ring >= int(dData_.size())) return false;
+    bool ok = fetchImpl(s, ring, st);
+    // 計測の印（takeStats）: 解凍はここでは行わないので、取り込みの終わりを解凍・全体の終わりにもする
+    if (cudaEventRecord(decompEnd_[s], st) != cudaSuccess) ok = false;
+    if (cudaEventRecord(decEnd_[s], st) != cudaSuccess) ok = false;
+    if (!ok) qWarning() << "[xfer] 取り込みに失敗:" << cudaGetErrorString(cudaGetLastError());
+    return ok;
+}
+
+bool XferCodec::expand(int ring, cudaStream_t st)
+{
+    if (!ready_ || ringSize_ <= 0 || ring < 0 || ring >= int(dTight_.size())) return false;
+    const bool ok = expandImpl(ring, st);
+    if (!ok) qWarning() << "[xfer] 解凍に失敗:" << cudaGetErrorString(cudaGetLastError());
+    return ok;
+}
+
+// 取り込み: メインメモリの枠 s → 取り込み先 o。見込み（直近の実績 × 1.25 + 1MB。最初は全体の 1/4）までは DMA、超えた分はカーネル。
+//   外れても速さだけの問題。ヘッダ（チャンクの大きさ・位置）はカーネルが検査し、壊れていたら hFlag_[1]
+bool XferCodec::fetchImpl(int s, int o, cudaStream_t st)
+{
+    bool ok = true;
+    auto ck = [&](cudaError_t e) { if (e != cudaSuccess) ok = false; };
+    ck(cudaSetDevice(dst_));
+    ck(cudaEventRecord(decBeg_[s], st));
+    const size_t cap = maxComp_ * size_t(n_);
+    const size_t est = lastComp_ ? lastComp_ + lastComp_ / 4 + (size_t(1) << 20) : cap / 4;
+    ck(xfer_fetch(hHdr_[s], dHdr_[o], n_, hData_[s], dData_[o], std::min(est, cap), maxComp_, cap,
+                  (const void**)dCompPtrs_[o], dCompBytes_[o], &hFlag_[1], st));
+    ck(cudaEventRecord(fetchEnd_[s], st));
+    return ok;
+}
+
+// 解凍: 取り込み先 o → 展開先 o（詰めた並び）
+bool XferCodec::expandImpl(int o, cudaStream_t st)
+{
+    if (cudaSetDevice(dst_) != cudaSuccess) return false;
+    nvcompStatus_t r = nvcompSuccess;
+    switch (algo_) {
+    case Cascaded:
+        r = nvcompBatchedCascadedDecompressAsync(dCompPtrs_[o], dCompBytes_[o], dOutBufBytes_, dOutBytes_, n_, dTemp_, dTempBytes_,
+                                                 dOutPtrs_[o], cascadedDOpts(bps_), (nvcompStatus_t*)dStatus_, st);
+        break;
+    case Bitcomp: {
+        const bitcompHandle_t h = static_cast<bitcompHandle_t>(dPlan_);
+        r = (bitcompSetStream(h, st) == BITCOMP_SUCCESS && bitcompUncompress(h, dData_[o], dTight_[o]) == BITCOMP_SUCCESS)
+          ? nvcompSuccess : nvcompErrorInternal;
+        break;
+    }
+    case ANS:
+        r = nvcompBatchedANSDecompressAsync(dCompPtrs_[o], dCompBytes_[o], dOutBufBytes_, dOutBytes_, n_, dTemp_, dTempBytes_,
+                                            dOutPtrs_[o], nvcompBatchedANSDecompressDefaultOpts, (nvcompStatus_t*)dStatus_, st);
+        break;
+    default: r = nvcompErrorInvalidValue; break;
+    }
+    if (r != nvcompSuccess) { qWarning() << "[xfer] nvCOMP の解凍が失敗:" << int(r); return false; }
+    // チャンクごとの結果と展開後の大きさを GPU 上で検査して hFlag_[1] へ（Bitcomp は状態を返さない）
+    if (algo_ != Bitcomp && xfer_status((const int*)dStatus_, n_, dOutBytes_, dOutBufBytes_, &hFlag_[1], st) != cudaSuccess)
+        return false;
+    return true;
 }
 
 // GPU 上で見つかった失敗（nvCOMP のチャンクの失敗・展開後の大きさの不一致・ヘッダの破損）。
@@ -406,8 +443,8 @@ bool XferCodec::takeStats(int s, Stats& out)
     if (cudaEventElapsedTime(&f, decBeg_[s], fetchEnd_[s]) == cudaSuccess &&
         cudaEventElapsedTime(&x, fetchEnd_[s], decompEnd_[s]) == cudaSuccess) {
         out.fetchMs  = f;
-        out.decompMs = x;
-        out.invMs    = (std::max)(0.0f, d - f - x);
+        out.decompMs = ringSize_ > 0 ? -1.0 : x;   // 詰めたまま渡すときは解凍を GUI が行う（ここでは測れない）
+        out.invMs    = ringSize_ > 0 ? -1.0 : (std::max)(0.0f, d - f - x);
     } else {
         cudaGetLastError();
     }
@@ -435,11 +472,15 @@ void XferCodec::release()
     if (dst_ >= 0) {
         cudaSetDevice(dst_);
         cudaDeviceSynchronize();
-        freeDev(dData_); freeDev(dCompPtrs_); freeDev(dCompBytes_);
+        for (uint8_t*&  p : dData_)      freeDev(p);
+        for (void**&    p : dCompPtrs_)  freeDev(p);
+        for (size_t*&   p : dCompBytes_) freeDev(p);
+        for (uint64_t*& p : dHdr_)       freeDev(p);
+        dData_.clear(); dCompPtrs_.clear(); dCompBytes_.clear(); dHdr_.clear();
         for (uint8_t*& p : dTight_)   freeDev(p);
         for (void**&   p : dOutPtrs_) freeDev(p);
         dTight_.clear(); dOutPtrs_.clear();
-        freeDev(dOutBufBytes_); freeDev(dOutBytes_); freeDev(dStatus_); freeDev(dTemp_); freeDev(dHdr_);
+        freeDev(dOutBufBytes_); freeDev(dOutBytes_); freeDev(dStatus_); freeDev(dTemp_);
         if (dPlan_) { bitcompDestroyPlan(static_cast<bitcompHandle_t>(dPlan_)); dPlan_ = nullptr; }
         destroyEvents(decBeg_); destroyEvents(fetchEnd_); destroyEvents(decompEnd_); destroyEvents(decEnd_);
     }

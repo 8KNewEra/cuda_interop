@@ -191,6 +191,10 @@ flowchart LR
     含む経過時間で、入れた試作は 16K の 4 倍速で 3〜4.5ms と出て間隔が 3〜4 に上がり、60〜90fps に落ちた（ログにだけ出す）。
     16K の 4 倍速では 1 と 2 を 1〜1.5 秒ごとに行き来した（2 では GPU が空いて軽く見え 1 に下げ、1 では取り合いで重く見え 2 に上げる）。
     下げるまでの間を倍にしていく（下記）ので、境目の行き来は抑えられる。
+    さらに、下げると出すコマが n / 下げた先 倍になるので、表示用 GPU の今の使用率（3D。タスクマネージャーと同じ値。info_thread が 1 秒ごと）を
+    その倍にして 100% を超えるなら下げない（`presentLowerBlocked_`。ログに 1 回「下げない」）。1 コマの仕事は今の間隔で GPU が空いている
+    ときの値なので、下げたときの取り合いが入らない。240Hz・16K の 4 倍速（2 vblank ごとで 3D 70〜78%）で 1 に下げては 0.04〜0.15 秒で戻し、
+    その試しと前後 1.5 秒で遅れたコマが 26%（全体の遅れの約 4 割）だった（2026-11-29）。測り値が 2 つ以上下がった（画像処理を外した等）ときは見ない。
     出せる速さ（リフレッシュ ÷ N）より速い再生では、出ないコマはデコーダが送らずに捨てる（`DECODE_CORE.md` 3.6）。表示用 GPU に流れ込む
     コマ（転送・展開・変換の取り合い）が減るのが、展開の負荷への対処。
   - **処理を始める時刻**（`tryPresent`）: 出す sync の、処理に要る時間（`VideoEngine::readySpanMs`。upload の始めから GPU の処理の終わりまで。
@@ -438,6 +442,28 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
 - 数えるのは安定して順方向に再生している間だけ（`setSteadyPlayback`。PlayerController の `render_active_ && !reverse_flag`）。
   それ以外の間は起点を捨てるので、一時停止・シークの明けの長い間隔は入らない（受け取り間隔も同じく `resetTiming`）。
 - 時刻は待機ハンドルの合図の時刻（≒ 画面に入った時刻）。実際に出た vblank は表示の統計（`PresentTimeline`。DXGI の `GetFrameStatistics`）で確かめる。
+- Present ごとの CSV: 環境変数 `CUDA_VIEWER_PRESENT_TRACE=<パス>`（`PresentTrace`）。表示側の取りこぼしを、どの段で vblank を越えたかで分ける。
+  時刻は「その描画を起こした vblank」（拍の vblank。実際の時刻は DXGI の表示の統計の SyncQPCTime から取る）を 0 とした ms。
+  締め切り = 次の vblank（`period_ms`）。列: `present_id, t_ms, new_frame`（1 = 新しい映像のコマを運んだ）、`waited_slot`（1 = 拍のときに
+  前の Present がまだ画面に入っておらず、空くまで待ってから描いた）、`period_ms`（実際の周期。統計の番号と時刻から）、
+  `tick_wake_ms`（VblankClock が WaitForVBlank から戻った時刻）、`tick_recv_ms`（GUI スレッドがその拍を受けた時刻）、`draw_begin_ms`
+  （描き始め）、`draw_submit_ms`（描画のコマンドを GL に出し終えた）、`present_ret_ms`（Present が返った）、`gpu_start_ms` / `gpu_end_ms`
+  （描画が GPU で始まった・終わった。GL タイムスタンプ）、`shown_ms`（画面に出た vblank）、`late_vb`（締め切りの何 vblank 後に画面に出たか）、`base_vb`（遅れの基準 = 直近 256 枚の映像のコマの
+  `late_vb` の最頻値。ウィンドウ表示では画面合成を通るので 1）、`cause`（0 基準どおり / 1 A 描き始めが遅い = Present が返ったのが締め切りの後 /
+  2 B GPU の描画が遅い = Present は間に合ったが GPU で終わったのが締め切りの後 / 3 C 描画は締め切り前に終わったのに基準より遅れた /
+  -1 比べられない）。決め打ちの余裕は置かず、締め切りより前か後かだけで分ける。拍が頼んだ描画（表示のペースの最中）だけを比べる。
+  5 秒ごとの `[present]` の行に映像のコマの内訳を出す。
+- GPU の仕事の CSV（同じ環境変数で、`<パス>` の拡張子の前に `_gpu` を付けたファイル。`GpuWorkLog`）: 表示用 GPU の重い仕事が走った時間を
+  1 回 1 行。`kind`（`fetch` = デコーダが別 GPU のタイルを表示用 GPU へ取り込む（詰めたまま渡すとき）/ `expand` = デコーダが取り込みと解凍まで行う
+  （それ以外）/ `decompress` = engine が upload で詰めたタイルを解凍（`DECODE_CORE.md` 8.5.3）/ `convert` = 変換 / `process` = GL の処理）、`id`、`start_ms` / `end_ms`
+  （mono_now_ns の時計の ms。絶対値。Present ごとの CSV の時刻は t0（ログに出る）＋ `t_ms` ＋ 各列）、`dur_ms`。expand・convert は
+  ストリームがその位置に来たときの CPU のコールバックの時刻、process は GL のタイムスタンプ。遅れたコマの描画と画面合成の時間帯に
+  どの仕事が重なっていたかを見る。
+  - 最初の計測（2026-11-29。240Hz・2 vblank ごと・16K 4 倍速、約 50 秒）: 映像のコマは画面合成の分で締め切りの 1 vblank 後に出るのが基準。
+    基準より遅れが始まったコマ 282（約 5%）のうち、A 109（うち 79 が前の Present の空き待ち。その 72 は、前の vblank に出した表の変わらない
+    Present = 保険のタイマーが出してよい sync の前に kickPresent したもの。→ `frameDue` で表に入るコマがあるときだけ描くよう直した）、
+    B 114（描画が GPU で始まるまで約 2ms 待った。ほかの GPU の仕事の後ろに並んだ）、C 59（描画の終わりが締め切りの 0.6ms ほど前より後。
+    基準どおりに出たコマの描画の終わりは最大 3.9ms・99% 3.5ms（周期 4.17ms）なので、画面合成が拾うのは締め切りより少し前まで）。
 - CSV: 環境変数 `CUDA_VIEWER_PRESENT_LOG=<パス>` で 1 表示 1 行（HUD の ON/OFF と無関係。`steady` 列で再生中か分かる）。
   列は `t_ms, frame_no, step, present_interval_ms, upload_interval_ms, upload_to_present_ms, overwritten, steady,
   tick_interval_ms, tick_to_begin_ms, decode_ms, emit_to_recv_ms, recv_to_upload_ms, vblank_idx, vblank_step, swap_phase, refresh_ms, paced`。

@@ -183,6 +183,17 @@ bool DxgiSwapChain::present()
     return true;
 }
 
+// QueryPerformanceCounter の値を mono_now_ns（std::chrono::steady_clock。MSVC では同じカウンタを同じ式で ns にする）の時計へ
+static qint64 qpcToMonoNs(long long qpc)
+{
+    if (qpc <= 0) return 0;
+    static const long long freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    if (freq <= 0) return 0;
+    const long long whole = (qpc / freq) * 1000000000LL;
+    const long long part  = (qpc % freq) * 1000000000LL / freq;
+    return whole + part;
+}
+
 DxgiSwapChain::Stats DxgiSwapChain::stats() const
 {
     Stats s;
@@ -193,6 +204,7 @@ DxgiSwapChain::Stats DxgiSwapChain::stats() const
         s.valid = true;
         s.shownPresent = fs.PresentCount;
         s.shownVblank = fs.SyncRefreshCount;
+        s.shownQpcNs = qpcToMonoNs(fs.SyncQPCTime.QuadPart);
     }
     return s;
 }

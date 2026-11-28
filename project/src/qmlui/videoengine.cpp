@@ -11,6 +11,7 @@
 #include <QEvent>
 #include "src/qmlui/vblankclock.h"
 #include "src/qmlui/presenttimeline.h"
+#include "src/main/gpuworklog.h"
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -382,7 +383,7 @@ bool VideoEngine::initialize()
     releaseTimer_ = new QTimer(this);
     releaseTimer_->setSingleShot(true);
     releaseTimer_->setTimerType(Qt::PreciseTimer);
-    connect(releaseTimer_, &QTimer::timeout, this, [this] { if (!ready_.empty()) kickPresent(); });
+    connect(releaseTimer_, &QTimer::timeout, this, [this] { if (frameDue()) kickPresent(); });
 
     fpsTimer.start();
     initialize_completed_flag = true;
@@ -718,6 +719,7 @@ void VideoEngine::setPresentWindow(QQuickWindow* w)
 void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks)
 {
     lastSyncNs_.store(vblankNs);
+    lastTickRecvNs_ = mono_now_ns();
     syncGen_.fetch_add(quint64(std::max(1, vblanks)));
     if (!heartbeat_) return;   // 表示のペースの外: 描くのは今までどおり（frameReady・UI の requestUpdate）
     // 前の拍の描画が Present まで行かなかった（待機ハンドルの合図を待っていた等）: 待たせたままにしない
@@ -726,7 +728,8 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks)
     // UI だけの更新（コマ番号・性能表示など。コマを upload するたびに出る）は、次にコマを出す vblank の描画にまとめる。
     //   別の vblank で描くと、2 vblank ごとに出すときも描画が毎 vblank になっていた（Present 約 220 枚/秒）。
     //   コマを出す予定の間隔（plannedEvery_）より長く描いていなければ、UI だけでも描く（一時停止の直前など）
-    const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load();
+    //   コマが控えている（出す sync・処理の終わりを待っている）ときは UI だけでは描かない（待ち行列をふさぐ: frameDue の説明）
+    const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load() && ready_.empty();
     if (frameDue() || uiDue) {
         awaitingPresent_ = true;
         kickPresent();   // 書く組が空いていればその場で描いて Present する（notePresentIssued）
@@ -742,11 +745,34 @@ void VideoEngine::notePresentIssued()
     if (std::exchange(awaitingPresent_, false)) emit vblankDrawIssued();
 }
 
-bool VideoEngine::frameDue() const
+// 次の描画で表に入るコマがある = 出してよい sync・時刻を過ぎ、GPU の処理も終わっている（syncFront が選ぶ条件と同じ）。
+//   これが偽なら描かない（Present しない）。描くと今の表をもう一度 Present して待ち行列（1 枚）をふさぎ、その Present が
+//   画面に入るまで（画面合成を通るので 2 vblank 後）次の描画ができない。Present ごとの記録（PresentTrace）で、240Hz・2 vblank ごとの
+//   遅れたコマの約 4 割がこれだった: 保険のタイマー（出す vblank の 1 つ前の vblank の 1/4 周期後）が、まだ出してよい sync の前なのに
+//   kickPresent して表の変わらない Present を出し、次の拍のコマが空きを 1 vblank 待っていた
+bool VideoEngine::frameDue()
 {
-    if (ready_.empty()) return false;
-    const ReadyFrame& r = ready_.front();
-    return (r.releaseAtGen == 0 || r.releaseAtGen <= syncGen_.load()) && r.releaseAtNs <= mono_now_ns();
+    const quint64 gen = syncGen_.load();
+    const qint64 now = mono_now_ns();
+    int eligible = -1;
+    for (int i = 0; i < int(ready_.size()); ++i) {
+        const ReadyFrame& r = ready_[size_t(i)];
+        if (r.releaseAtGen > 0 && gen < r.releaseAtGen) break;
+        if (r.releaseAtNs > 0 && now < r.releaseAtNs) break;
+        eligible = i;
+    }
+    if (eligible < 0) return false;
+    if (!g_vsync_paced) return true;   // vsync オフは処理の終わりを待たずに入れる（syncFront と同じ）
+    QOpenGLContext* cur = QOpenGLContext::currentContext();
+    if (!cur && !makeCurrent()) return true;   // 確かめられない: 描いてみる（syncFront が見る）
+    cur = QOpenGLContext::currentContext();
+    for (int i = eligible; i >= 0; --i) {
+        const GLsync f = ready_[size_t(i)].fence;
+        if (!f) return true;
+        const GLenum st = cur->extraFunctions()->glClientWaitSync(f, 0, 0);
+        if (st == GL_ALREADY_SIGNALED || st == GL_CONDITION_SATISFIED) return true;
+    }
+    return false;
 }
 
 // 描画が貼っているかもしれないテクスチャは、表から外れて描画を 2 回過ぎてから消す
@@ -916,9 +942,16 @@ void VideoEngine::upload(const VideoFrame& Frame)
         // 計測（CSV の data_ready_ms / conv_done_ms）: 変換のストリームがここまで進んだ時刻 = コマのデータが揃った時刻を
         //   CPU のコールバックで記録する（コールバックの前後はストリームが止まるが、ずれは数十 µs）
         HostStamp* hs = &hostStamps_[(++uploadSeq_) % kHostStamps];
-        hs->seq.store(uploadSeq_); hs->readyNs.store(-1); hs->convNs.store(-1);
+        hs->seq.store(uploadSeq_); hs->readyNs.store(-1); hs->expandNs.store(-1); hs->convNs.store(-1);
         curUploadSeq_ = uploadSeq_;
         cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->readyNs.store(mono_now_ns()); }, hs);
+        // 圧縮転送で詰めたまま届いた別 GPU のタイルの解凍（デコーダは取り込みまで。docs/DECODE_CORE.md 8.5.3）。
+        //   出すコマだけを、Present の直後（upload）にこのストリームで解凍する。解凍の時間は 1 コマの GPU の仕事（gpuWorkMs）に入る
+        if (Frame.pending_expand) {
+            if (!Frame.pending_expand->run(interop_stream))
+                qWarning() << "[VideoEngine] 詰めたタイルの解凍に失敗 FrameNo =" << Frame.FrameNo;
+            cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->expandNs.store(mono_now_ns()); }, hs);
+        }
 
         perf_.convertBegin(interop_stream);   // 変換カーネルの時間（デコード完了待ちの後から測る）
         if (Frame.src_mode == SRC_NV12_TILE)
@@ -1237,7 +1270,8 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     // 出してよい時刻を待つコマ: 普段は vblank の拍（onVblankTick → kickPresent）が拾う。拍が来ないとき（時計が止まっていた）の保険に、
     //   出す vblank の 1 つ前の vblank の 1/4 周期後にもタイマーで拾わせる（そのときまだ裏に残っていれば）。
     //   出してよい時刻は 2 つ前と 1 つ前の vblank の間（PlayerController::tryPresent）なので、その 3/4 周期後。
-    //   それより前に拾うと、1 つ前の vblank より前の sync で入って 1 vblank 早く出てしまう
+    //   それより前に拾うと、1 つ前の vblank より前の sync で入って 1 vblank 早く出てしまう。
+    //   拾うのは表に入るコマがあるとき（frameDue）だけ。出してよい sync の前に描くと表の変わらない Present が待ち行列をふさぐ
     if (releaseTimer_) {
         const qint64 now = mono_now_ns();
         if (releaseAt > 0) {
@@ -1346,6 +1380,17 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     if (!newFrame) return;
     // このコマの GPU の処理が終わった時刻（計測。ログを取っていなくても毎回読む: readyLatencyMs）
     const ProcGpu procH = takeProcGpu(painted.serial);
+    if (GpuWorkLog::enabled()) {   // 診断: このコマの変換（CUDA のコールバックの時刻）と GL の処理（GL のタイムスタンプ）が走った時間
+        if (painted.upSeq > 0) {
+            const HostStamp& h = hostStamps_[painted.upSeq % kHostStamps];
+            if (h.seq.load() == painted.upSeq) {
+                const qint64 rd = h.readyNs.load(), ex = h.expandNs.load(), cv = h.convNs.load();
+                if (ex > 0) GpuWorkLog::add("decompress", qint64(painted.upSeq), rd, ex);
+                GpuWorkLog::add("convert", qint64(painted.upSeq), ex > 0 ? ex : rd, cv);
+            }
+        }
+        GpuWorkLog::add("process", qint64(painted.serial), procH.gpuStartNs, procH.gpuEndNs);
+    }
     // 処理に要る時間（upload の始めから GPU の処理の終わりまで。順番待ちを含む）: readyLatencyMs（最大。CSV）と readySpanMs
     //   （99 パーセンタイル。表示のペースが、出す sync のこの時間前に upload する）。一時停止・シークの明けは数えない
     if (procH.gpuEndNs > 0 && painted.uploadNs > 0) {

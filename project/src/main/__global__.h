@@ -8,6 +8,7 @@
 #include <map>
 #include <cuda_runtime.h>
 #include <atomic>
+#include <memory>
 #include <chrono>
 #include <cstdint>
 
@@ -425,6 +426,14 @@ enum YuvPlaneFormat {
     YUVFMT_GBRP_10       // plane[0]=G, plane[1]=B, plane[2]=R
 };
 
+// 圧縮転送で届いた別 GPU のタイルの解凍を、使う側（engine の upload）が変換の直前に行う（docs/DECODE_CORE.md 8.5.3）。
+//   デコーダは取り込み（メインメモリ → 表示用 GPU）までを行い、解凍は表示に出すコマだけ・Present の直後だけにする
+struct PendingExpand {
+    virtual ~PendingExpand() = default;
+    // stream（表示用 GPU）に解凍を積む。stream には先に decode_ready を待たせておくこと。失敗したら false
+    virtual bool run(cudaStream_t stream) = 0;
+};
+
 //デコードフレーム
 struct VideoFrame {
     static const int MAX_TILES = 8;
@@ -446,6 +455,8 @@ struct VideoFrame {
     //   詰めた並び（pitch = 1 行のバイト数）で値はそのまま（P010 も >>6 済み）。packed_delta = 1 なら差分のまま（変換で戻す）
     uint8_t  tile_packed[MAX_TILES] = {};
     int      packed_delta = 0;
+    // 詰めたタイルの解凍がまだ（使う側が変換の前に run する。空なら解凍済み）。decode_ready はそれ以外（取り込み）の完了
+    std::shared_ptr<PendingExpand> pending_expand;
 
     // --- SRC_YUV_PLANE のとき使用 ---
     //   CPUデコード結果をGPUへ上げただけのプレーンを直接指す（RGBA化しない）

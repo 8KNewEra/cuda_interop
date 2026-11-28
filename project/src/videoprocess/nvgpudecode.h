@@ -113,11 +113,14 @@ protected:
     double  decodeCostDevNs_ = 0;   // そのばらつき（平均からの差の絶対値の指数移動平均）
     bool can_skip_for_display();
     // 送ってから表示用 GPU にデータが揃うまでの時間（転送のストリームに時刻を書く処理を積んで測る。リングの段ごと）
-    struct ReadyStamp { std::atomic<int64_t> publishNs{0}; std::atomic<int64_t> readyNs{0}; };
+    // readyNs = 揃った（decode_ready）時刻。expandStartNs = 表示用 GPU で戻し始めた時刻（診断。GpuWorkLog のときだけ）
+    struct ReadyStamp { std::atomic<int64_t> publishNs{0}; std::atomic<int64_t> readyNs{0}; std::atomic<int64_t> expandStartNs{0}; };
     std::unique_ptr<ReadyStamp[]> readyStamps_;
     double dataLatencyNs_ = 0;    // 指数移動平均（0 = まだ測れていない）
     double dataLatencyDevNs_ = 0; // そのばらつき（平均からの差の絶対値の指数移動平均）
     void harvestDataLatency();
+    void mark_expand_start();     // 診断（GpuWorkLog）: xfer_stream_ がここに来た時刻を控える（戻す仕事の始まり）
+    bool xferDeferred_ = false;   // 詰めたまま渡していて、解凍は engine が行う（GpuWorkLog の名前を fetch にする）
 public:
     // リング 8 段なので、リフレッシュより速い再生の最中（g_decode_skip_active）は GUI が 3 枚まで持てる
     //   （データが揃った一番新しいコマを選ぶため。デコーダはコマ N を送る前に N-2 のデータが揃うのを待つ = 3 枚あれば
@@ -157,7 +160,8 @@ private:
     bool         remote_init_ = false;
     XferCodec::Algo xferAlgo_ = XferCodec::None;   // 開くときの設定
     bool            xferDelta_ = true;
-    std::map<int, std::unique_ptr<XferCodec>> codecs_;
+    // 共有: 詰めたまま渡すコマ（VideoFrame::pending_expand）が解凍に使うので、ここで片付けてもコマが残っていれば生きている
+    std::map<int, std::shared_ptr<XferCodec>> codecs_;
 
     AVBufferRef* remote_hw_ctx(int gpu);                    // 無ければ作る。失敗は nullptr
     bool init_remote();                                     // 初回の転送で作る

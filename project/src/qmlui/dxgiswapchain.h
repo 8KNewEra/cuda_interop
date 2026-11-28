@@ -30,6 +30,7 @@ public:
         unsigned lastPresent = 0;      // 最後に Present した番号
         unsigned shownPresent = 0;     // 画面に出ている present の番号
         unsigned shownVblank = 0;      // その present が出た vblank の番号
+        qint64   shownQpcNs = 0;       // その vblank の時刻（mono_now_ns と同じ時計。0 = なし）
     };
 
     DxgiSwapChain();

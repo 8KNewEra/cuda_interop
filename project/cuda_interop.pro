@@ -69,6 +69,7 @@ SOURCES += \
     $$PWD/src/info/logfile_control.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess.cpp \
     $$PWD/src/main/fps_thread.cpp \
+    $$PWD/src/main/gpuworklog.cpp \
     $$PWD/src/main/glwidget.cpp \
     $$PWD/src/main/main.cpp \
     $$PWD/src/main/driverprofile.cpp \
@@ -92,6 +93,7 @@ SOURCES += \
     $$PWD/src/qmlui/presenthost.cpp \
     $$PWD/src/qmlui/dxgiswapchain.cpp \
     $$PWD/src/qmlui/presenttimeline.cpp \
+    $$PWD/src/qmlui/presenttrace.cpp \
     $$PWD/src/qmlui/gldxinterop.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
@@ -115,6 +117,7 @@ HEADERS += \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
     $$PWD/src/main/fps_thread.h \
+    $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/glwidget.h \
     $$PWD/src/main/mainwindow.h \
     $$PWD/src/main/driverprofile.h \
@@ -138,6 +141,7 @@ HEADERS += \
     $$PWD/src/qmlui/presenthost.h \
     $$PWD/src/qmlui/dxgiswapchain.h \
     $$PWD/src/qmlui/presenttimeline.h \
+    $$PWD/src/qmlui/presenttrace.h \
     $$PWD/src/qmlui/gldxinterop.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \

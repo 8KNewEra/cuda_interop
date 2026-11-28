@@ -5,6 +5,8 @@
 //   圧縮（src）: 前処理（詰めた並び・差分）→ nvCOMP → xfer_pack（メインメモリへカーネルが直接書く）
 //   展開（dst）: xfer_fetch（見込みまで DMA、超過分はカーネル）→ nvCOMP
 //                → 詰めたまま GUI へ（変換カーネルが差分を戻す）か、xfer_inv で差分を戻して転送先へ
+//   詰めたまま渡すとき（デコード・QML 版）は、取り込み（fetch。デコーダ）と解凍（expand。GUI が upload で変換の直前）を分ける
+//     （docs/DECODE_CORE.md 8.5.3）。解凍するのは表示に出すコマだけ、時刻は Present の直後だけになる
 //
 //   デコードとエンコードで共用している（docs/DECODE_CORE.md 8.12）。向きで違うのは入口だけ
 //     デコード（別 GPU → 表示用 GPU。1 つ = 1 枚の別 GPU のタイル全部。nvgpudecode::transfer_compressed）
@@ -73,6 +75,13 @@ public:
     //   普段は差分を戻して dst へ（デコード: 表示用 GPU のリング、エンコード: 別 GPU の NVENC 入力フレーム）。
     //   詰めたまま渡すとき（デコードだけ）は展開先リングの ring 段へ展開するだけ（packedPlane で読む）
     bool decompress(int s, int ring, cudaStream_t st, const std::vector<Dst>& dst);
+    // 詰めたまま渡すときだけ: 取り込みと解凍を分けて行う
+    //   fetch: 枠 s（メインメモリ）を dst のリングの ring 段の取り込み先へ（st には先に compressedEvent(s) を待たせる）。
+    //     これで枠 s は空く。解凍はしない
+    //   expand: ring 段の取り込み先を解凍して展開先リングの ring 段へ（packedPlane で読む）。fetch の後に st で（GUI の変換ストリーム）。
+    //     どのスレッドから呼んでもよいが、expand 同士は同時に呼ばない（作業領域と Bitcomp のプランを共有する）
+    bool fetch(int s, int ring, cudaStream_t st);
+    bool expand(int ring, cudaStream_t st);
     bool     packed() const { return ringSize_ > 0; }
     uint8_t* packedPlane(int ring, int plane) const { return dTight_[ring] + planes_[plane].off; }   // plane: タイル t の Y = 2t、UV = 2t+1
     size_t   planeRowBytes(int plane) const { return size_t(planes_[plane].elems) * size_t(bps_); }
@@ -87,6 +96,8 @@ public:
 
 private:
     static QString name(Algo a);
+    bool fetchImpl(int s, int o, cudaStream_t st);
+    bool expandImpl(int o, cudaStream_t st);
     struct Src { const uint8_t* y; size_t yPitch; const uint8_t* uv; size_t uvPitch; };   // 前処理の入力（デコード: cuvid の面）
     bool compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inputReady, cudaEvent_t stageFree);
     struct Plane { size_t off; int elems; int rows; int lag; };   // 詰めた並びの 1 面（lag: 差分の相手。Y = 1、UV = 2）
@@ -127,8 +138,11 @@ private:
     std::vector<uint64_t*> hHdr_;
     std::vector<uint8_t*>  hData_;
     // 受ける側の GPU（dst_）
-    uint8_t*  dData_ = nullptr;      // 取り込んだ圧縮データ
-    void**    dCompPtrs_ = nullptr;  size_t* dCompBytes_ = nullptr;
+    // 取り込んだ圧縮データとそのチャンク表・ヘッダ。普段は 1 組、詰めたまま渡すときはリングの段数（解凍が upload まで遅れるため）
+    std::vector<uint8_t*>  dData_;
+    std::vector<void**>    dCompPtrs_;
+    std::vector<size_t*>   dCompBytes_;
+    std::vector<uint64_t*> dHdr_;
     std::vector<uint8_t*> dTight_;   // 展開した詰めた並び（普段は 1 面、詰めたまま渡すときはリングの段数）
     std::vector<void**>   dOutPtrs_; // その展開先のチャンク表
     size_t* dOutBufBytes_ = nullptr; size_t* dOutBytes_ = nullptr;
@@ -136,7 +150,6 @@ private:
     void*     dTemp_ = nullptr;      size_t  dTempBytes_ = 0;
     std::vector<cudaEvent_t> decBeg_, decEnd_;
     std::vector<cudaEvent_t> fetchEnd_, decompEnd_;
-    uint64_t* dHdr_ = nullptr;
     void*     dPlan_ = nullptr;          // Bitcomp の展開用プラン
     size_t    lastComp_ = 0;         // 直近の圧縮後の合計（取り込みの DMA の見込み）
 };

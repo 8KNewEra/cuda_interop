@@ -548,10 +548,10 @@ decode_thread::processFrame
   (既定ストリームの後) → xfer_fwd → nvCOMP 圧縮 → [cmpEnd] → (stageFree 待ち) → [sendBeg]
   → xfer_pack（メインメモリ hData_[s] へカーネルが直接書く）＋ ヘッダを DMA → [encEnd]
 表示用 GPU xfer_stream_
-  (local_ev_ と encEnd を待つ) → xfer_fetch（ヘッダと見込み分は DMA、超過分はカーネル）
-  → nvCOMP 展開 ─┬ 詰めたまま GUI へ（QML 版の通常）: 展開先リング[ringNo] を Frame に載せる
-                  └ それ以外: xfer_inv（差分を戻して r_y/r_uv[ringNo]）
-  → h2d_ev_[s] → decode_ready
+  (local_ev_ と encEnd と consumed[ringNo] を待つ) → xfer_fetch（ヘッダと見込み分は DMA、超過分はカーネル）
+  ─┬ 詰めたまま GUI へ（QML 版の通常）: 取り込み先[ringNo] まで。→ h2d_ev_[s] → decode_ready
+   │   解凍は engine の変換ストリームで upload のとき（8.5.3）: decode_ready 待ち → nvCOMP 解凍（展開先[ringNo]）→ 変換
+   └ それ以外: nvCOMP 解凍 → xfer_inv（差分を戻して r_y/r_uv[ringNo]）→ h2d_ev_[s] → decode_ready
 ```
 
 - **詰めた並び**: タイルごとに Y（w×h）、UV（w×h/2）を 16 バイト境界で並べ、64KB のチャンクに切って一括圧縮。
@@ -575,7 +575,23 @@ decode_thread::processFrame
   `xfer_split` で 64KB の仮想チャンクに切り分けてから同じ `xfer_pack` / `xfer_fetch` を使う（仮想チャンクは隙間なく並ぶので、
   表示用 GPU では取り込んだ先頭からそのまま展開できる）。
 
-#### 8.5.3 方式
+#### 8.5.3 解凍は使う側で（詰めたまま渡すとき）
+
+- デコーダは取り込み（`XferCodec::fetch`。メインメモリの枠 s → 表示用 GPU の取り込み先[ringNo]）までを行い、コマに
+  `VideoFrame::pending_expand`（`RingExpand`。`XferCodec` を共有で持つ）を付けて送る。`decode_ready` は取り込みの完了。
+- engine は upload で、変換ストリームが `decode_ready` を待った後、変換の直前に `pending_expand->run`（`XferCodec::expand`。
+  取り込み先[ringNo] → 展開先[ringNo]）。解凍するのは表示に出すコマだけ、時刻は Present の直後（`vblankDrawIssued` の後の upload）だけ。
+  解凍の時間は 1 コマの GPU の仕事（`gpuWorkMs`）に入り、表示の間隔の決め方にも入る。
+- 取り込み先・チャンク表・ヘッダはリングの段数ぶん持つ（解凍が upload まで遅れるため。16K・別 GPU 3 枚で約 1.2GB）。
+  デコーダが次にその段へ取り込む前に `consumed`（engine が変換の後に記録 = 解凍の後）を GPU 側で待つ（`wait_slot_consumed`）。
+  出さずに捨てたコマは解凍しないので待つものも無い。メインメモリの枠は取り込みで空くので 3 段のまま。
+- 経緯（2026-11-29）: 以前はデコーダが送ったコマを全部 xfer_stream_ で解凍していた。240Hz・16K の 4 倍速（2 vblank ごと）で、
+  出すのは 120 コマ/秒なのに解凍は 170〜220 回/秒。時刻も vblank と無関係で、解凍と次のコマの変換が描画・画面合成の時間帯に
+  重なると、描画が GPU で約 2ms 待たされて vblank に遅れた（Present ごとの記録 `CUDA_VIEWER_PRESENT_TRACE`。IMG_PROCESS_CORE.md 13.1）。
+- 性能表示の「展開」は取り込みだけになる（解凍・差分戻しの内訳は -1）。解凍は engine の「変換」に入る。
+  エンコード（save_encode）と、詰めたまま渡さないときは今までどおりデコーダが解凍まで行う（`XferCodec::decompress`）。
+
+#### 8.5.4 方式
 
 | 方式 | 結果（RTX 5000 Ada ×4、16K 8bit） |
 |---|---|

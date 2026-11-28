@@ -193,7 +193,9 @@ public:
     //   0 = 数えない）。setNextRelease の時刻は CSV と保険のタイマーにだけ使う
     void   setNextReleaseGen(quint64 gen) { nextReleaseGen_ = gen; }
     quint64 syncGen() const { return syncGen_.load(); }      // これまでの sync の回数（GUI スレッドから読む）
-    qint64 lastSyncNs() const { return lastSyncNs_.load(); }  // 最後の sync の時刻
+    qint64 lastSyncNs() const { return lastSyncNs_.load(); }  // 最後の sync の時刻（拍の vblank の時刻。VblankClock）
+    qint64 lastTickRecvNs() const { return lastTickRecvNs_; }  // GUI スレッドがその拍を受けた時刻（診断。PresentTrace）
+    quint64 frontSerial() const { return front_.valid ? front_.shown.serial : 0; }   // 表にあるコマ（診断。PresentTrace）
     // 次の upload / rerender で描くコマを出してよい時刻（mono_now_ns。0 = すぐ）。1 回の描画で使い捨て
     void   setNextRelease(qint64 releaseAtNs) { nextReleaseNs_ = releaseAtNs; }
     // upload にかかる CPU の時間の移動平均（ms。表示のペースが「今から間に合う vblank」を見積もる）
@@ -288,7 +290,7 @@ private:
     void collectRetiredGl();                         // 表から外れ、sync を 2 回過ぎたものを消す
     void kickPresent();                              // 待っているコマを sync に拾わせる（GUI スレッド）
     void onVblankTick(qint64 vblankNs, int vblanks); // vblank の拍（自前の表示。VblankClock から GUI スレッドへ）
-    bool frameDue() const;                           // 出してよい処理済みのコマがある（今の sync の回数・時刻で）
+    bool frameDue();                                 // 次の描画で表に入るコマがある（出してよい sync・時刻を過ぎ、GPU の処理も終わった）
     void setInteropNonBlocking(bool nb);             // 変換のストリームを blocking / non-blocking に（videoengine.cpp）
     bool interopNonBlocking_ = false;
     // 画面に入った後の計測（recordShownFrame が Queued で呼ぶ）
@@ -311,7 +313,8 @@ private:
     bool displayPrioInit_ = false;
     int displayStreamPriority();
     // 変換のストリームの CPU コールバックの時刻（計測）: データが揃った・変換が終わった
-    struct HostStamp { std::atomic<quint64> seq{0}; std::atomic<qint64> readyNs{-1}, convNs{-1}; };
+    // readyNs = データが揃った（decode_ready を待ち終えた）、expandNs = 詰めたタイルの解凍が終わった（無ければ -1）、convNs = 変換が終わった
+    struct HostStamp { std::atomic<quint64> seq{0}; std::atomic<qint64> readyNs{-1}, expandNs{-1}, convNs{-1}; };
     static constexpr int kHostStamps = 64;
     HostStamp hostStamps_[kHostStamps];
     quint64 uploadSeq_ = 0, curUploadSeq_ = 0;
@@ -517,6 +520,7 @@ private:
     qint64 retiredBytes_ = 0;                      // retireGl でまだ消していない分（空きメモリに足して数える）
     bool   ringDecided_ = false;                   // 今のファイルの組の数を決めた（reset で false）
     std::atomic<qint64> lastSyncNs_{0};
+    qint64 lastTickRecvNs_ = 0;
     std::atomic<bool> frontReset_{false};   // reset で表を消す（次の sync で）
     std::atomic<quint64> syncGen_{0};     // vblank の拍の回数（onVblankTick）
     std::atomic<int> plannedEvery_{1};    // 表示の間隔の予定（vblank の数。setPlannedPresentInterval）

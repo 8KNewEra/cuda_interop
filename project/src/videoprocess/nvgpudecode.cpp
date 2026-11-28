@@ -1,5 +1,6 @@
 #include "src/videoprocess/nvgpudecode.h"
 #include "src/videoprocess/decode_gpu_map.h"
+#include "src/main/gpuworklog.h"
 
 #include <QStringList>
 #include <QLibrary>
@@ -676,9 +677,36 @@ void nvgpudecode::record_decode_ready()
     }
 }
 
+void nvgpudecode::mark_expand_start()
+{
+    if (!GpuWorkLog::enabled()) return;
+    if (!readyStamps_) readyStamps_.reset(new ReadyStamp[ringSize]);
+    harvestDataLatency();   // この段の前の周回の分を先に書く
+    ReadyStamp& st = readyStamps_[ringNo];
+    if (cudaLaunchHostFunc(xfer_stream_, [](void* p) { static_cast<std::atomic<int64_t>*>(p)->store(mono_now_ns()); },
+                           &st.expandStartNs) != cudaSuccess)
+        cudaGetLastError();
+}
+
+// 詰めたまま渡すコマの解凍（VideoFrame::pending_expand）。engine が upload で変換ストリームに積む。
+//   XferCodec は共有で持つ（デコーダが片付けても、このコマが残っていれば解凍できる）。
+//   取り込み先・展開先はリングの ring 段: デコーダが次にこの段へ取り込む前に、engine がこの段を読み終えた印（consumed。
+//   変換の後に記録する = 解凍の後）を GPU 側で待つ（wait_slot_consumed）ので、解凍の前に上書きされない
+struct RingExpand : PendingExpand {
+    std::vector<std::shared_ptr<XferCodec>> codecs;
+    int ring = 0;
+    bool run(cudaStream_t stream) override
+    {
+        bool ok = true;
+        for (const auto& c : codecs) ok = c->expand(ring, stream) && ok;
+        return ok;
+    }
+};
+
 // 別 GPU のタイルを表示用 GPU のリング（r_y / r_uv の ringNo）へ送る
 bool nvgpudecode::transfer_remote(const std::vector<int>& tiles)
 {
+    Frame.pending_expand.reset();   // 解凍が要るのは圧縮転送で詰めたまま渡すときだけ（transfer_compressed が付け直す）
     if (!init_remote()) { qWarning() << "[nvgpudecode] 転送の準備に失敗"; return false; }
     const int s = stage_;
     stage_ = (stage_ + 1) % kStage;
@@ -728,6 +756,7 @@ bool nvgpudecode::transfer_remote(const std::vector<int>& tiles)
             && cudaStreamWaitEvent(xfer_stream_, local_ev_[s], 0) == cudaSuccess;
     wait_slot_consumed(xfer_stream_);   // 転送先（リングの ringNo 段）の前のコマを engine が読み終えてから書く
     for (int g : gpus) ok = ok && cudaStreamWaitEvent(xfer_stream_, remote_[g].end[s], 0) == cudaSuccess;
+    mark_expand_start();
     for (int i : tiles) {
         const VideoDecorder& d = vd[i];
         ok = ok
@@ -758,11 +787,11 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
     double fetchMs = 0, decompMs = 0, invMs = 0;
     bool haveStats = false, ok = true;
     for (auto& [g, idx] : byGpu) {
-        std::unique_ptr<XferCodec>& c = codecs_[g];
+        std::shared_ptr<XferCodec>& c = codecs_[g];
         if (!c) {
             std::vector<int> w, h;
             for (int i : idx) { w.push_back(vd[i].hw_frames[ringNo]->width); h.push_back(vd[i].hw_frames[ringNo]->height); }
-            c = std::make_unique<XferCodec>();
+            c = std::make_shared<XferCodec>();
             const bool pack = packed_eligible(vd[idx[0]].hw_frames[ringNo]);   // 詰めたまま GUI へ（差分は変換で戻す）
             if (!c->init(g, g_openglDeviceID, xferAlgo_, xferDelta_, bps, w, h, kStage, pack ? ringSize : 0)) {
                 qWarning() << "[nvgpudecode] 圧縮転送を使えないので、圧縮しない転送に戻します";
@@ -796,17 +825,27 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
         emit transfer_expand_parts(fetchMs, decompMs, invMs);
     }
 
-    // 表示用 GPU: 表示用 GPU のタイルと各 GPU の圧縮の完了を待って展開
+    // 表示用 GPU: 表示用 GPU のタイルと各 GPU の圧縮の完了を待って取り込む（詰めたまま渡すときは解凍しない: RingExpand）
     ok = ok && cudaEventRecord(local_ev_[s], dec_stream) == cudaSuccess
             && cudaStreamWaitEvent(xfer_stream_, local_ev_[s], 0) == cudaSuccess;
     wait_slot_consumed(xfer_stream_);   // 展開先（リングの ringNo 段）の前のコマを engine が読み終えてから書く
     for (auto& [g, idx] : byGpu) ok = ok && cudaStreamWaitEvent(xfer_stream_, codecs_[g]->compressedEvent(s), 0) == cudaSuccess;
+    mark_expand_start();
+    auto pending = std::make_shared<RingExpand>();
+    pending->ring = ringNo;
     for (auto& [g, idx] : byGpu) {
         XferCodec& c = *codecs_[g];
-        std::vector<XferCodec::Dst> dst;   // 詰めたまま渡すときは転送先リング r_y が無い（使わない）
-        if (!c.packed())
+        if (c.packed()) {
+            // 詰めたまま渡す: 取り込みだけ。解凍は engine が upload で変換の直前に行う（出すコマだけ・Present の直後だけ。
+            //   以前はここで送ったコマを全部解凍していて、240Hz・16K の 4 倍速で表示用 GPU の解凍が 1 秒に 170〜220 回（出すのは 120）、
+            //   時刻も vblank と無関係なので描画・画面合成の時間帯に重なり、描画が vblank に遅れていた（docs/DECODE_CORE.md 8.5.3）
+            ok = ok && c.fetch(s, ringNo, xfer_stream_);
+            pending->codecs.push_back(codecs_[g]);
+        } else {
+            std::vector<XferCodec::Dst> dst;
             for (int i : idx) dst.push_back({ vd[i].r_y[ringNo], vd[i].r_ypitch, vd[i].r_uv[ringNo], vd[i].r_uvpitch });
-        ok = ok && c.decompress(s, ringNo, xfer_stream_, dst);
+            ok = ok && c.decompress(s, ringNo, xfer_stream_, dst);
+        }
         if (c.packed()) {
             // 詰めたまま渡す: Frame のタイルを展開先（リングの ringNo 段）に向ける
             for (size_t k = 0; k < idx.size(); k++) {
@@ -821,12 +860,14 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
         }
     }
     cudaSetDevice(g_openglDeviceID);
-    if (cudaEventRecord(h2d_ev_[s], xfer_stream_) != cudaSuccess) ok = false;
+    if (cudaEventRecord(h2d_ev_[s], xfer_stream_) != cudaSuccess) ok = false;   // メインメモリの枠 s は取り込みで空く
     h2d_used_[s] = true;
     if (!ok) {
         qWarning() << "[nvgpudecode] 圧縮転送に失敗:" << cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    Frame.pending_expand = pending->codecs.empty() ? nullptr : pending;
+    xferDeferred_ = bool(Frame.pending_expand);
     record_decode_ready();
     return true;
 }
@@ -1661,6 +1702,11 @@ void nvgpudecode::harvestDataLatency()
     for (int i = 0; i < ringSize; i++) {
         ReadyStamp& st = readyStamps_[i];
         const int64_t p = st.publishNs.load(), r = st.readyNs.load();
+        // 診断: 戻す仕事の始まりと終わり（揃った時刻）。終わりが始まりより後のときだけ（次の周回の始まりと混ぜない）
+        if (const int64_t s = st.expandStartNs.load(); s > 0 && r > s) {
+            GpuWorkLog::add(xferDeferred_ ? "fetch" : "expand", i, s, r);   // 詰めたまま渡すときは取り込みだけ
+            st.expandStartNs.store(0);
+        }
         if (p <= 0 || r <= 0) continue;
         const double l = double(r - p);
         st.publishNs.store(0);   // 拾った
