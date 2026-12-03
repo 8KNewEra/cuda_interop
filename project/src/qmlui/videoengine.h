@@ -98,6 +98,11 @@ public:
 
     // ファイルを閉じたとき（画面を黒に戻す）
     void reset();
+    // ファイルの後始末（docs/DECODE_CORE.md 3.7）: reset に加え、組（表・処理済み・裏・空き）を全部消し、頼んでいた組も届きしだい捨てる。
+    //   消した GL の資源を実際に消し終え（描画が 2 回過ぎてから。retireGl）、GPU で終わったら fileResourcesReleased を出す。
+    //   次のファイルの最初のコマでは入力テクスチャなども作り直す
+    void releaseFileResources();
+    bool releasingFile() const { return releasing_; }
 
     // エンコード状態（GLWidget::encode_mode と同じ）
     void encode_mode(int flag);
@@ -190,6 +195,12 @@ public:
     //     見直し・裏が空いた知らせから upload したコマが、描画の GPU が遅れたコマ（B）の 99% だった。2026-11-29）
     bool   drawPending() const { return awaitingPresent_ || (heartbeat_ && !ready_.empty()); }
     bool   backFree() const { return fbo != 0 || !spare_.empty() || slotsMade_ + slotsPending_ < ringSize_; }
+    // 今のファイルの組の数を決め、その数だけ作り終えた（頼んで届いていない組がない）
+    bool   ringComplete() const { return ringDecided_ && slotsPending_ == 0 && slotsMade_ >= ringSize_; }
+    // 計測（診断）: 表示側が持っている組のメモリ（例「組 4 個（頼んで届いていない 0）× 2.12 GB = 8.49 GB・消す待ち 0.00 GB」）
+    QString ringMemoryText() const;
+    // 計測（診断）: 再生を始めてからこの時刻まで、処理に要る時間（readySpan）の 1 コマごとの内訳をログに出す（[start]）
+    void   traceStartup(qint64 untilNs) { startTraceUntilNs_ = untilNs; startTraceBeginNs_ = mono_now_ns(); }
     int    ringSize() const { return ringSize_; }       // 組の数（2〜4。ファイルを開いたときに決める）
     int    readyCount() const { return int(ready_.size()); }   // 処理済みで表を待つコマの数
     static int  procBands();       // 診断 CUDA_VIEWER_PROC_BANDS
@@ -274,6 +285,10 @@ signals:
     //   swapMaxMs = 前のコマからの描画〜画面に入るまでの最長、guiLagMs = 画面に入った知らせが GUI スレッドに届くまでの最長
     void framePresented(qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs);
     void backFreed();                 // 裏のコマが表に入り、裏が空いた（描画から出る。受け手は Queued）
+    // 今のファイルの組（処理済みのコマの置き場）が全部そろった（ringComplete。決めるたびに 1 回。受け手は Queued）。
+    //   PlayerController はこれと最初のコマを待ってから再生を始める（docs/DECODE_CORE.md 3.8）
+    void ringCompleted();
+    void fileResourcesReleased();     // releaseFileResources の後始末が終わった（受け手は Queued）
     // この vblank の描画を GPU に積み終えた（Present した。描かない vblank は拍を処理し終えたとき）。
     //   PlayerController::tryPresent は次のコマの処理（upload）をこの後に積む（描画が処理の後ろに並んで vblank に遅れないように）
     void vblankDrawIssued();
@@ -570,6 +585,19 @@ private:
     qint64 slotBytes(int width, int height, bool rgba16) const;
     qint64 retiredBytes_ = 0;                      // retireGl でまだ消していない分（空きメモリに足して数える）
     bool   ringDecided_ = false;                   // 今のファイルの組の数を決めた（reset で false）
+    bool   ringCompleteSent_ = false;              // ringCompleted を出した（組の数を決め直すと false）
+    // ファイルの後始末（releaseFileResources）
+    bool   releasing_ = false;
+    qint64 releaseStartNs_ = 0;
+    int    releaseRenders_ = 0;                    // 後始末の間に画面に入った描画の回数（ログ用）
+    Slot   releasedFront_;                         // 後始末で表から外した組（syncFront が外し、continueRelease が消す）
+    bool   forceInputReinit_ = false;              // 次の upload で入力テクスチャなどを作り直す
+    void   continueRelease();
+    int    texDeletesPending_ = 0;                 // SlotMaker に消すのを頼んで終わっていない回数
+    qint64 releaseFreedBytes_ = 0;                 // 後始末で消した量（ログ用）
+    double releaseDeleteMs_ = 0;                   //   それを消すのにかかった時間（SlotMaker のスレッド。ログ用）
+    void   onTexturesDeleted(qint64 bytes, int count, double ms);
+    void   noteRingProgress();                     // そろったら ringCompleted を 1 回出す
     std::atomic<qint64> lastSyncNs_{0};
     qint64 lastTickRecvNs_ = 0;
     qint64 lastTickPostNs_ = 0;
@@ -606,6 +634,7 @@ private:
     RecentSamples<32> gpuWork_;       // 1 コマの GPU の仕事（gpuWorkMs）
     RecentSamples<64> renderGpu_;     // 1 回の描画の GPU の時間（renderGpuMs）
     RecentSamples<64> readySpan_;     // 処理に要る時間（readySpanMs）
+    qint64 startTraceUntilNs_ = 0, startTraceBeginNs_ = 0;   // traceStartup
     RecentSamples<64> frameCycle_;    // 1 コマに要る時間（frameCycleMs）
     quint32 cycleEpoch_ = 0;          // 測り直した回数（restartFrameCycle。その前に upload したコマは数えない）
     quint32 workEpoch_ = 0;           // 1 コマの仕事が変わった回数（restartWorkMeasure。その前に upload したコマは数えない）

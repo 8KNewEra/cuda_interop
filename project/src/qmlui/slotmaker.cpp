@@ -6,6 +6,7 @@
 #include <QOffscreenSurface>
 #include <QThread>
 #include <QDebug>
+#include <algorithm>
 
 #include <cuda_runtime.h>
 #include <cuda_gl_interop.h>
@@ -48,7 +49,8 @@ void SlotMaker::stop()
     {
         QMutexLocker lock(&mutex_);
         stop_ = true;
-        queue_.clear();
+        // 作る仕事は捨てる。消す仕事は済ませてから抜ける（run）
+        queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [](const Job& j) { return j.del.empty(); }), queue_.end());
         cond_.wakeAll();
     }
     thread_->wait();   // 作っている途中の 1 組は作り終えてから抜ける（その分は made で渡る）
@@ -65,6 +67,17 @@ void SlotMaker::request(int n, int w, int h, bool rgba16)
     cond_.wakeOne();
 }
 
+void SlotMaker::destroyTextures(const std::vector<unsigned>& tex, qint64 bytes)
+{
+    if (tex.empty()) return;
+    QMutexLocker lock(&mutex_);
+    Job j;
+    j.del = tex;
+    j.delBytes = bytes;
+    queue_.push_back(std::move(j));
+    cond_.wakeOne();
+}
+
 void SlotMaker::run()
 {
     if (!ctx_->makeCurrent(surface_)) {
@@ -78,9 +91,16 @@ void SlotMaker::run()
         {
             QMutexLocker lock(&mutex_);
             while (queue_.empty() && !stop_) cond_.wait(&mutex_);
-            if (stop_) break;
+            if (stop_ && queue_.empty()) break;   // 止めるときも、残った消す仕事は済ませる（stop が作る仕事は捨てている）
             job = queue_.front();
             queue_.pop_front();
+        }
+        if (!job.del.empty()) {
+            const qint64 t0 = mono_now_ns();
+            f->glDeleteTextures(GLsizei(job.del.size()), job.del.data());
+            f->glFinish();   // GPU が手放すまで（受け手はこの後に空きメモリを数える）
+            emit texturesDeleted(job.delBytes, int(job.del.size()), (mono_now_ns() - t0) / 1e6);
+            continue;
         }
         Made m;
         m.w = job.w; m.h = job.h; m.rgba16 = job.rgba16;

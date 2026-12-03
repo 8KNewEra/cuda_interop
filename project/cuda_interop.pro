@@ -10,6 +10,7 @@ LIBS += -lopengl32
 win32: LIBS += -lpdh      # GPU の 3D 使用率（info_thread）
 win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp）
 win32: LIBS += -ld3d12          # 描画と処理の順番を決める共有フェンス（draworderfence.cpp）
+win32: LIBS += -ldbghelp         # 診断: GUI スレッドが塞がった間のスタックの名前（guistallsampler.cpp）
 win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine.cpp の表示の計測。DwmGetCompositionTimingInfo）
 
 # ---- 外部ライブラリ（すべて 3rdparty/ に同梱）----
@@ -43,6 +44,8 @@ QT += quick qml quickcontrols2
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
+# 診断: release でも PDB を出す（最適化は変わらない）。GUI スレッドのスタック（guistallsampler.cpp）に自分の関数名を出すため
+CONFIG += force_debug_info
 
 # You can make your code fail to compile if it uses deprecated APIs.
 # In order to do so, uncomment the following line.
@@ -98,6 +101,8 @@ SOURCES += \
     $$PWD/src/qmlui/drawdonewaiter.cpp \
     $$PWD/src/qmlui/draworderfence.cpp \
     $$PWD/src/qmlui/guiactivity.cpp \
+    $$PWD/src/qmlui/guistallsampler.cpp \
+    $$PWD/src/qmlui/gpumemlog.cpp \
     $$PWD/src/qmlui/slotmaker.cpp \
     $$PWD/src/qmlui/gldxinterop.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
@@ -150,6 +155,8 @@ HEADERS += \
     $$PWD/src/qmlui/drawdonewaiter.h \
     $$PWD/src/qmlui/draworderfence.h \
     $$PWD/src/qmlui/guiactivity.h \
+    $$PWD/src/qmlui/guistallsampler.h \
+    $$PWD/src/qmlui/gpumemlog.h \
     $$PWD/src/qmlui/slotmaker.h \
     $$PWD/src/qmlui/gldxinterop.h \
     $$PWD/src/qmlui/quickinputforwarder.h \

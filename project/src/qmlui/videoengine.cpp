@@ -407,8 +407,10 @@ bool VideoEngine::initialize()
         int dev = 0;
         cudaGetDevice(&dev);
         slotMaker_ = new SlotMaker(this);
-        if (slotMaker_->start(ctx_, dev))
+        if (slotMaker_->start(ctx_, dev)) {
             connect(slotMaker_, &SlotMaker::made, this, &VideoEngine::onSlotMade, Qt::QueuedConnection);
+            connect(slotMaker_, &SlotMaker::texturesDeleted, this, &VideoEngine::onTexturesDeleted, Qt::QueuedConnection);
+        }
     }
 
     fpsTimer.start();
@@ -656,6 +658,10 @@ void VideoEngine::deleteGpuQ(const GpuQ& q)
 void VideoEngine::recordShownFrame()
 {
     renderGen_.fetch_add(1);
+    if (releasing_) {   // ファイルの後始末: 描画が進んだので続ける（engine の文脈で）
+        ++releaseRenders_;
+        QMetaObject::invokeMethod(this, [this] { continueRelease(); }, Qt::QueuedConnection);
+    }
     qCDebug(lcPacing) << "frameShown gen" << syncGen_.load();
 
     // 計測は GUI スレッドで（front_ を書くのは sync だけなので、ここで読んでよい）
@@ -930,17 +936,43 @@ void VideoEngine::collectRetiredGl()
 {
     if (retiredGl_.empty()) return;
     const quint64 gen = renderGen_.load();
+    std::vector<unsigned> del;
+    qint64 delBytes = 0;
     for (size_t i = 0; i < retiredGl_.size();) {
         const GLuint t = retiredGl_[i].tex;
         const bool inFront = t == front_.dispTex || t == front_.fboTex || t == front_.tempTex || t == front_.histTex;
         if (!inFront && gen >= retiredGl_[i].gen + 2) {
-            glDeleteTextures(1, &t);
-            retiredBytes_ -= retiredGl_[i].bytes;
+            del.push_back(t);
+            delBytes += retiredGl_[i].bytes;
             retiredGl_[i] = retiredGl_.back();
             retiredGl_.pop_back();
         } else {
             ++i;
         }
+    }
+    if (del.empty()) return;
+    // 消すのは SlotMaker のスレッドで（共有の文脈。16K の組は 1 つ 40〜70 ms かかり、GUI スレッドが止まっていた）。
+    //   消し終わるまでは retiredBytes_ に残す（空きメモリに足して数える分。onTexturesDeleted で減らす）
+    if (slotMaker_ && slotMaker_->running()) {
+        ++texDeletesPending_;
+        slotMaker_->destroyTextures(del, delBytes);
+    } else {
+        glDeleteTextures(GLsizei(del.size()), del.data());
+        retiredBytes_ -= delBytes;
+        if (releasing_) releaseFreedBytes_ += delBytes;
+    }
+}
+
+// SlotMaker がテクスチャを消し終えた（GPU が手放した）
+void VideoEngine::onTexturesDeleted(qint64 bytes, int count, double ms)
+{
+    Q_UNUSED(count);
+    texDeletesPending_ = std::max(0, texDeletesPending_ - 1);
+    retiredBytes_ -= bytes;
+    if (releasing_) {
+        releaseFreedBytes_ += bytes;
+        releaseDeleteMs_ += ms;
+        continueRelease();
     }
 }
 
@@ -1002,7 +1034,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     const bool want16 = wantsRgba16(Frame);
     // 診断: ファイルを開いて最初のコマ（作り直しのある upload）の CPU の時間の内訳をログに出す。
     //   この upload は GUI スレッドを 1〜1.6 秒止めていた（16K。8bit → 10bit のファイルを開いたとき 1.57 秒。2026-11-29）
-    const bool ff = want_w != width_ || want_h != height_ || want16 != rgba16_ || !ringDecided_;
+    const bool ff = want_w != width_ || want_h != height_ || want16 != rgba16_ || !ringDecided_ || forceInputReinit_;
     const qint64 ffStart = mono_now_ns();
     qint64 ffLast = ffStart;
     QStringList ffParts;
@@ -1012,7 +1044,8 @@ void VideoEngine::upload(const VideoFrame& Frame)
         ffParts << QString("%1 %2ms").arg(name).arg((t - ffLast) / 1e6, 0, 'f', 1);
         ffLast = t;
     };
-    if (want_w != width_ || want_h != height_ || want16 != rgba16_) {
+    if (want_w != width_ || want_h != height_ || want16 != rgba16_ || forceInputReinit_) {
+        forceInputReinit_ = false;   // ファイルの後始末の後は同じ大きさでも作り直す（どのファイルも同じ手順で始める）
         if (want16 != rgba16_)
             qDebug() << "[VideoEngine] 処理経路:" << (want16 ? "10bit（RGBA16）" : "8bit（RGBA8）");
         rgba16_ = want16;
@@ -1578,7 +1611,31 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     if (procH.gpuEndNs > 0 && painted.uploadNs > 0) {
         const double ms = std::clamp((procH.gpuEndNs - painted.uploadNs) / 1e6, 0.0, 200.0);
         readyLat_.add(ms);
-        if (steady_ && lastPresentNs_ >= 0 && painted.workEpoch == workEpoch_) {
+        // 表示のペースで出したコマ（releaseGen あり）だけ数える。ペースを使わずに出したコマ（再生の立ち上がり・シーク明けなど）は
+        //   データが揃うのを待たずに upload するので、データ待ちが入る（10bit で 22ms。それが 99 パーセンタイルに約 1 秒残り、
+        //   毎回 2 sync 先に出して約 40 枚/秒になっていた。2026-12-03）
+        const bool counted = steady_ && lastPresentNs_ >= 0 && painted.workEpoch == workEpoch_ && painted.releaseGen > 0;
+        if (startTraceUntilNs_ > 0 && mono_now_ns() < startTraceUntilNs_) {
+            // 計測（診断）: 再生を始めた直後の 1 コマごとの処理に要る時間の内訳（upload の始め → データが揃った → 変換が終わった →
+            //   GL の処理の始め → 終わり）。readySpan の 99 パーセンタイルが 1 周期を超えると、表示のペースが 2 sync 先に出す
+            double dataMs = -1, convMs = -1;
+            if (painted.upSeq > 0) {
+                const HostStamp& h = hostStamps_[painted.upSeq % kHostStamps];
+                if (h.seq.load() == painted.upSeq) {
+                    const qint64 rd = h.readyNs.load(), cv = h.convNs.load();
+                    if (rd > 0) dataMs = (rd - painted.uploadNs) / 1e6;
+                    if (cv > 0) convMs = (cv - painted.uploadNs) / 1e6;
+                }
+            }
+            const double procStartMs = procH.gpuStartNs > 0 ? (procH.gpuStartNs - painted.uploadNs) / 1e6 : -1;
+            qDebug().noquote() << QString("[start] +%1 ms コマ %2: 処理に要る時間 %3 ms%4（upload の始めから データが揃う %5・変換の終わり %6・"
+                                          "GL の処理の始め %7 ms）。今の 99 パーセンタイル %8 ms")
+                                      .arg((mono_now_ns() - startTraceBeginNs_) / 1e6, 0, 'f', 0).arg(painted.frameNo)
+                                      .arg(ms, 0, 'f', 2).arg(counted ? "" : "（数えない）")
+                                      .arg(dataMs, 0, 'f', 2).arg(convMs, 0, 'f', 2).arg(procStartMs, 0, 'f', 2)
+                                      .arg(readySpanMs() , 0, 'f', 2);
+        }
+        if (counted) {
             readySpan_.add(ms);
             if (painted.releaseOffNs >= 0 && painted.cycleEpoch == cycleEpoch_) frameCycle_.add(std::min(painted.releaseOffNs / 1e6 + ms, 200.0));
         }

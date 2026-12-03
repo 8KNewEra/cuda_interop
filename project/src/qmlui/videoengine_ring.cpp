@@ -237,6 +237,7 @@ void VideoEngine::rebuildRing(int width, int height)
     }
     ringSize_ = decideRingSize(slotBytes(width, height, rgba16_));
     ringDecided_ = true;
+    ringCompleteSent_ = false;
     const int afterFree0 = slotsMade_;
     // 余った空きの組は消す（前のファイルより組を減らした）
     while (slotsMade_ > ringSize_ && !spare_.empty()) {
@@ -255,6 +256,105 @@ void VideoEngine::rebuildRing(int width, int height)
     ringMadeLast_ = std::max(0, need);
     if (need > 0) requestSlots(need, width, height);
     ringMakeMsLast_ = (mono_now_ns() - tMake) / 1e6;
+    noteRingProgress();   // 前のファイルの組をそのまま使えた・ここで作った
+}
+
+QString VideoEngine::ringMemoryText() const
+{
+    const qint64 one = (width_ > 0 && height_ > 0) ? slotBytes(width_, height_, rgba16_) : 0;
+    return QString("組 %1 個（頼んで届いていない %2）× %3 GB = %4 GB・消す待ち %5 GB")
+        .arg(slotsMade_).arg(slotsPending_).arg(one / 1e9, 0, 'f', 2)
+        .arg(one * slotsMade_ / 1e9, 0, 'f', 2).arg(retiredBytes_ / 1e9, 0, 'f', 2);
+}
+
+// ---- ファイルの後始末 ----
+void VideoEngine::releaseFileResources()
+{
+    reset();   // 処理済みのコマを空きへ・表は次の sync で消す・計測を戻す
+    releasing_ = true;
+    releaseStartNs_ = mono_now_ns();
+    releaseRenders_ = 0;
+    releaseFreedBytes_ = 0;
+    releaseDeleteMs_ = 0;
+    if (makeCurrent()) {
+        // 入力テクスチャと画像保存用（大きさはファイルごと。次のファイルの最初のコマで作り直す: forceInputReinit_）
+        waitScreenshotSaved();
+        inputSurfRetire.drain();
+        if (cudaResource1) { cudaGraphicsUnregisterResource(cudaResource1); cudaResource1 = nullptr; }
+        if (inputTextureID) {
+            retireGl(inputTextureID, 0, qint64(width_) * height_ * (rgba16_ ? 8 : 4));
+            inputTextureID = 0;
+        }
+        if (d_cudaScreenshot) {
+            releaseFreedBytes_ += qint64(d_cudaScreenshotPitch) * height_;
+            cudaFree(d_cudaScreenshot);
+            d_cudaScreenshot = nullptr;
+            d_cudaScreenshotPitch = 0;
+        }
+        // 裏と空きの組を消す（表は次の sync が外してから: syncFront → continueRelease）
+        if (fbo) {
+            Slot s = takeBack();
+            destroySlot(s);
+            --slotsMade_;
+        }
+        for (SpareSlot& sp : spare_) {
+            if (sp.freeFence) deadFences_.push_back(sp.freeFence);
+            destroySlot(sp.slot);
+            --slotsMade_;
+        }
+        spare_.clear();
+        {
+            QMutexLocker lock(&fenceMutex_);
+            if (backFreeFence_) { glDeleteSync(backFreeFence_); backFreeFence_ = nullptr; }
+        }
+        deleteDeadFences();
+    }
+    ringDecided_ = false;
+    ringCompleteSent_ = false;
+    forceInputReinit_ = true;
+    continueRelease();
+}
+
+// 後始末の続き（GUI スレッド。描画が画面に入るたび・頼んでいた組が届くたびに呼ばれる）:
+//   表から外した組を消し、消してよくなった GL の資源を消す。全部消えたら GPU で終わるのを待って知らせる
+void VideoEngine::continueRelease()
+{
+    if (!releasing_) return;
+    if (!makeCurrent()) {   // 文脈が無い（初期化に失敗した）: 消すものも無いので終わったことにする
+        releasing_ = false;
+        emit fileResourcesReleased();
+        return;
+    }
+    if (releasedFront_.fbo) {
+        destroySlot(releasedFront_);
+        --slotsMade_;
+    }
+    collectRetiredGl();
+    deleteDeadFences();
+    if (!front_.fbo && retiredGl_.empty() && texDeletesPending_ == 0 && slotsPending_ == 0) {
+        const qint64 tFinish = mono_now_ns();
+        glFinish();   // この文脈で消したもの（FBO など）も GPU で手放させる（大きいテクスチャは SlotMaker が消して待った）
+        releasing_ = false;
+        slotsMade_ = 0;
+        qDebug().noquote() << QString("[VideoEngine] 前のファイルの組を片付けた: %1 ms（描画 %2 回を待った・消した %3 GB（別のスレッドで %4 ms）・"
+                                      "GPU の終わりを待つ %5 ms）")
+                                  .arg((mono_now_ns() - releaseStartNs_) / 1e6, 0, 'f', 1).arg(releaseRenders_)
+                                  .arg(releaseFreedBytes_ / 1e9, 0, 'f', 2).arg(releaseDeleteMs_, 0, 'f', 1)
+                                  .arg((mono_now_ns() - tFinish) / 1e6, 0, 'f', 1);
+        emit fileResourcesReleased();
+        return;
+    }
+    // まだ: 表を外す sync・消してよい時期（描画 2 回）を進めるため、描き直しを頼む（画面に入ると recordShownFrame からまた呼ばれる）。
+    //   ウィンドウが隠れていて描かないときは、見えて描いたときに進む
+    emit frameReady();
+}
+
+// 組が全部そろったら知らせる（決めるたびに 1 回）
+void VideoEngine::noteRingProgress()
+{
+    if (ringCompleteSent_ || !ringComplete()) return;
+    ringCompleteSent_ = true;
+    emit ringCompleted();
 }
 
 // 組を n 個頼む。SlotMaker があれば別スレッドで作る（onSlotMade）。無ければここで作って裏か空きに入れる
@@ -280,9 +380,20 @@ void VideoEngine::requestSlots(int n, int width, int height)
 void VideoEngine::onSlotMade(const SlotMaker::Made& m)
 {
     slotsPending_ = std::max(0, slotsPending_ - 1);
+    if (releasing_) {
+        // ファイルの後始末の間に届いた組（前のファイルで頼んだ分）は捨てる
+        if (m.ok && makeCurrent()) {
+            glWaitSync(m.fence, 0, GL_TIMEOUT_IGNORED);
+            glDeleteSync(m.fence);
+            discardMade(m);
+        }
+        continueRelease();
+        return;
+    }
     if (!m.ok) {
         qWarning() << "[VideoEngine] 組を作れない（表示用 GPU のメモリが足りない）";
         ringSize_ = std::max(1, slotsMade_ + slotsPending_);
+        noteRingProgress();   // 作れた数で足りることにした
         return;
     }
     if (!makeCurrent()) { discardMade(m); return; }
@@ -314,6 +425,7 @@ void VideoEngine::onSlotMade(const SlotMaker::Made& m)
     qDebug().noquote() << QString("[VideoEngine] 組を作った（別のスレッド）: テクスチャ %1ms・CUDA の登録 %2ms（%3 / %4 組）")
                           .arg(m.texMs, 0, 'f', 1).arg(m.regMs, 0, 'f', 1).arg(slotsMade_).arg(ringSize_);
     emit backFreed();   // 組を待っていたコマを処理できる（受け手は Queued）
+    noteRingProgress();
 }
 
 void VideoEngine::discardMade(const SlotMaker::Made& m)
@@ -348,6 +460,13 @@ bool VideoEngine::syncFront()
         front_.valid = false;
         front_.histValid = false;
         front_.shown = ShownFrame{};
+        if (releasing_ && front_.fbo) {
+            // ファイルの後始末: 表の組も消す（この sync の後は貼らない。消すのは engine の文脈で: continueRelease）
+            releasedFront_ = front_;
+            front_ = Slot{};
+            QMutexLocker lock(&fenceMutex_);
+            if (displayDoneFence_) { deadFences_.push_back(displayDoneFence_); displayDoneFence_ = nullptr; }
+        }
     }
     if (ready_.empty()) return false;
     const quint64 gen = syncGen_.load();   // vblank の拍の回数（onVblankTick）

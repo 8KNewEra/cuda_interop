@@ -22,11 +22,13 @@
 #include <QVariantList>
 #include <QElapsedTimer>
 #include <QList>
-#include <QPointer>
 #include <deque>
+#include <memory>
 #include <vector>
 #include "src/main/__global__.h"
 #include "src/qmlui/recentsamples.h"
+
+class GuiStallSampler;
 
 class VideoEngine;
 class decode_thread;
@@ -286,9 +288,14 @@ private:
     // ---- 止めたデコーダの片付け（GUI スレッドは待たない。docs/DECODE_CORE.md 3.7）----
     //   片付け（NVDEC・FFmpeg・音声の解放、GPU の同期）はデコードスレッドの上で行い、終わったら destroyed で知らせる。
     //   次のファイルは片付けが終わってから開く（デコーダは VideoInfo などの共有の状態を書くので、前の片付けと重ねない）
-    QList<QPointer<QThread>> retiringThreads_;   // 片付け中のスレッド（アプリの終了時だけ待つ）
+    QList<QThread*> retiringThreads_;            // 止めたスレッド（終わったものから消す。アプリの終了時だけ待つ）
     int     retiringDecoders_ = 0;               // 片付けが終わっていないデコーダの数
     QString pendingOpenPath_;                    // 片付けが終わったら開くファイル（空 = なし）
+    bool    engineReleasing_ = false;            // 表示側の後始末（VideoEngine::releaseFileResources）が終わっていない
+    qint64  engineReleaseStartNs_ = 0;
+    double  engineReleaseMs_ = -1, decoderRetireMs_ = -1;   // 後始末にかかった時間（ログ用）
+    void    onEngineReleased();
+    void    tryStartPending();                   // 後始末が全部終わっていれば、待っていたファイルを開く
     qint64  retireStartNs_ = 0;                  // 止めた時刻（ログ用）
     // 計測（診断）: 片付けの間に GUI スレッドが塞がったか（5 ms おきのタイマーの間隔の最大と、そのとき塞いでいた印）
     QTimer  retireProbe_;
@@ -296,8 +303,30 @@ private:
     qint64  retireProbeMaxNs_  = 0;
     qint64  retireProbeMaxAtNs_ = 0;             // 最大の間隔が始まった時刻（止めてから）
     QString retireProbeBlame_;
+    // 計測（診断）: 片付けの間に GUI スレッドが塞がったら、そのときのスタックを取ってログへ（guistallsampler.h）
+    std::unique_ptr<GuiStallSampler> stallSampler_;
     void onDecoderRetired();
+
+    // ---- 開いた直後の準備（準備がそろってから再生を始める。docs/DECODE_CORE.md 3.8）----
+    //   デコーダの準備ができたら最初のコマを 1 枚だけデコードして止めたまま出し、表示側の組がそろうのを待つ。
+    //   そろったら拍（fps_thread）・再生・音声・表示のペースの計測をそろって始める
+    bool    preparing_ = false;
+    bool    prepFirstFrame_ = false;      // 最初のコマが届いた
+    bool    prepRing_ = false;            // 表示側の組がそろった（VideoEngine::ringCompleted）
+    qint64  openNs_ = 0;                  // ファイルを開く指示の時刻（ログ用）
+    qint64  prepStartNs_ = 0, prepFirstFrameNs_ = 0, prepRingNs_ = 0;
+    void    onRingCompleted();
+    void    tryFinishPreparing();
+
+    // ---- 計測（診断）: 再生を始めた直後（kStartTraceNs の間）、裏に描いたコマごとに出す sync の決め方と、
+    //   前のコマからの待ちの理由を [start] の行に出す。GPU のメモリは [mem] の行に出す ----
+    static constexpr qint64 kStartTraceNs = 2500000000LL;
+    qint64  startTraceBeginNs_ = 0, startTraceUntilNs_ = 0;
+    struct StartWaits { int empty = 0, backBusy = 0, notReady = 0, laterSync = 0, drawPending = 0; } startWaits_;
+    bool    startTracing() const { return startTraceUntilNs_ > 0 && mono_now_ns() < startTraceUntilNs_; }
+    void    logMemory(const char* when);
     void waitRetiringDecoders();
+    void deleteFinishedThreads();
     void decode_view(VideoFrame Frame, bool pause, bool reverse);
     void showFrame(const VideoFrame& f);   // 表示するコマの番号・時刻を画面へ（frameChanged）
 

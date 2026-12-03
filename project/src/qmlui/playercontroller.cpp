@@ -1,6 +1,8 @@
 #include "src/qmlui/playercontroller.h"
 #include "src/qmlui/videoengine.h"
 #include "src/qmlui/guiactivity.h"
+#include "src/qmlui/guistallsampler.h"
+#include "src/qmlui/gpumemlog.h"
 #include <QStringList>
 
 #include "src/videoprocess/avidecode.h"
@@ -26,6 +28,7 @@
 #include <cmath>
 #include <algorithm>
 #include <utility>
+#include <memory>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -80,7 +83,9 @@ PlayerController::PlayerController(QObject* parent)
     // 計測（診断）: 止めたデコーダの片付けの間、GUI スレッドが塞がったかを測る（onDecoderRetired で出す）
     retireProbe_.setInterval(5);
     retireProbe_.setTimerType(Qt::PreciseTimer);
+    stallSampler_ = std::make_unique<GuiStallSampler>();   // GUI スレッドで作る（このスレッドを測る）
     connect(&retireProbe_, &QTimer::timeout, this, [this] {
+        stallSampler_->beat();
         const qint64 now = mono_now_ns();
         const qint64 gap = now - retireProbeLastNs_;
         if (gap > retireProbeMaxNs_) {
@@ -143,6 +148,8 @@ bool PlayerController::initialize()
             }, Qt::QueuedConnection);
     // 表示のペース: 処理済みのコマが表に入って組が空いた。次のコマを処理しておく
     connect(engine_, &VideoEngine::backFreed, this, [this] { tryPresent(); }, Qt::QueuedConnection);
+    connect(engine_, &VideoEngine::ringCompleted, this, &PlayerController::onRingCompleted, Qt::QueuedConnection);
+    connect(engine_, &VideoEngine::fileResourcesReleased, this, &PlayerController::onEngineReleased, Qt::QueuedConnection);
     // この vblank の描画を GPU に積み終えた: 処理を始める時刻を待っていたコマを見直す（描画の後に処理を積む。tryPresent）
     connect(engine_, &VideoEngine::vblankDrawIssued, this, [this] { if (plannedGen_ > 0) tryPresent(); }, Qt::QueuedConnection);
     // この拍の描画を積んだ後（upload の後）: UI の定期更新を出す（onDrawIssuedUi）
@@ -848,20 +855,40 @@ void PlayerController::openFileDialog()
     dlg->setDirectory(startDir);
     dlg->setFileMode(QFileDialog::ExistingFile);
     dlg->setNameFilter(tr("動画ファイル (*.mp4 *.avi *.mkv *.mov)"));
-    connect(dlg, &QFileDialog::fileSelected, this, [this](const QString& filePath) {
+    // 計測（診断）: ファイルを選んでからダイアログが閉じ終わるまでの GUI スレッドの時間。
+    //   ファイルの切り替えで GUI スレッドが約 0.3 秒止まり、その間に印のある処理がなかった（2026-12-03）。
+    //   Windows のネイティブのダイアログは別スレッドで動き、閉じるときに GUI スレッドがそのスレッドを待つ（最大 500 ms）ので、それかを確かめる
+    auto selectedNs = std::make_shared<qint64>(0);
+    connect(dlg, &QFileDialog::fileSelected, this, [this, selectedNs](const QString& filePath) {
+        *selectedNs = mono_now_ns();
         openFile(QUrl::fromLocalFile(filePath));
+        qDebug().noquote() << QString("[open] ファイルのダイアログ: 選んだファイルを開く処理（openFile） %1 ms")
+                                  .arg((mono_now_ns() - *selectedNs) / 1e6, 0, 'f', 1);
+    });
+    connect(dlg, &QDialog::finished, this, [selectedNs](int) {
+        if (*selectedNs == 0) return;   // 選ばずに閉じた
+        qDebug().noquote() << QString("[open] ファイルのダイアログ: 閉じた（finished）。選んでから %1 ms")
+                                  .arg((mono_now_ns() - *selectedNs) / 1e6, 0, 'f', 1);
+    });
+    connect(dlg, &QObject::destroyed, this, [selectedNs]() {
+        if (*selectedNs == 0) return;
+        qDebug().noquote() << QString("[open] ファイルのダイアログ: 片付いた（destroyed）。選んでから %1 ms")
+                                  .arg((mono_now_ns() - *selectedNs) / 1e6, 0, 'f', 1);
     });
     dlg->open();
 }
 
 void PlayerController::openFile(const QUrl& url)
 {
+    GuiActivity::Scope gui("openFile");
     const QString filePath = url.isLocalFile() ? url.toLocalFile() : url.toString();
     if (!isSupportedFile(QUrl::fromLocalFile(filePath))) {
         QMessageBox::warning(nullptr, tr("非対応フォーマット"), tr("非対応フォーマットです"), QMessageBox::Ok);
         return;
     }
     qDebug() << "Open file:" << filePath;
+    openNs_ = mono_now_ns();
+    logMemory("開く前");
     g_AppSettings.decode_path = filePath;
     closeFile();
     start_decode_thread(filePath);
@@ -871,7 +898,13 @@ void PlayerController::closeFile()
 {
     pendingOpenPath_.clear();   // 片付け待ちで開く予定だったファイルも取りやめる
     if (run_decode_thread) stop_decode_thread();
-    if (engine_) engine_->reset();
+    // 表示側の後始末（組を全部消す）。デコーダの片付けと並んで進み、両方終わってから次のファイルを開く（tryStartPending）
+    if (engine_) {
+        engineReleasing_ = true;
+        engineReleaseMs_ = -1;
+        engineReleaseStartNs_ = mono_now_ns();
+        engine_->releaseFileResources();
+    }
     FrameNo = 0;
     play_time_ = "00:00";
     srcPixel_.clear();
@@ -953,8 +986,8 @@ bool PlayerController::canUseGpuDecode(const QString& filename)
 void PlayerController::start_decode_thread(const QString& filePath)
 {
     if (run_decode_thread) return;
-    // 前のデコーダの片付けが終わってから開く（onDecoderRetired が呼び直す）
-    if (retiringDecoders_ > 0) {
+    // 前のファイルの後始末（デコーダ・表示側）が全部終わってから開く（tryStartPending が呼び直す）
+    if (retiringDecoders_ > 0 || engineReleasing_) {
         pendingOpenPath_ = filePath;
         return;
     }
@@ -1001,7 +1034,7 @@ void PlayerController::start_decode_thread(const QString& filePath)
     }, Qt::QueuedConnection);
     connect(decodestream, &decode_thread::send_slider_info, this, &PlayerController::init_decodethread_complete);
     connect(decodestream, &decode_thread::heavy_process_signal, this, [this](bool done) {
-        setControlsEnabled(done);
+        setControlsEnabled(done && !preparing_);   // 準備中は操作させない（tryFinishPreparing で戻す）
         // 高精度シークの終了。デコーダは最後のコマを送ってからこれを出す（同じスレッドからの
         //   Queued なので順序どおり届く）ので、ここで保持を外せば次の番号は着地したコマになる
         if (done) clearSeekHold();
@@ -1019,7 +1052,10 @@ void PlayerController::start_decode_thread(const QString& filePath)
 
     connect(decodestream, &decode_thread::finished, decode__thread, &QThread::quit, Qt::SingleShotConnection);
     connect(decode__thread, &QThread::finished, decodestream, &QObject::deleteLater, Qt::SingleShotConnection);
-    connect(decode__thread, &QThread::finished, decode__thread, &QObject::deleteLater, Qt::SingleShotConnection);
+    // QThread 自体は finished で deleteLater しない。finished はデコーダのデストラクタ（deleteLater。約 0.25 秒）より前に出るので、
+    //   GUI スレッドで消すと ~QThread がスレッドの終わりを待ち、片付けの間ずっと GUI スレッドが止まっていた
+    //   （2026-12-03。GUI スレッドのスタック: イベントの DeferredDelete → ~QThread → QThread::wait）。
+    //   スレッドが本当に終わってから消す（deleteFinishedThreads）
 
     connect(decodestream, &decode_thread::decode_error, this, [this](const QString& error) {
         closeFile();
@@ -1042,6 +1078,7 @@ void PlayerController::stop_decode_thread()
 {
     if (!run_decode_thread) return;
     run_decode_thread = false;
+    preparing_ = false;
     steady_play_frames_ = 0;
     render_active_ = false;
     perf_.clear();          // 性能 HUD の値は次のファイルへ持ち越さない
@@ -1090,17 +1127,19 @@ void PlayerController::stop_decode_thread()
     decodestream->stopProcessing();
     ++retiringDecoders_;
     retireStartNs_ = mono_now_ns();
-    retiringThreads_.append(QPointer<QThread>(decode__thread));
+    deleteFinishedThreads();   // 前に止めたスレッドで、もう終わったものを消す
+    retiringThreads_.append(decode__thread);
     connect(decodestream, &QObject::destroyed, this, &PlayerController::onDecoderRetired, Qt::QueuedConnection);
     decode__thread->quit();
     retireProbeLastNs_ = mono_now_ns();
     retireProbeMaxNs_ = retireProbeMaxAtNs_ = 0;
     retireProbeBlame_.clear();
     retireProbe_.start();
+    stallSampler_->start();
     qDebug().noquote() << QString("[open] デコーダに止める合図を出した（拍の停止 %1 ms。片付けは待たない）")
                               .arg(fpsStopMs, 0, 'f', 1);
 
-    // 寿命は QThread::finished → deleteLater に任せている
+    // デコーダは QThread::finished → deleteLater（デコードスレッドの上で消える）、QThread は deleteFinishedThreads で消す
     decodestream = nullptr;
     decode__thread = nullptr;
     emit stateChanged();
@@ -1111,34 +1150,66 @@ void PlayerController::onDecoderRetired()
 {
     if (retiringDecoders_ > 0) --retiringDecoders_;
     retireProbe_.stop();
+    stallSampler_->stop("前のデコーダの片付けの間");
     qDebug().noquote() << QString("[open] 前のデコーダの片付けが終わった: 止めてから %1 ms（GUI スレッドは待っていない）。"
                                   "その間の GUI スレッド: 5 ms おきのタイマーの間隔 最大 %2 ms（止めてから %3 ms から。%4）")
                               .arg((mono_now_ns() - retireStartNs_) / 1e6, 0, 'f', 1)
                               .arg(retireProbeMaxNs_ / 1e6, 0, 'f', 1)
                               .arg(retireProbeMaxAtNs_ / 1e6, 0, 'f', 1)
                               .arg(retireProbeBlame_.isEmpty() ? QString("-") : retireProbeBlame_);
-    // deleteLater で消えたスレッドは外す
-    retiringThreads_.removeIf([](const QPointer<QThread>& t) { return t.isNull(); });
-    if (retiringDecoders_ == 0 && !pendingOpenPath_.isEmpty()) {
-        const QString path = std::exchange(pendingOpenPath_, QString());
-        start_decode_thread(path);
-    }
+    deleteFinishedThreads();
+    decoderRetireMs_ = (mono_now_ns() - retireStartNs_) / 1e6;
+    tryStartPending();
+}
+
+// 表示側の後始末が終わった（VideoEngine::fileResourcesReleased）
+void PlayerController::onEngineReleased()
+{
+    // 後始末を続けて頼んだときの前の知らせは使わない（今の後始末が終わっているときだけ）
+    if (!engineReleasing_ || !engine_ || engine_->releasingFile()) return;
+    engineReleasing_ = false;
+    engineReleaseMs_ = (mono_now_ns() - engineReleaseStartNs_) / 1e6;
+    tryStartPending();
+}
+
+// 前のファイルの後始末 → 新しいファイルの準備 → 再生 を直列にする: 後始末が全部終わってから開く
+void PlayerController::tryStartPending()
+{
+    if (retiringDecoders_ > 0 || engineReleasing_ || pendingOpenPath_.isEmpty()) return;
+    qDebug().noquote() << QString("[open] 前のファイルの後始末が終わった: 開く指示から %1 ms（デコーダ 止めてから %2 ms・表示側 %3 ms）→ 新しいファイルの準備へ")
+                              .arg(openNs_ > 0 ? (mono_now_ns() - openNs_) / 1e6 : -1.0, 0, 'f', 1)
+                              .arg(decoderRetireMs_, 0, 'f', 1).arg(engineReleaseMs_, 0, 'f', 1);
+    logMemory("後始末の後");
+    decoderRetireMs_ = engineReleaseMs_ = -1;
+    const QString path = std::exchange(pendingOpenPath_, QString());
+    start_decode_thread(path);
+}
+
+// 止めたデコードスレッドのうち、もう終わったもの（OS のスレッドまで抜けた）の QThread を消す。待たない
+//   （wait(0) はスレッドが抜けていれば true。~QThread は終わる途中のスレッドを待つので、抜けたものだけ消す）
+void PlayerController::deleteFinishedThreads()
+{
+    retiringThreads_.removeIf([](QThread* t) {
+        if (!t->wait(QDeadlineTimer(0))) return false;
+        delete t;
+        return true;
+    });
 }
 
 // アプリの終了時: 片付け中のデコーダが終わるのを待つ（QThread::wait は deleteLater によるデストラクタの後に戻る）
 void PlayerController::waitRetiringDecoders()
 {
     pendingOpenPath_.clear();
-    for (const QPointer<QThread>& t : std::as_const(retiringThreads_))
-        if (t) t->wait();
+    for (QThread* t : std::as_const(retiringThreads_)) {
+        t->wait();
+        delete t;
+    }
     retiringThreads_.clear();
     retiringDecoders_ = 0;
 }
 
 void PlayerController::init_decodethread_complete()
 {
-    setControlsEnabled(true);
-
     range_start_ = 0;
     range_end_   = VideoInfo.max_framesNo;
     emit rangeChanged();
@@ -1146,12 +1217,73 @@ void PlayerController::init_decodethread_complete()
     emit infoChanged();
 
     qDebug() << "Framerate:" << VideoInfo.fps << "MaxFrames:" << VideoInfo.max_framesNo;
-    setPlayIntent(true);          // 開いた直後は再生から始まる
-    start_fps_thread(VideoInfo.fps * g_AppSettings.video_speed_ratio);
 
-    // デコード設定の反映で開き直したときは、元の位置へ戻す
-    if (reopen_frame_ > 0 && reopen_frame_ <= VideoInfo.max_framesNo) highResSeek(reopen_frame_);
+    // 準備がそろうまで再生は始めない（docs/DECODE_CORE.md 3.8）。
+    //   以前はここで拍と再生を始めていた。最初のコマのデコードの中で別 GPU の圧縮転送の準備が走り（約 0.6 秒）、
+    //   表示側の組も最初のコマが来てから作るので、その間の遅いコマで表示の間隔を 1 → 2 vblank ごとに上げ（戻すまで 0.6 秒）、
+    //   音声も 0.25 倍の速さから鳴らし始めていた（2026-12-03）。
+    //   ここでは最初のコマを 1 枚だけデコードして止めたまま出す（拍は動かさない。1 回だけ processFrame を呼ぶ）
+    logMemory("デコーダの準備の後");
+    preparing_ = true;
+    prepFirstFrame_ = prepRing_ = false;
+    prepStartNs_ = mono_now_ns();
+    prepFirstFrameNs_ = prepRingNs_ = 0;
+    setControlsEnabled(false);
+    setPlayIntent(false);
+    if (reopen_frame_ > 0 && reopen_frame_ <= VideoInfo.max_framesNo) {
+        // デコード設定の反映で開き直したときは、元の位置のコマを最初のコマにする
+        emit send_manual_pause();
+        highResSeek(reopen_frame_);
+    } else {
+        emit send_manual_go1frame();   // 先頭のコマを 1 枚（デコーダは止まった状態になる）
+    }
     reopen_frame_ = -1;
+    QMetaObject::invokeMethod(decodestream, "processFrame", Qt::QueuedConnection);
+}
+
+// 計測（診断）: GPU のメモリ（全 GPU の使用量と、表示側が持っている組）
+void PlayerController::logMemory(const char* when)
+{
+    qDebug().noquote() << QString("[mem] %1: %2 ／ 表示側: %3")
+                              .arg(QString::fromUtf8(when), gpuMemoryText(),
+                                   engine_ ? engine_->ringMemoryText() : QString("-"));
+}
+
+void PlayerController::onRingCompleted()
+{
+    // 前のファイルの知らせが遅れて届いたものは使わない（今のファイルの組の数を決めて、そろっているときだけ）
+    if (!preparing_ || prepRing_ || !engine_ || !engine_->ringComplete()) return;
+    prepRing_ = true;
+    prepRingNs_ = mono_now_ns();
+    tryFinishPreparing();
+}
+
+// 最初のコマが届き、表示側の組がそろった: 再生を始める
+void PlayerController::tryFinishPreparing()
+{
+    if (!preparing_ || !prepFirstFrame_ || !prepRing_ || !run_decode_thread) return;
+    preparing_ = false;
+    const qint64 now = mono_now_ns();
+    auto ms = [](qint64 a, qint64 b) { return (a > 0 && b > 0) ? (b - a) / 1e6 : -1.0; };
+    qDebug().noquote() << QString("[open] 準備がそろったので再生を始める: 開く指示から %1 ms"
+                                  "（デコーダの準備まで %2 ms → 最初のコマまで %3 ms → 組がそろうまで %4 ms）")
+                              .arg(ms(openNs_, now), 0, 'f', 1)
+                              .arg(ms(openNs_, prepStartNs_), 0, 'f', 1)
+                              .arg(ms(prepStartNs_, prepFirstFrameNs_), 0, 'f', 1)
+                              .arg(ms(prepStartNs_, prepRingNs_), 0, 'f', 1);
+    logMemory("再生を始める");
+    // 計測（診断）: 始めた直後のコマごとの出し方と処理に要る時間（[start]）
+    startTraceBeginNs_ = now;
+    startTraceUntilNs_ = now + kStartTraceNs;
+    startWaits_ = {};
+    if (engine_) engine_->traceStartup(startTraceUntilNs_);
+    // 準備中の upload（最初のコマ）は計測に入れない
+    if (engine_) engine_->restartWorkMeasure();
+    expandMs_.clear();
+    setControlsEnabled(true);
+    setPlayIntent(true);
+    emit send_manual_resumeplayback();
+    start_fps_thread(VideoInfo.fps * g_AppSettings.video_speed_ratio);
 }
 
 void PlayerController::setControlsEnabled(bool on)
@@ -1184,6 +1316,12 @@ void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
         clearSeekHold();
 
     if (!run_decode_thread) { FrameNo = Frame.FrameNo; return; }
+
+    // 開いた直後の準備: 最初のコマが届いた（表示はこの後のいつもの経路で。再生は tryFinishPreparing が始める）
+    if (preparing_ && !prepFirstFrame_) {
+        prepFirstFrame_ = true;
+        prepFirstFrameNs_ = mono_now_ns();
+    }
 
     // コマ送りでも 1 枚だけ pause=false のフレームが来るので、数枚続いたときだけ
     //   再生中とみなす（止まる側は即反映）。ユーザーが再生を指示していないときは数えない
@@ -1583,11 +1721,14 @@ void PlayerController::tryPresent(bool force)
 {
     GuiActivity::Scope gui("tryPresent");
     struct SkipSync { PlayerController* p; ~SkipSync() { p->syncDecodeSkip(); } } skipSync{this};   // 待ち行列が変わる
+    const bool tracing = startTracing();
     if (presentQueue_.empty() || !engine_ || !run_decode_thread) {
+        if (tracing) ++startWaits_.empty;
         presentTimer_.stop(); readyPollTimer_.stop();
         return;
     }
     if (!engine_->backFree() && !force) {
+        if (tracing) ++startWaits_.backBusy;
         if (!presentTimer_.isActive()) presentTimer_.start();
         return;
     }
@@ -1598,8 +1739,9 @@ void PlayerController::tryPresent(bool force)
     //   10bit ではちらつく）、それを見たデコードの上限が等倍まで下がっていた（16K 10bit・4 GPU・圧縮なしでデータが揃うのは
     //   送ってから約 30ms 後）。通常のペースに漏れていて、上限が掛かって通常のペースに移ると 30fps・ちらつきのまま戻らなかった
     if (overRefresh_) pruneOverRefreshQueue();
-    if (presentQueue_.empty()) return;
+    if (presentQueue_.empty()) { if (tracing) ++startWaits_.empty; return; }
     if (!force && !frameDataReady(presentQueue_.front())) {
+        if (tracing) ++startWaits_.notReady;
         if (!readyPollTimer_.isActive()) readyPollTimer_.start();
         return;
     }
@@ -1691,6 +1833,7 @@ void PlayerController::tryPresent(bool force)
     //   遅れたコマ（B）の 99% が次のコマの upload を描画の前に始めていた。間に合ったコマでは 0.6%。2026-11-29）。描画が終われば
     //   すぐ vblankDrawIssued で戻り（描画の終わりは待つ専用のスレッドが見る）、出す sync（plannedGen_）はその sync が来ていなければそのまま使う
     if (!force && (G > gMin || engine_->drawPending())) {
+        if (tracing) { if (G > gMin) ++startWaits_.laterSync; else ++startWaits_.drawPending; }
         plannedGen_ = G;
         return;
     }
@@ -1711,6 +1854,20 @@ void PlayerController::tryPresent(bool force)
     engine_->upload(f);
     // リフレッシュより速い再生は次のデコードを促さない（刻みに任せる。促すと再生速度より速くデコードしてしまう）
     replyDecode(!overRefresh_);
+    if (tracing) {
+        // 計測（診断）: このコマを入れる sync の決め方（今の次の sync を +1 と数える）と、前のコマからの待ちの理由（回数）
+        qDebug().noquote() << QString("[start] +%1 ms コマ %2 を裏へ: 処理に要る時間 %3 ms（使った遅れ %4 ms）→ 間に合う一番早い sync +%5、"
+                                      "前の sync の %6 回後 +%7、入れる sync +%8。前のコマからの待ち: 待ち行列が空 %9・裏が空かない %10・"
+                                      "データ待ち（1ms おきの見直し） %11・先の sync を待つ %12・描画待ち %13。待ち行列 %14 枚")
+                                  .arg((now - startTraceBeginNs_) / 1e6, 0, 'f', 0).arg(f.FrameNo)
+                                  .arg(spanMs, 0, 'f', 2).arg(latencyNs / 1e6, 0, 'f', 2)
+                                  .arg(qint64(gMin) - qint64(g0)).arg(everyN)
+                                  .arg(lastTargetGen_ > 0 ? qint64(lastTargetGen_) + everyN - qint64(g0) : 0)
+                                  .arg(qint64(G) - qint64(g0))
+                                  .arg(startWaits_.empty).arg(startWaits_.backBusy).arg(startWaits_.notReady)
+                                  .arg(startWaits_.laterSync).arg(startWaits_.drawPending).arg(presentQueue_.size());
+        startWaits_ = {};
+    }
     lastPresentedVNs_ = V;
     lastTargetGen_    = G;
     pickAnchorNs_     = syncAt(G) - latencyNs;   // コマを選ぶ時刻の格子（デコーダが出ないコマを捨てる見込み。syncDecodeSkip）

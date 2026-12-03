@@ -11,13 +11,16 @@
 //   8bit → 10bit のファイルを開いたとき 1.6 秒、GUI と表示が止まっていた（2026-11-30。最初のコマの upload の内訳のログ）。
 //
 //   できたテクスチャは made で渡した時点で受け手のもの。受け手は fence を自分の文脈で待ってから使う（glWaitSync）。
-//   受け手が要らなくなった（大きさ・形式が変わった）分は受け手が消す。
+//   受け手が要らなくなったテクスチャ（描画がもう貼らないもの）を消すのもこのスレッド（destroyTextures）。
+//   16K の組のテクスチャ（1〜2 GB）を消す GL の呼び出しはドライバのメモリの解放で 40〜70 ms 止まり、GUI スレッドで
+//   消していた頃はファイルの切り替えで GUI スレッドが止まっていた（2026-12-03。GuiStallSampler のスタック）。
 // ==============================================================
 
 #include <QObject>
 #include <QMutex>
 #include <QWaitCondition>
 #include <deque>
+#include <vector>
 
 class QOpenGLContext;
 class QOffscreenSurface;
@@ -50,13 +53,17 @@ public:
 
     // 組を n 個作って、1 つできるたびに made を出す（頼んだ順）
     void request(int n, int w, int h, bool rgba16);
+    // テクスチャを消して GPU が手放すまで待ち（glFinish）、texturesDeleted を出す（頼んだ順。作る仕事と同じ列に並ぶ）。
+    //   bytes は受け手の勘定用（そのまま返す）
+    void destroyTextures(const std::vector<unsigned>& tex, qint64 bytes);
 
 signals:
     void made(SlotMaker::Made m);   // 作るスレッドから（受け手のスレッドへは Qt が届ける）
+    void texturesDeleted(qint64 bytes, int count, double ms);
 
 private:
     void run();
-    struct Job { int w, h; bool rgba16; };
+    struct Job { int w = 0, h = 0; bool rgba16 = false; std::vector<unsigned> del; qint64 delBytes = 0; };
     QOpenGLContext*    ctx_ = nullptr;
     QOffscreenSurface* surface_ = nullptr;
     QThread*           thread_ = nullptr;
