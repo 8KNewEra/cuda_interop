@@ -1,5 +1,6 @@
 #include "src/imageprocess/cuda_imageprocess.h"
 #include <algorithm>
+#include <atomic>
 
 // CUDA カーネルの起動口（cudaLaunchKernel で呼ぶ）。
 //   カーネル本体は cuda_kernels/ の
@@ -124,18 +125,15 @@ extern "C"{
 // --------------------------------------------------------------
 // カーネル起動の共通チェック
 // --------------------------------------------------------------
+//   失敗は警告に出す（毎コマ続くことがあるので最初の 20 回まで）
 static bool launch_check(cudaError_t err, const char* name)
 {
-    if (err != cudaSuccess) {
-        qDebug() << "cudaLaunchKernel failed(" << name << "): " << cudaGetErrorString(err);
-        return false;
-    }
-    err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        qDebug() << "Kernel launch error(" << name << "): " << cudaGetErrorString(err);
-        return false;
-    }
-    return true;
+    static std::atomic<int> fails{0};
+    if (err == cudaSuccess) err = cudaGetLastError();
+    else cudaGetLastError();
+    if (err == cudaSuccess) return true;
+    if (fails.fetch_add(1) < 20) qWarning() << "[CUDA] kernel launch failed (" << name << "):" << cudaGetErrorString(err);
+    return false;
 }
 
 CUDA_ImageProcess::CUDA_ImageProcess(){

@@ -126,6 +126,7 @@ HEADERS += \
     $$PWD/src/main/fps_thread.h \
     $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/renderdebug.h \
+    $$PWD/src/main/apicheck.h \
     $$PWD/src/main/glwidget.h \
     $$PWD/src/main/mainwindow.h \
     $$PWD/src/main/driverprofile.h \

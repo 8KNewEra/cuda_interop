@@ -37,7 +37,7 @@ public:
     unsigned glTexture() const { return glTex_; }
 
     bool lock();
-    void unlock();
+    bool unlock();   // false = D3D11 側に戻せなかった（その描画は出さない）
 
 private:
     bool loadFunctions(QOpenGLContext* ctx);

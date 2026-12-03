@@ -17,6 +17,7 @@
 #include "src/qmlui/guiactivity.h"
 #include "src/main/gpuworklog.h"
 #include "src/main/renderdebug.h"
+#include "src/main/apicheck.h"
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -334,19 +335,26 @@ bool VideoEngine::initialize()
     queryCudaGPUs();
     getCudaDeviceIDFromOpenGL();
 
-    cudaStreamCreateWithPriority(&interop_stream, cudaStreamDefault, displayStreamPriority());   // 最初は blocking。consumed 付きのコマが来たら non-blocking へ（setInteropNonBlocking）
-    cudaEventCreateWithFlags(&encode_gl_event, cudaEventDisableTiming);
+    // 最初は blocking。consumed 付きのコマが来たら non-blocking へ（setInteropNonBlocking）
+    if (!CUDA_OK(cudaStreamCreateWithPriority(&interop_stream, cudaStreamDefault, displayStreamPriority()))
+        || !CUDA_OK(cudaEventCreateWithFlags(&encode_gl_event, cudaEventDisableTiming))) {
+        qWarning() << "[VideoEngine] CUDA のストリーム・イベントを作れません";
+        return false;
+    }
 
     inputSurfRetire.init(CudaObjRetireRing::SURFACE);
     fboTexRetire.init(CudaObjRetireRing::TEXTURE);
 
     for (int i = 0; i < kMaxFramesInFlight; i++) {
-        cudaEventCreateWithFlags(&frameDone[i], cudaEventDisableTiming);
+        if (!CUDA_OK(cudaEventCreateWithFlags(&frameDone[i], cudaEventDisableTiming))) {
+            qWarning() << "[VideoEngine] CUDA のイベントを作れません";
+            return false;
+        }
         frameDoneValid[i] = false;
     }
     // ヒストグラムは GL のコンピュートシェーダ（読めなければヒストグラムだけ無効）
     histProgOk_ = buildHistPrograms();
-    cudaStreamCreate(&screenshotStream);
+    if (!CUDA_OK(cudaStreamCreate(&screenshotStream))) screenshotStream = nullptr;   // 作れなければ画像保存だけ使えない
 
     initHistTarget(histSize_);
 
@@ -370,7 +378,7 @@ bool VideoEngine::initialize()
     // 処理済みのコマの組（1 組 1〜2 GB のテクスチャ）を作る専用のスレッド（作れなければ GUI スレッドで作る）
     {
         int dev = 0;
-        cudaGetDevice(&dev);
+        if (!CUDA_OK(cudaGetDevice(&dev))) dev = g_openglDeviceID;
         slotMaker_ = new SlotMaker(this);
         if (slotMaker_->start(ctx_, dev)) {
             connect(slotMaker_, &SlotMaker::made, this, &VideoEngine::onSlotMade, Qt::QueuedConnection);
@@ -390,10 +398,10 @@ void VideoEngine::queryCudaGPUs()
     std::vector<GPUInfo> currentGPUInfo;
 
     int count = 0;
-    cudaGetDeviceCount(&count);
+    if (!CUDA_OK(cudaGetDeviceCount(&count))) count = 0;
     for (int i = 0; i < count; i++) {
         cudaDeviceProp prop;
-        cudaGetDeviceProperties(&prop, i);
+        if (!CUDA_OK(cudaGetDeviceProperties(&prop, i))) continue;
 
         GPUInfo info;
         info.deviceID = i;
@@ -401,9 +409,9 @@ void VideoEngine::queryCudaGPUs()
         info.CC_major = prop.major;
         info.CC_minor = prop.minor;
         info.Max_Memory_Usage = (int)(prop.totalGlobalMem / (1024 * 1024));
-        cudaDeviceGetAttribute(&info.pciDomain, cudaDevAttrPciDomainId, i);
-        cudaDeviceGetAttribute(&info.pciBus, cudaDevAttrPciBusId, i);
-        cudaDeviceGetAttribute(&info.pciDevice, cudaDevAttrPciDeviceId, i);
+        CUDA_OK(cudaDeviceGetAttribute(&info.pciDomain, cudaDevAttrPciDomainId, i));
+        CUDA_OK(cudaDeviceGetAttribute(&info.pciBus, cudaDevAttrPciBusId, i));
+        CUDA_OK(cudaDeviceGetAttribute(&info.pciDevice, cudaDevAttrPciDeviceId, i));
         info.tile_weight = 10;
         info.openglEnable = false;
         currentGPUInfo.push_back(info);
@@ -464,15 +472,15 @@ void VideoEngine::getCudaDeviceIDFromOpenGL()
 
     const int oglDev = devices[0];
     cudaDeviceProp prop;
-    cudaGetDeviceProperties(&prop, oglDev);
+    if (!CUDA_OK(cudaGetDeviceProperties(&prop, oglDev))) return;
     GPUInfo ogl;
     ogl.deviceName = QString::fromUtf8(prop.name);
     ogl.CC_major = prop.major;
     ogl.CC_minor = prop.minor;
     ogl.Max_Memory_Usage = (int)(prop.totalGlobalMem / (1024 * 1024));
-    cudaDeviceGetAttribute(&ogl.pciDomain, cudaDevAttrPciDomainId, oglDev);
-    cudaDeviceGetAttribute(&ogl.pciBus, cudaDevAttrPciBusId, oglDev);
-    cudaDeviceGetAttribute(&ogl.pciDevice, cudaDevAttrPciDeviceId, oglDev);
+    CUDA_OK(cudaDeviceGetAttribute(&ogl.pciDomain, cudaDevAttrPciDomainId, oglDev));
+    CUDA_OK(cudaDeviceGetAttribute(&ogl.pciBus, cudaDevAttrPciBusId, oglDev));
+    CUDA_OK(cudaDeviceGetAttribute(&ogl.pciDevice, cudaDevAttrPciDeviceId, oglDev));
 
     auto same = [](const GPUInfo& a, const GPUInfo& b) {
         return a.pciDomain == b.pciDomain && a.pciBus == b.pciBus && a.pciDevice == b.pciDevice &&
@@ -498,7 +506,7 @@ void VideoEngine::getCudaDeviceIDFromOpenGL()
                 qDebug() << "[INFO] OpenGL GPU changed -> Reset ALL tile_weight = 10";
                 for (auto& g : g_GPUInfo) g.tile_weight = 10;
             }
-            cudaSetDevice(g_openglDeviceID);
+            CUDA_OK(cudaSetDevice(g_openglDeviceID));
             qDebug() << "Matched OpenGL GPU: deviceID =" << gpu.deviceID << gpu.deviceName;
             break;
         }
@@ -532,7 +540,11 @@ void VideoEngine::setInteropNonBlocking(bool nb)
 {
     if (nb == interopNonBlocking_ && interop_stream) return;
     if (interop_stream) { cudaStreamSynchronize(interop_stream); cudaStreamDestroy(interop_stream); interop_stream = nullptr; }
-    cudaStreamCreateWithPriority(&interop_stream, nb ? cudaStreamNonBlocking : cudaStreamDefault, displayStreamPriority());
+    if (!CUDA_OK(cudaStreamCreateWithPriority(&interop_stream, nb ? cudaStreamNonBlocking : cudaStreamDefault, displayStreamPriority()))) {
+        // 作れなければ既定のストリームで続ける（既定ストリームと同期するので blocking と同じく安全）
+        interop_stream = nullptr;
+        nb = false;
+    }
     interopNonBlocking_ = nb;
     RENDER_LOG << QString("[VideoEngine] 変換のストリーム: %1")
                           .arg(nb ? "non-blocking（デコード完了をイベントで待ち、枠の使い回しはデコーダが待つ）"
@@ -599,7 +611,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     const int fdIdx = frameDoneNo;
     if (frameDoneValid[fdIdx]) {
         const qint64 tw = mono_now_ns();
-        cudaEventSynchronize(frameDone[fdIdx]);
+        CUDA_OK(cudaEventSynchronize(frameDone[fdIdx]));
         upWaitMs_ = (mono_now_ns() - tw) / 1e6;   // 計測（CSV の up_wait_ms）: 2 つ前のコマの GPU 処理を待った時間
     } else {
         upWaitMs_ = 0;
@@ -630,37 +642,41 @@ void VideoEngine::upload(const VideoFrame& Frame)
         }
         inputSurfRetire.store(si, surf);
 
-        // NVDEC の出力コピー完了を GPU 側で待つ
-        if (Frame.decode_ready) {
-            cudaStreamWaitEvent(interop_stream, Frame.decode_ready, 0);
-        }
+        // NVDEC の出力コピー完了を GPU 側で待つ。待てなければ CPU で揃うのを待つ（揃う前のタイルを読まない）
+        if (Frame.decode_ready && !CUDA_OK(cudaStreamWaitEvent(interop_stream, Frame.decode_ready, 0)))
+            CUDA_OK(cudaEventSynchronize(Frame.decode_ready));
         // 最後に積んだ描画が GPU で終わるのを待ってから、このコマの解凍・変換・処理を積む（DrawOrderFence。RENDER_CORE.md 1.3）
         if (drawOrderSem_) {
             cudaExternalSemaphoreWaitParams wp = {};
             wp.params.fence.value = drawOrder_->lastSignaled();
-            cudaWaitExternalSemaphoresAsync(&drawOrderSem_, &wp, 1, interop_stream);
+            if (!CUDA_OK(cudaWaitExternalSemaphoresAsync(&drawOrderSem_, &wp, 1, interop_stream))) {
+                qWarning() << "[VideoEngine] 描画の順番を GPU で待てないので、CPU で待つ経路に切り替える";
+                detachDrawOrder();
+            }
         }
         // 計測（CSV の data_ready_ms / conv_done_ms）: コマのデータが揃った時刻を CPU のコールバックで記録する
         HostStamp* hs = &hostStamps_[(++uploadSeq_) % kHostStamps];
         hs->seq.store(uploadSeq_); hs->readyNs.store(-1); hs->expandNs.store(-1); hs->convNs.store(-1);
         curUploadSeq_ = uploadSeq_;
-        cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->readyNs.store(mono_now_ns()); }, hs);
+        CUDA_OK(cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->readyNs.store(mono_now_ns()); }, hs));
         // 圧縮転送で詰めたまま届いた別 GPU のタイルを、出すコマだけここで解凍する（DECODE_CORE.md 8.5.3）
         if (Frame.pending_expand) {
             if (!Frame.pending_expand->run(interop_stream))
                 qWarning() << "[VideoEngine] 詰めたタイルの解凍に失敗 FrameNo =" << Frame.FrameNo;
-            cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->expandNs.store(mono_now_ns()); }, hs);
+            CUDA_OK(cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->expandNs.store(mono_now_ns()); }, hs));
         }
 
         perf_.convertBegin(interop_stream);   // 変換カーネルの時間（デコード完了待ちの後から測る）
-        if (Frame.src_mode == SRC_NV12_TILE)
-            rgba16_ ? p010ToSurface(Frame, surf) : mergeToSurface(Frame, surf);
-        else
-            yuvToSurface(Frame, surf);
+        const bool converted = Frame.src_mode == SRC_NV12_TILE ? (rgba16_ ? p010ToSurface(Frame, surf) : mergeToSurface(Frame, surf))
+                                                               : yuvToSurface(Frame, surf);
+        static int convFails = 0;   // 理由は launch_check が出す。ここは何コマ目かだけ（最初の 5 回）
+        if (!converted && ++convFails <= 5) qWarning() << "[VideoEngine] 変換に失敗 FrameNo =" << Frame.FrameNo;
         perf_.convertEnd(interop_stream);
-        // デコーダへ「このコマのタイルを読み終えた」（リングの枠を使い回してよい）
-        if (Frame.consumed) cudaEventRecord(Frame.consumed, interop_stream);
-        cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->convNs.store(mono_now_ns()); }, hs);
+        // デコーダへ「このコマのタイルを読み終えた」（リングの枠を使い回してよい）。
+        //   印を付けられなければ読み終えるまで待つ（印が古いままだと、デコーダが読み終える前の枠を使い回す）
+        if (Frame.consumed && !CUDA_OK(cudaEventRecord(Frame.consumed, interop_stream)))
+            CUDA_OK(cudaStreamSynchronize(interop_stream));
+        CUDA_OK(cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->convNs.store(mono_now_ns()); }, hs));
 
         inputSurfRetire.retire(si, interop_stream);
     }
@@ -671,8 +687,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
         return;
     }
 
-    cudaEventRecord(frameDone[fdIdx], interop_stream);
-    frameDoneValid[fdIdx] = true;
+    frameDoneValid[fdIdx] = CUDA_OK(cudaEventRecord(frameDone[fdIdx], interop_stream));   // 付けられなければ次は待たない
     frameDoneNo = (fdIdx + 1) % kMaxFramesInFlight;
 
     {
@@ -2130,8 +2145,13 @@ void VideoEngine::pickIssue(int frameNo)
     if (!cudaResource1 || !cudaResource2) return;
 
     if (!h_pick_) {
-        if (cudaHostAlloc((void**)&h_pick_, 16, cudaHostAllocDefault) != cudaSuccess) { h_pick_ = nullptr; return; }
-        cudaEventCreateWithFlags(&pickEvent_, cudaEventDisableTiming);
+        if (!CUDA_OK(cudaHostAlloc((void**)&h_pick_, 16, cudaHostAllocDefault))) { h_pick_ = nullptr; return; }
+        if (!CUDA_OK(cudaEventCreateWithFlags(&pickEvent_, cudaEventDisableTiming))) {
+            cudaFreeHost(h_pick_);
+            h_pick_ = nullptr;
+            pickEvent_ = nullptr;
+            return;
+        }
     }
 
     cudaGraphicsResource* res[] = { cudaResource2, cudaResource1 };
@@ -2141,18 +2161,19 @@ void VideoEngine::pickIssue(int frameNo)
         cudaGraphicsSubResourceGetMappedArray(&aBefore, cudaResource1, 0, 0) == cudaSuccess) {
         // 補正後: fbo は GL の向き（下から）。補正前: 入力テクスチャは上から。1 画素は RGBA8 で 4、RGBA16 で 8 バイト
         const size_t bpp = rgba16_ ? 8 : 4;
-        cudaMemcpy2DFromArrayAsync(h_pick_ + 0,   bpp, aAfter,  size_t(x) * bpp, size_t(height_ - 1 - y), bpp, 1,
-                                   cudaMemcpyDeviceToHost, interop_stream);
-        cudaMemcpy2DFromArrayAsync(h_pick_ + bpp, bpp, aBefore, size_t(x) * bpp, size_t(y), bpp, 1,
-                                   cudaMemcpyDeviceToHost, interop_stream);
+        // どれかが失敗したら今回は拾わない（印が古いまま読むと前の値になる）
+        const bool ok = CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + 0,   bpp, aAfter,  size_t(x) * bpp, size_t(height_ - 1 - y), bpp, 1,
+                                                           cudaMemcpyDeviceToHost, interop_stream))
+                     && CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + bpp, bpp, aBefore, size_t(x) * bpp, size_t(y), bpp, 1,
+                                                           cudaMemcpyDeviceToHost, interop_stream))
+                     && CUDA_OK(cudaEventRecord(pickEvent_, interop_stream));
         pickReqRgba16_ = rgba16_;
-        cudaEventRecord(pickEvent_, interop_stream);
-        pickPending_  = true;
+        pickPending_  = ok;
         pickReqX_     = x;
         pickReqY_     = y;
         pickReqFrame_ = frameNo;
     }
-    cudaGraphicsUnmapResources(2, res, interop_stream);
+    CUDA_OK(cudaGraphicsUnmapResources(2, res, interop_stream));
 }
 
 QVariantMap VideoEngine::pickResult()
@@ -2643,12 +2664,12 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
                     ok = CUDA_IMG_Proc->rgba16_to_rgba8_tex(tex, static_cast<uint8_t*>(d_cudaScreenshot),
                                                             d_cudaScreenshotPitch, width_, height_,
                                                             g_AppSettings.screenshot_dither != "off", screenshotStream);
-                    cudaStreamSynchronize(screenshotStream);
+                    ok = CUDA_OK(cudaStreamSynchronize(screenshotStream)) && ok;
                     cudaDestroyTextureObject(tex);
                 }
             }
         }
-        cudaGraphicsUnmapResources(1, &cudaResource_screenshot, screenshotStream);
+        ok = CUDA_OK(cudaGraphicsUnmapResources(1, &cudaResource_screenshot, screenshotStream)) && ok;
     }
     if (!ok) {
         abortScreenshot(cudaGetErrorString(cudaGetLastError()));
@@ -2738,8 +2759,14 @@ void VideoEngine::downloadToGLTexture_and_Encode(const VideoFrame& Frame)
         return;
     }
 
-    // GL → CUDA の順序保証をイベントで save_encode の st へ渡す
-    cudaEventRecord(encode_gl_event, interop_stream);
+    // GL → CUDA の順序保証をイベントで save_encode の st へ渡す（付けられなければ GL の完了前を読むので中断する）
+    err = cudaEventRecord(encode_gl_event, interop_stream);
+    if (err != cudaSuccess) {
+        qWarning() << "cudaEventRecord error:" << cudaGetErrorString(err);
+        cudaGraphicsUnmapResources(1, &cudaResource2, interop_stream);
+        abortEncode("FBO の受け渡し（GL の完了の印）", err);
+        return;
+    }
 
     const int ti = fboTexRetire.acquire();
     cudaTextureObject_t tex = 0;
@@ -2761,9 +2788,9 @@ void VideoEngine::downloadToGLTexture_and_Encode(const VideoFrame& Frame)
     }
 
     // 変換完了を interop_stream に待たせてから unmap する
-    if (convertDone) {
-        cudaStreamWaitEvent(interop_stream, convertDone, 0);
-    }
+    //   GPU で待てなければ CPU で変換の終わりを待つ（終わる前に unmap しない）
+    if (convertDone && !CUDA_OK(cudaStreamWaitEvent(interop_stream, convertDone, 0)))
+        CUDA_OK(cudaEventSynchronize(convertDone));
     fboTexRetire.retire(ti, interop_stream);
 
     err = cudaGraphicsUnmapResources(1, &cudaResource2, interop_stream);

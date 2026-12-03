@@ -156,8 +156,15 @@ sequenceDiagram
 | 別 GPU のタイルの転送先を確保できない | `fail_decode` |
 | 別 GPU のタイルの転送（CUDA API・nvCOMP の起動）の失敗 | そのコマは前のコマを再送（`publish_decode_frame` の先頭で取った `Frame` の写しへ戻す。番号は転送の後で進めるので進まない）。`kMaxXferFails`（30）回続いたら `fail_decode` |
 | 圧縮転送の GPU 上の失敗（`XferCodec::deviceError`。8.12） | ログだけ |
+| 開く時に表示用 GPU を選べない（`cudaSetDevice`） | `initialized_ffmpeg` が false（`Error_String` に理由）→ `decode_error` |
+| 転送の途中で GPU を選べない・戻せない | その転送の失敗として扱う（上の「別 GPU のタイルの転送の失敗」） |
+| GPU で待つ印（`decode_ready` のイベント）を付けられない | デコーダの側でコピーの終わりを CPU で待ってから渡す（`decode_ready` なし） |
+| 音声のシーク・壊れた音声パケット | 警告を出して続ける（`FF_OK`） |
 
 - `fail_decode` は 1 回だけ `decode_error` を出し、以降の `processFrame` は何もしない。
+- CUDA / FFmpeg の戻り値は全部見る。続けられるものは `CUDA_OK` / `FF_OK`（`src/main/apicheck.h`。同じ場所は最初の 5 回まで警告）で
+  警告して、代わりの手（CPU で待つ・そのコマを捨てる）を取る。見ないのは解放（`cudaFree`・`cudaEventDestroy`・`cudaStreamDestroy` など。
+  失敗しても取れる手が無い）と、終わりを知らせる `avcodec_send_packet(nullptr)`（すでに終わっていれば EOF が返るだけ）。
 - 再生のループ（1 タイル・CPU・AVI）は、終端 → 読み直し → 終端 を 2 回で打ち切り、範囲の終わりと同じ扱いにする
   （processFrame のミューテックスの中で回り続けると GUI まで固まるため。シークの側は従来から同じ打ち切り）。
 

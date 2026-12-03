@@ -340,8 +340,7 @@ bool PresentHost::drawScene()
     trace_.endDraw(ctx_);   // 診断: 描画のコマンドの終わり（endFrame で GL に出た後）
     drawOrder_.signalAfterDraw();   // この描画の後に合図（次のコマの CUDA の仕事が GPU で待つ。VideoEngine::upload）
     ctx_->functions()->glFlush();
-    interop_.unlock();   // ここで D3D11 側に戻る
-    return true;
+    return interop_.unlock();   // ここで D3D11 側に戻る（戻せなければ canvas を Present しない）
 }
 
 // 窓の大きさ・DPI が変わったら canvas を作り直し、Qt Quick の描く先を差し替える

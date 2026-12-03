@@ -139,7 +139,7 @@ bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
     };
 
     // ---- 送る側の GPU（src_。デコード: 別 GPU、エンコード: 表示用 GPU）----
-    cudaSetDevice(src_);
+    chk(cudaSetDevice(src_));   // 選べないまま確保すると別の GPU に取ってしまう
     chk(cudaMalloc(&sInBytes_, sizeof(size_t) * n_));
     if (ok) chk(cudaMemcpy(sInBytes_, chunkBytes.data(), sizeof(size_t) * n_, cudaMemcpyHostToDevice));
     sTempBytes_ = ctemp;
@@ -180,7 +180,7 @@ bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
     }
 
     // ---- 受ける側の GPU（dst_。デコード: 表示用 GPU、エンコード: 別 GPU）----
-    cudaSetDevice(dst_);
+    chk(cudaSetDevice(dst_));
     // 取り込み先・展開先: 普段は 1 組（差分を戻して転送先へ書く）。詰めたまま渡すときはリングの段数ぶん
     //   （解凍は GUI の upload まで遅れ、展開先は GUI が読む間は残す）
     const int nOut = ringSize_ > 0 ? ringSize_ : 1;
@@ -320,7 +320,10 @@ bool XferCodec::compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inp
     k.used = true;
     used_[s] = true;
     if (!ok) qWarning() << "[xfer] 圧縮に失敗:" << int(st) << cudaGetErrorString(cudaGetLastError());
-    cudaSetDevice(dst_);
+    if (cudaSetDevice(dst_) != cudaSuccess) {   // 戻せないと呼び出し側の続きが別の GPU で走る
+        qWarning() << "[xfer] 表示用 GPU に戻せません:" << cudaGetErrorString(cudaGetLastError());
+        ok = false;
+    }
     return ok;
 }
 

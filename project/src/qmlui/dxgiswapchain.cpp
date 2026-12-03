@@ -128,7 +128,8 @@ bool DxgiSwapChain::create(void* hwndPtr, quint64 adapterLuid, bool tenBit, bool
     if (FAILED(hr)) return fail(hrText("CreateSwapChainForHwnd", hr));
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     if (FAILED(sc1.As(&d_->sc))) return fail("IDXGISwapChain2 が無い");
-    d_->sc->SetMaximumFrameLatency(1);
+    if (FAILED(d_->sc->SetMaximumFrameLatency(1)))   // 待ち行列が 1 枚にならない（待機ハンドルの合図の意味が変わる）
+        qWarning() << "[present] SetMaximumFrameLatency(1) に失敗";
     d_->waitable = d_->sc->GetFrameLatencyWaitableObject();
     if (!d_->waitable) return fail("待機ハンドルを取れない");
     ComPtr<IDXGISwapChain3> sc3;

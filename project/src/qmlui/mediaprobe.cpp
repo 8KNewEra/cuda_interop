@@ -1,4 +1,5 @@
 #include "src/qmlui/mediaprobe.h"
+#include "src/main/apicheck.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -286,7 +287,7 @@ MediaProbe::Result MediaProbe::probe(const QString& path)
         r.error = "ファイルを開けませんでした。";
         return r;
     }
-    avformat_find_stream_info(fc, nullptr);
+    FF_OK(avformat_find_stream_info(fc, nullptr));   // 失敗しても、読めた分（コンテナのヘッダ）は出す
 
     // ---- 全般 ----
     Rows g;

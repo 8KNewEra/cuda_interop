@@ -1,4 +1,5 @@
 #include "src/videoprocess/audio_decode.h"
+#include "src/main/apicheck.h"
 
 #include <QTimer>
 #include <QStringList>
@@ -375,7 +376,8 @@ void audio_decode::seekToSeconds(double sec)
 
     avcodec_flush_buffers(ctx_);
     const int64_t ts = (time_base_ > 0.0) ? (int64_t)(sec / time_base_) : 0;
-    av_seek_frame(fmt_ctx_, stream_index_, ts, AVSEEK_FLAG_BACKWARD);
+    // 失敗したら前の位置のまま鳴るので、警告に出す
+    FF_OK(av_seek_frame(fmt_ctx_, stream_index_, ts, AVSEEK_FLAG_BACKWARD));
 
     flushDevice();
 
@@ -486,8 +488,9 @@ bool audio_decode::decodeOne(QByteArray& pcm)
             continue;
         }
 
+        // 受け取りが EAGAIN を返したときだけ入れるので EAGAIN は来ない。壊れたパケットなどは捨てて次へ
         if (pkt_->stream_index == stream_index_)
-            avcodec_send_packet(ctx_, pkt_);
+            FF_OK(avcodec_send_packet(ctx_, pkt_));
 
         av_packet_unref(pkt_);
     }

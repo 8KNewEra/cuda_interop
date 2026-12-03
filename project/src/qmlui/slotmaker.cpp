@@ -1,5 +1,6 @@
 #include "src/qmlui/slotmaker.h"
 #include "src/main/__global__.h"
+#include "src/main/apicheck.h"
 
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
@@ -84,7 +85,7 @@ void SlotMaker::run()
         qWarning() << "[SlotMaker] makeCurrent に失敗";
         return;
     }
-    cudaSetDevice(cudaDevice_);
+    CUDA_OK(cudaSetDevice(cudaDevice_));   // 選べなければ下の登録が失敗する（その組は CUDA を使う機能だけ使えない）
     QOpenGLExtraFunctions* f = ctx_->extraFunctions();
     for (;;) {
         Job job{};
@@ -125,12 +126,11 @@ void SlotMaker::run()
             continue;
         }
         f->glFinish();   // テクスチャの確保を終えてから登録する（CUDA の登録は GL の名前を見る）
-        if (cudaGraphicsGLRegisterImage(&m.res, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly) != cudaSuccess) {
-            m.res = nullptr; cudaGetLastError();
-        }
-        if (cudaGraphicsGLRegisterImage(&m.resShot, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly) != cudaSuccess) {
-            m.resShot = nullptr; cudaGetLastError();
-        }
+        // 登録できなければその組は CUDA を使う機能（エンコード・スポイト・画像保存）だけ使えない（使う側が nullptr を見る）
+        if (!CUDA_OK(cudaGraphicsGLRegisterImage(&m.res, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly)))
+            m.res = nullptr;
+        if (!CUDA_OK(cudaGraphicsGLRegisterImage(&m.resShot, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly)))
+            m.resShot = nullptr;
         m.fence = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         f->glFlush();
         m.ok = true;

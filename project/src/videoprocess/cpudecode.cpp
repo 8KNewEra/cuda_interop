@@ -8,7 +8,10 @@
 bool cpudecode::initialized_ffmpeg()
 {
     //最初にGPU設定
-    cudaSetDevice(g_openglDeviceID);
+    if (cudaSetDevice(g_openglDeviceID) != cudaSuccess) {
+        Error_String = QStringLiteral("表示用 GPU を選べません（%1）").arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError())));
+        return false;
+    }
 
     packet = av_packet_alloc();
     int ret;

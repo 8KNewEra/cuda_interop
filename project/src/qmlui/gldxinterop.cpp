@@ -85,7 +85,12 @@ bool GlDxInterop::lock()
     return true;
 }
 
-void GlDxInterop::unlock()
+bool GlDxInterop::unlock()
 {
-    if (object_) unlockObjects_(device_, 1, &object_);
+    if (!object_) return false;
+    if (!unlockObjects_(device_, 1, &object_)) {
+        qWarning() << "[present] wglDXUnlockObjectsNV に失敗";
+        return false;
+    }
+    return true;
 }

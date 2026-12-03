@@ -1,6 +1,7 @@
 #include "src/videoprocess/nvgpudecode.h"
 #include "src/videoprocess/decode_gpu_map.h"
 #include "src/main/gpuworklog.h"
+#include "src/main/apicheck.h"
 
 #include <QStringList>
 #include <QLibrary>
@@ -57,15 +58,14 @@ int nvdecEngines(int gpu, AVCodecID codec, int bitdepth)
     default: return 0;
     }
     int prev = 0;
-    cudaGetDevice(&prev);
-    cudaSetDevice(gpu);
-    cudaFree(nullptr);   // cuvid はドライバ API の current context を使うので primary context を current に
+    if (!CUDA_OK(cudaGetDevice(&prev)) || !CUDA_OK(cudaSetDevice(gpu))) return 0;
+    CUDA_OK(cudaFree(nullptr));   // cuvid はドライバ API の current context を使うので primary context を current に
     NvDecCaps c{};
     c.eCodecType = type;
     c.eChromaFormat = 1;   // 4:2:0
     c.nBitDepthMinus8 = unsigned(std::max(0, bitdepth - 8));
     const int r = fn(&c);
-    cudaSetDevice(prev);
+    CUDA_OK(cudaSetDevice(prev));
     return (r == 0 && c.bIsSupported) ? int(c.nNumNVDECs) : 0;
 }
 } // namespace
@@ -74,7 +74,11 @@ int nvdecEngines(int gpu, AVCodecID codec, int bitdepth)
 bool nvgpudecode::initialized_ffmpeg()
 {
     //最初にGPU設定
-    cudaSetDevice(g_openglDeviceID);
+    if (const cudaError_t e = cudaSetDevice(g_openglDeviceID); e != cudaSuccess) {
+        cudaGetLastError();
+        Error_String = QStringLiteral("表示用 GPU を選べません（%1）").arg(QString::fromUtf8(cudaGetErrorString(e)));
+        return false;
+    }
 
     // リング 8 段（基底は 6）。GUI がリフレッシュより速い再生でデータが揃うのを待つコマを 3 枚まで持つため（max_decode_ahead）。
     //   勘定: 未受け取り 3 ＋ GUI の GPU 処理中 2 ＋ デコード中 1 = 6 ≦ 8
@@ -99,7 +103,7 @@ bool nvgpudecode::initialized_ffmpeg()
     //   ★ flags 引数に AV_CUDA_USE_PRIMARY_CONTEXT を渡すと環境により
     //     -129(ENOTSUP) になる。必ず dict オプションで渡すこと。
     // ==========================================================
-    cudaFree(0);                    // プライマリコンテキストを先に作らせる
+    CUDA_OK(cudaFree(0));           // プライマリコンテキストを先に作らせる
 
     bool ctx_shared = false;        // ffmpeg が我々と同じコンテキストにいるか
 
@@ -564,7 +568,7 @@ AVBufferRef* nvgpudecode::remote_hw_ctx(int gpu)
 bool nvgpudecode::init_remote()
 {
     if (remote_init_) return true;
-    cudaSetDevice(g_openglDeviceID);
+    if (!CUDA_OK(cudaSetDevice(g_openglDeviceID))) return false;
     if (cudaStreamCreateWithFlags(&xfer_stream_, cudaStreamNonBlocking) != cudaSuccess) return false;
     bool ok = true;
     auto ck = [&](cudaError_t e) { if (e != cudaSuccess) ok = false; };
@@ -581,7 +585,7 @@ bool nvgpudecode::init_remote()
             ck(cudaEventCreate(&r.end[s]));
         }
     }
-    cudaSetDevice(g_openglDeviceID);
+    ck(cudaSetDevice(g_openglDeviceID));
     if (!ok) qWarning() << "[nvgpudecode] 転送の準備（ストリーム・イベント）に失敗:" << cudaGetErrorString(cudaGetLastError());
     cudaGetLastError();
     remote_init_ = ok;
@@ -608,7 +612,7 @@ bool nvgpudecode::alloc_remote_tile(int i, AVFrame* f)
     const size_t wBytes = size_t(f->width) * bps;
     const int    h      = f->height;
 
-    cudaSetDevice(g_openglDeviceID);
+    if (!CUDA_OK(cudaSetDevice(g_openglDeviceID))) return false;
     if (needRing) {
         // 転送先（表示用 GPU。hw_frames と同じ段数）
         d.r_y.assign(ringSize, nullptr);
@@ -672,7 +676,7 @@ void nvgpudecode::record_decode_ready()
         }
     } else {
         cudaGetLastError();
-        cudaStreamSynchronize(xfer_stream_);
+        CUDA_OK(cudaStreamSynchronize(xfer_stream_));   // 印を付けられなければ転送の終わりを待ってから渡す
         Frame.decode_ready = nullptr;
     }
 }
@@ -748,7 +752,7 @@ bool nvgpudecode::transfer_remote(const std::vector<int>& tiles)
         r.used[s]  = true;
         r.bytes[s] = bytes;
     }
-    cudaSetDevice(g_openglDeviceID);
+    if (!CUDA_OK(cudaSetDevice(g_openglDeviceID))) ok = false;
     if (doneMs > 0) emit transfer_time_ms(doneMs, doneBytes / (doneMs * 1e6));
 
     // 2 段目: 表示用 GPU のタイルと D2H の完了を待って → 表示用 GPU
@@ -796,7 +800,7 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
             if (!c->init(g, g_openglDeviceID, xferAlgo_, xferDelta_, bps, w, h, kStage, pack ? ringSize : 0)) {
                 qWarning() << "[nvgpudecode] 圧縮転送を使えないので、圧縮しない転送に戻します";
                 codecs_.clear();
-                cudaSetDevice(g_openglDeviceID);
+                CUDA_OK(cudaSetDevice(g_openglDeviceID));
                 xferAlgo_ = XferCodec::None;
                 return false;
             }
@@ -817,7 +821,7 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
         for (int i : idx) frames.push_back(vd[i].hw_frames[ringNo]);
         ok = ok && c->compress(s, frames, h2d_used_[s] ? h2d_ev_[s] : nullptr);
     }
-    cudaSetDevice(g_openglDeviceID);
+    if (!CUDA_OK(cudaSetDevice(g_openglDeviceID))) ok = false;
     if (haveStats && cmpMs + sendMs > 0) {
         // 実効速度 = 元の大きさ ÷ 圧縮と送出の遅い方（2 組を交互に使って重ねているため）
         emit transfer_time_ms(sendMs, raw / ((std::max)(cmpMs, sendMs) * 1e6));
@@ -859,7 +863,7 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
             Frame.packed_delta = xferDelta_ ? 1 : 0;
         }
     }
-    cudaSetDevice(g_openglDeviceID);
+    if (!CUDA_OK(cudaSetDevice(g_openglDeviceID))) ok = false;
     if (cudaEventRecord(h2d_ev_[s], xfer_stream_) != cudaSuccess) ok = false;   // メインメモリの枠 s は取り込みで空く
     h2d_used_[s] = true;
     if (!ok) {
@@ -876,15 +880,15 @@ void nvgpudecode::release_remote()
 {
     codecs_.clear();   // 中で各 GPU を待ってから解放する
     for (auto& [g, r] : remote_) {
-        cudaSetDevice(g);
-        cudaDeviceSynchronize();
+        CUDA_OK(cudaSetDevice(g));
+        CUDA_OK(cudaDeviceSynchronize());
         for (int s = 0; s < kStage; s++) {
             if (r.beg[s]) cudaEventDestroy(r.beg[s]);
             if (r.end[s]) cudaEventDestroy(r.end[s]);
         }
     }
     remote_.clear();
-    cudaSetDevice(g_openglDeviceID);
+    CUDA_OK(cudaSetDevice(g_openglDeviceID));
     if (xfer_stream_) { cudaStreamSynchronize(xfer_stream_); cudaStreamDestroy(xfer_stream_); xfer_stream_ = nullptr; }
     for (int s = 0; s < kStage; s++) {
         if (local_ev_[s]) { cudaEventDestroy(local_ev_[s]); local_ev_[s] = nullptr; }
@@ -1638,13 +1642,13 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
             Frame.decode_ready = decode_ready_ev[ringNo];
         } else {
             cudaGetLastError();
-            cudaDeviceSynchronize();
+            CUDA_OK(cudaDeviceSynchronize());   // 印を付けられなければデコードの終わりを待ってから渡す
             Frame.decode_ready = nullptr;
         }
     } else {
         // フォールバック。初期化時に警告済み（同じコンテキストでなければ
         // これでは待てない）。
-        cudaDeviceSynchronize();
+        CUDA_OK(cudaDeviceSynchronize());
         Frame.decode_ready = nullptr;
     }
 
@@ -1681,7 +1685,7 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     if (Frame.decode_ready && g_vsync_paced) {
         readyFifo_.push_back(Frame.decode_ready);
         while ((int)readyFifo_.size() > kReadyDepth) {
-            cudaEventSynchronize(readyFifo_.front());   // その枠の印は 4 コマ先まで記録し直されないので、このコマのもの
+            CUDA_OK(cudaEventSynchronize(readyFifo_.front()));   // その枠の印は 4 コマ先まで記録し直されないので、このコマのもの
             readyFifo_.pop_front();
         }
     } else {

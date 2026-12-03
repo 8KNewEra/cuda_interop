@@ -1169,11 +1169,11 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
     for (int s = 0; s < kXferStage && ok; s++)
         ok = cudaEventCreateWithFlags(&e.d2h_ev[s], cudaEventDisableTiming) == cudaSuccess;
     if (ok) {
-        cudaSetDevice(e.dev);
-        ok = cudaStreamCreateWithFlags(&e.rst, cudaStreamNonBlocking) == cudaSuccess;
+        ok = cudaSetDevice(e.dev) == cudaSuccess
+          && cudaStreamCreateWithFlags(&e.rst, cudaStreamNonBlocking) == cudaSuccess;
         for (int s = 0; s < kXferStage && ok; s++)
             ok = cudaEventCreateWithFlags(&e.h2d_ev[s], cudaEventDisableTiming) == cudaSuccess;
-        cudaSetDevice(g_openglDeviceID);
+        if (cudaSetDevice(g_openglDeviceID) != cudaSuccess) ok = false;
     }
 
     // 圧縮（設定 xfer_codec）。初期化できなければ圧縮なし
@@ -1185,7 +1185,7 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
             qWarning() << "[save_encode] GPU" << e.dev << "圧縮転送の準備に失敗したので圧縮なし";
             e.codec.reset();
         }
-        cudaSetDevice(g_openglDeviceID);
+        if (cudaSetDevice(g_openglDeviceID) != cudaSuccess) ok = false;
     }
 
     // 圧縮なしの中継（ページ固定・Portable）
@@ -1253,7 +1253,7 @@ void save_encode::transfer_remote(VideoEncoder& e, FrameSlot& fs, int s)
         // 終わりの印は失敗しても記録する（待つ側が止まらないように）
         ck(cudaEventRecord(e.h2d_ev[s], e.rst), "転送の完了の記録");
         ck(cudaEventRecord(fs.ready, e.rst), "フレームの完了の記録");
-        cudaSetDevice(g_openglDeviceID);
+        ck(cudaSetDevice(g_openglDeviceID), "GPU の選択");
         return;
     }
 
@@ -1270,7 +1270,7 @@ void save_encode::transfer_remote(VideoEncoder& e, FrameSlot& fs, int s)
     ck(cudaMemcpy2DAsync(out->data[1], out->linesize[1], e.h_uv[s], ts.uvBytes, ts.uvBytes, ts.h / 2, cudaMemcpyHostToDevice, e.rst), "転送（メインメモリ → GPU）");
     ck(cudaEventRecord(e.h2d_ev[s], e.rst), "転送の完了の記録");
     ck(cudaEventRecord(fs.ready, e.rst), "フレームの完了の記録");
-    cudaSetDevice(g_openglDeviceID);
+    ck(cudaSetDevice(g_openglDeviceID), "GPU の選択");
 }
 
 // メインメモリ経由の準備に失敗したとき（primary_ctx で開けない等）: デバイスをまたぐコピー
@@ -1338,7 +1338,7 @@ void save_encode::stop_encoder_threads()
 
 void save_encode::encoder_loop(int idx)
 {
-    cudaSetDevice(g_openglDeviceID);   // event / stream は全て primary 側に作ってある
+    ck(cudaSetDevice(g_openglDeviceID), "GPU の選択");   // event / stream は全て primary 側に作ってある
 
     // ==========================================================
     // ★ フォアグラウンド依存を切る
