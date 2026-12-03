@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CUDA Viewer エンジニア向けマニュアル</title>
+<style>:root{--bg:#fbfbfa;--fg:#1f2328;--muted:#5b6470;--line:#d8dce2;--card:#ffffff;--acc:#2f6fd6;--acc2:#0f8a6a;--warn:#b25b00;--code:#f2f4f7;
+--box:#eef4ff;--box2:#e9f7f1;--box3:#f6f1e7;--box4:#fbeaea;--lane:#f5f6f8;--ink:#2b3440}
+@media (prefers-color-scheme:dark){:root{--bg:#15181d;--fg:#e6e8eb;--muted:#9aa4b2;--line:#2e343d;--card:#1b1f26;--acc:#7aa7ff;--acc2:#4fd1a8;--warn:#f0a35a;--code:#232831;
+--box:#1f2a3d;--box2:#173129;--box3:#2c2619;--box4:#3a1f22;--lane:#1d2129;--ink:#d6dbe2}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.75 "Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sans-serif}
+.layout{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:100vh}
+nav{position:sticky;top:0;height:100vh;overflow:auto;border-right:1px solid var(--line);padding:22px 16px;background:var(--card)}
+nav .brand{font-weight:700;font-size:16px;margin-bottom:4px}
+nav .sub{color:var(--muted);font-size:12px;margin-bottom:16px}
+nav a{display:block;color:var(--fg);text-decoration:none;padding:3px 8px;border-radius:6px;font-size:13.5px}
+nav a.l2{padding-left:22px;color:var(--muted);font-size:12.5px}
+nav a:hover{background:var(--lane)}
+main{padding:34px 48px 80px;max-width:1080px}
+h1{font-size:28px;margin:0 0 6px}
+h2{font-size:21px;margin:48px 0 12px;padding-top:8px;border-top:1px solid var(--line)}
+h3{font-size:16.5px;margin:28px 0 8px}
+p{margin:8px 0}
+.lead{color:var(--muted)}
+code,kbd{font-family:"Cascadia Mono",Consolas,"BIZ UDGothic",monospace;font-size:.9em;background:var(--code);padding:1px 5px;border-radius:4px}
+pre{background:var(--code);padding:12px 14px;border-radius:8px;overflow:auto;font-size:13px;line-height:1.55}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;width:100%;margin:10px 0 14px;font-size:14px}
+th,td{border:1px solid var(--line);padding:6px 9px;vertical-align:top;text-align:left}
+th{background:var(--lane);font-weight:600}
+.callout{border-left:4px solid var(--acc);background:var(--card);padding:10px 14px;border-radius:6px;margin:12px 0}
+.callout.warn{border-color:var(--warn)}
+.callout.ok{border-color:var(--acc2)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.card h4{margin:0 0 4px;font-size:14.5px}
+.card p{margin:0;font-size:13.5px;color:var(--muted)}
+ul{margin:6px 0 10px;padding-left:22px}
+li{margin:3px 0}
+.fig{margin:16px 0 22px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.fig svg{width:100%;height:auto;display:block}
+.fig figcaption{color:var(--muted);font-size:12.5px;text-align:center;margin-top:6px}
+.tag{display:inline-block;font-size:11.5px;padding:0 7px;border-radius:10px;background:var(--box);color:var(--fg);margin-right:4px}
+/* SVG */
+svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sans-serif;fill:var(--ink)}
+.tb{font-size:13.5px;font-weight:700}
+.ts{font-size:11.5px;fill:var(--muted)}
+.tl{font-size:11px;fill:var(--muted)}
+.tm{font-size:11.5px;font-family:"Cascadia Mono",Consolas,monospace}
+.tw{font-size:11px;font-weight:600}
+.tx{font-size:12px}
+.tlane{font-size:12px;font-weight:700;fill:var(--muted)}
+.bx{fill:var(--box);stroke:var(--acc);stroke-width:1.2}
+.bx2{fill:var(--box2);stroke:var(--acc2);stroke-width:1.2}
+.bx3{fill:var(--box3);stroke:#b58a3c;stroke-width:1.1}
+.bx4{fill:var(--box4);stroke:#c55;stroke-width:1.1}
+.cb{fill:var(--card);stroke:var(--acc);stroke-width:1.3}
+.cb2{fill:var(--card);stroke:var(--acc2);stroke-width:1.3;stroke-dasharray:5 3}
+.sep{stroke:var(--line);stroke-width:1}
+.lane{fill:var(--lane);stroke:var(--line);stroke-width:1}
+.note{fill:var(--card);stroke:var(--line);stroke-dasharray:4 3}
+.ln{stroke:var(--muted);stroke-width:1.4;fill:none}
+.ln.dash{stroke-dasharray:5 4}
+.mk{fill:var(--muted)}
+.mkh{fill:var(--card);stroke:var(--muted);stroke-width:1.2}
+.life{stroke:var(--line);stroke-width:1.2;stroke-dasharray:3 4}
+.vb{stroke:var(--line);stroke-width:1.2}
+.bar1{fill:var(--acc);opacity:.85}
+.bar2{fill:var(--acc2);opacity:.85}
+.bar3{fill:#b58a3c;opacity:.8}
+.bar4{fill:#8a63d2;opacity:.8}
+@media (max-width:900px){.layout{grid-template-columns:1fr}nav{position:static;height:auto}main{padding:20px}.grid2{grid-template-columns:1fr}}
+@media print{nav{display:none}.layout{display:block}main{max-width:none}}
+</style></head>
+<body><div class="layout">
+<nav>
+  <div class="brand">CUDA Viewer</div>
+  <div class="sub">エンジニア向けマニュアル（Qt Quick 版）</div>
+  <a href="#intro">はじめに</a>
+  <a href="#overview">1. 全体像</a>
+  <a href="#build">2. ビルドと起動</a>
+  <a href="#source">3. ソースの地図</a>
+  <a href="#threads">4. スレッド</a>
+  <a href="#classes">5. クラス図</a>
+  <a href="#frame">6. 1 コマの流れ</a>
+  <a href="#display">7. 表示</a>
+  <a class="l2" href="#present">7.1 PresentHost と拍</a>
+  <a class="l2" href="#pacing">7.2 表示のペース</a>
+  <a class="l2" href="#interval">7.3 表示の間隔</a>
+  <a class="l2" href="#ring">7.4 組の輪</a>
+  <a class="l2" href="#order">7.5 GPU 上の順番</a>
+  <a href="#decode">8. デコード</a>
+  <a class="l2" href="#dsel">8.1 デコーダの選択</a>
+  <a class="l2" href="#handshake">8.2 受け渡し</a>
+  <a class="l2" href="#multigpu">8.3 マルチ GPU</a>
+  <a href="#switch">9. ファイルの切り替え</a>
+  <a href="#encode">10. エンコード</a>
+  <a href="#errors">11. 失敗の扱い</a>
+  <a href="#diag">12. 診断と計測</a>
+  <a href="#howto">13. 変更するときの手順</a>
+  <a href="#pitfalls">14. ハマりどころ</a>
+  <a href="#glossary">15. 用語</a>
+</nav>
+<main>
+<h1>エンジニア向けマニュアル</h1>
+<p class="lead">8K / 16K のタイル分割動画を NVIDIA GPU（CUDA・NVDEC・NVENC）と OpenGL で再生・処理・書き出すビューアの、Qt Quick 版（<code>--qml</code>）の作りの説明。</p>
+
+<section id="intro">
+<h2>はじめに</h2>
+<p>この資料は全体の地図。仕組みの全体像と、どこを読めばよいかを図でまとめる。数値の経緯や細かい条件は <code>docs/</code> の各資料にある。</p>
+<table>
+<tr><th>資料</th><th>中身</th></tr>
+<tr><td><code>engineer_manual.html</code>（これ）</td><td>全体像・クラス図・流れ図・手順</td></tr>
+<tr><td><code>RENDER_CORE.md</code></td><td>表示: PresentHost・拍・表示のペース・表示の間隔・組の輪・計測・診断（RENDER_DEBUG）</td></tr>
+<tr><td><code>DECODE_CORE.md</code></td><td>デコード: 経路の選択・受け渡し・ファイルの切り替え・マルチ GPU（8 章）・失敗の扱い（3.5）</td></tr>
+<tr><td><code>IMG_PROCESS_CORE.md</code></td><td>画像処理: 処理パスとシェーダ・表示ツール・ヒストグラム・スポイト・画像保存</td></tr>
+<tr><td><code>ENCODE_CORE.md</code></td><td>書き出し: タイル分割・NVENC・別 GPU への転送・音声</td></tr>
+<tr><td><code>QML_UI_CORE.md</code></td><td>UI: QML と C++ の約束ごと・画面ごとの実装・性能 HUD の用語（4.4）</td></tr>
+<tr><td><code>manual.html</code></td><td>利用者向けの操作マニュアル</td></tr>
+</table>
+<div class="callout"><b>設計の考え方</b>: 根本の原因を直す（その場しのぎを入れない）。どの環境でも同じ動き。直す前に測る（CSV とログ）。GUI スレッドは待たない。</div>
+</section>
+
+<section id="overview">
+<h2>1. 全体像</h2>
+<figure class="fig"><svg viewBox="0 0 900 455" role="img" aria-label="図 1. 全体の構成（上から UI → GUI スレッド → デコード → GPU）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="10" y="10" width="880" height="70" rx="8" class="lane"/><text x="24" y="32" class="tlane" text-anchor="start">UI（Qt Quick / QML）</text><rect x="150" y="34" width="170" height="38" rx="8" class="bx"/><text x="235.0" y="49.0" class="tb" text-anchor="middle">MainView.qml</text><text x="235.0" y="66.0" class="ts" text-anchor="middle">画面・パネル</text><rect x="340" y="34" width="170" height="38" rx="8" class="bx"/><text x="425.0" y="49.0" class="tb" text-anchor="middle">PerfHud / InfoPanel</text><text x="425.0" y="66.0" class="ts" text-anchor="middle">性能・動画情報</text><rect x="530" y="34" width="170" height="38" rx="8" class="bx"/><text x="615.0" y="49.0" class="tb" text-anchor="middle">VideoItem</text><text x="615.0" y="66.0" class="ts" text-anchor="middle">映像（表の組を貼る）</text><rect x="720" y="34" width="150" height="38" rx="8" class="bx"/><text x="795.0" y="49.0" class="tb" text-anchor="middle">EncodePanel ほか</text><text x="795.0" y="66.0" class="ts" text-anchor="middle">ダイアログ</text><rect x="10" y="95" width="880" height="150" rx="8" class="lane"/><text x="24" y="117" class="tlane" text-anchor="start">GUI スレッド（C++）</text><rect x="40" y="128" width="200" height="48" rx="8" class="bx"/><text x="140.0" y="148.0" class="tb" text-anchor="middle">PlayerController</text><text x="140.0" y="165.0" class="ts" text-anchor="middle">窓口・表示のペース</text><rect x="300" y="128" width="200" height="48" rx="8" class="bx"/><text x="400.0" y="148.0" class="tb" text-anchor="middle">VideoEngine</text><text x="400.0" y="165.0" class="ts" text-anchor="middle">変換・処理・組の輪</text><rect x="560" y="128" width="200" height="48" rx="8" class="bx"/><text x="660.0" y="148.0" class="tb" text-anchor="middle">PresentHost</text><text x="660.0" y="165.0" class="ts" text-anchor="middle">描く・Present</text><rect x="300" y="190" width="200" height="40" rx="8" class="bx2"/><text x="400.0" y="215.0" class="tb" text-anchor="middle">SlotMaker（別スレッド）</text><rect x="560" y="190" width="200" height="40" rx="8" class="bx2"/><text x="660.0" y="215.0" class="tb" text-anchor="middle">VblankClock（別スレッド）</text><line x1="240" y1="152" x2="300" y2="152" class="ln" marker-end="url(#ah)"/><text x="270.0" y="147.0" class="tl" text-anchor="middle">upload</text><line x1="500" y1="152" x2="560" y2="152" class="ln" marker-end="url(#ah)"/><text x="530.0" y="147.0" class="tl" text-anchor="middle">表の組</text><line x1="400" y1="190" x2="400" y2="176" class="ln" marker-end="url(#ah)"/><line x1="560" y1="210" x2="500" y2="165" class="ln" marker-end="url(#ah)"/><text x="540" y="178" class="tl" text-anchor="middle">拍</text><rect x="10" y="260" width="880" height="95" rx="8" class="lane"/><text x="24" y="282" class="tlane" text-anchor="start">デコード（ファイルごとのスレッド）</text><rect x="40" y="292" width="200" height="48" rx="8" class="bx"/><text x="140.0" y="312.0" class="tb" text-anchor="middle">decode_thread</text><text x="140.0" y="329.0" class="ts" text-anchor="middle">nvgpu / cpu / avi decode</text><rect x="300" y="292" width="200" height="48" rx="8" class="bx"/><text x="400.0" y="312.0" class="tb" text-anchor="middle">XferCodec</text><text x="400.0" y="329.0" class="ts" text-anchor="middle">別 GPU のタイルの圧縮転送</text><rect x="560" y="292" width="200" height="48" rx="8" class="bx"/><text x="660.0" y="312.0" class="tb" text-anchor="middle">audio_decode</text><text x="660.0" y="329.0" class="ts" text-anchor="middle">音声</text><line x1="140" y1="292" x2="140" y2="176" class="ln" marker-end="url(#ah)"/><text x="148" y="250" class="tl" text-anchor="start">VideoFrame（GPU のポインタ）</text><rect x="10" y="370" width="880" height="75" rx="8" class="lane"/><text x="24" y="392" class="tlane" text-anchor="start">GPU / OS</text><rect x="40" y="400" width="200" height="36" rx="8" class="bx3"/><text x="140.0" y="423.0" class="tb" text-anchor="middle">NVDEC × GPU 台数</text><rect x="300" y="400" width="200" height="36" rx="8" class="bx3"/><text x="400.0" y="423.0" class="tb" text-anchor="middle">CUDA（変換）＋ GL（処理）</text><rect x="560" y="400" width="200" height="36" rx="8" class="bx3"/><text x="660.0" y="423.0" class="tb" text-anchor="middle">DXGI スワップチェーン → DWM</text></svg><figcaption>図 1. 全体の構成（上から UI → GUI スレッド → デコード → GPU）</figcaption></figure>
+<div class="grid2">
+<div class="card"><h4>デコードは別スレッド・ゼロコピー</h4><p>デコーダは GPU 上のポインタを <code>VideoFrame</code> に載せて送るだけ。画素の変換はしない。</p></div>
+<div class="card"><h4>変換と処理は GUI スレッド</h4><p><code>VideoEngine::upload</code> が CUDA で YUV → RGBA を GL のテクスチャへ直接書き、GL のシェーダで処理する。</p></div>
+<div class="card"><h4>描画も GUI スレッド</h4><p><code>PresentHost</code> が Qt Quick を自前の DXGI スワップチェーンに描く。Present の待ちは待機ハンドルの合図で受けるので止まらない。</p></div>
+<div class="card"><h4>vblank に合わせて出す</h4><p>再生中は <code>VblankClock</code> の拍で、何回目の vblank に出すかをコマごとに決める（表示のペース）。</p></div>
+</div>
+</section>
+
+<section id="build">
+<h2>2. ビルドと起動</h2>
+<ul>
+<li>Qt 6.9 / qmake。CUDA カーネル（<code>cuda_kernels/*.cu</code>）は qmake の extra compiler で nvcc に通す（sm_75 / 86 / 89 / 90 / 120）。</li>
+<li>外部ライブラリは <code>3rdparty/</code> に同梱: CUDA Toolkit（NVML）、FFmpeg、nvCOMP、NVAPI、gpuimg。実行時の DLL は PATH か exe の横に置く。</li>
+<li>ファイルを足す・消すときは <code>cuda_interop.pro</code>・<code>qml.qrc</code>・<code>qml/qmldir</code> に登録して <b>qmake をやり直す</b>。</li>
+<li>起動: <code>--qml</code> 引数か <code>CUDA_VIEWER_UI=qml</code> で Qt Quick 版。無ければ旧 Widgets 版（<code>MainWindow</code> / <code>GLWidget</code>）。</li>
+<li>シェーダ（<code>shaders/*</code>）は実行時にファイルから読む。ソースは CRLF。</li>
+</ul>
+<h3>環境変数</h3>
+<table>
+<tr><th>変数</th><th>効果</th></tr>
+<tr><td><code>RENDER_DEBUG=1</code></td><td>描画まわりのログと CSV（12 章）。無ければ警告・エラーだけ出す</td></tr>
+<tr><td><code>CUDA_VIEWER_LOG_FILE=&lt;パス&gt;</code></td><td>ログをファイルへ。行頭は mono_now_ns の ms（CSV の時刻と同じ値）。CSV もこのフォルダに書く</td></tr>
+<tr><td><code>CUDA_VIEWER_PACING=0</code></td><td>表示のペースを使わない（届いたらすぐ出す。比較用）</td></tr>
+<tr><td><code>CUDA_VIEWER_DECODE_CAP=0</code> / <code>_SKIP=0</code> / <code>_AHEAD=n</code></td><td>デコードの上限・出ないコマを捨てる・先行の枚数（診断用）</td></tr>
+<tr><td><code>CUDA_VIEWER_DRAW_ORDER=cpu</code></td><td>描画の順番を CPU で待つ予備の経路を使う</td></tr>
+<tr><td><code>CUDA_VIEWER_DISPLAY_PRIO=0</code> / <code>_BITS=8</code></td><td>変換のストリームを既定の優先度に / 表示を 8bit に</td></tr>
+</table>
+<p>vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（動画情報の Vsync に <code>On</code> / <code>Off</code> / <code>Fast Sync</code> と出る）。</p>
+</section>
+
+<section id="source">
+<h2>3. ソースの地図</h2>
+<table>
+<tr><th>場所</th><th>中身</th></tr>
+<tr><td><code>src/main/</code></td><td><code>main.cpp</code>・<code>__global__.h</code>（<code>VideoFrame</code>・設定・共有の状態）・<code>renderdebug.*</code>・<code>apicheck.h</code>（<code>CUDA_OK</code> / <code>FF_OK</code>）・<code>gpuworklog.*</code>・旧 Widgets 版</td></tr>
+<tr><td><code>src/qmlui/</code></td><td>Qt Quick 版の C++。<code>playercontroller.*</code>・<code>videoengine*.cpp</code>・<code>presenthost.*</code>・<code>vblankclock.*</code>・<code>slotmaker.*</code>・<code>draworderfence.*</code>・<code>dxgiswapchain.*</code>・<code>perfmeter.*</code>・各設定</td></tr>
+<tr><td><code>src/videoprocess/</code></td><td>デコード（<code>decode_thread</code>・<code>nvgpudecode</code>・<code>cpudecode</code>・<code>avidecode</code>）・音声・転送（<code>xfer_codec</code>）・エンコード（<code>save_encode</code>）</td></tr>
+<tr><td><code>src/imageprocess/</code></td><td>CUDA カーネルの起動口（<code>cuda_imageprocess.cpp</code>）</td></tr>
+<tr><td><code>src/info/</code></td><td>GPU 使用率（<code>info_thread</code>）・設定ファイル（<code>logfile_control</code>）</td></tr>
+<tr><td><code>cuda_kernels/</code></td><td>変換・ヒストグラム・エンコード・圧縮転送のカーネル</td></tr>
+<tr><td><code>qml/</code></td><td>画面（<code>MainView.qml</code>・<code>PerfHud.qml</code>・<code>InfoPanel.qml</code>・各パネル）</td></tr>
+<tr><td><code>shaders/</code></td><td>処理パス（colorcorrect・gaussian・sobel・averaging）と表示専用パス（zebra）</td></tr>
+</table>
+<h3>表示まわりの C++ を読む順番</h3>
+<ol>
+<li><code>playercontroller.cpp</code>: 上から「構築 → ファイルを開く・閉じる → 後始末 → 準備 → コマの受け取りと表示 → 表示のペース → 表示の間隔 → デコードの上限 → 再生操作 → …」の順に並んでいる。</li>
+<li><code>videoengine.cpp</code>: 「初期化 → upload → FBO_Rendering → 拍と描画 → 描画の前後と計測 → 画面に出たコマ → GL の片付け → 各ツール」。</li>
+<li><code>videoengine_ring.cpp</code>: 「組を作る → コマごとの受け渡し → 後始末」。</li>
+<li><code>presenthost.cpp</code>: 1 枚を描いて Present するまで。</li>
+</ol>
+</section>
+
+<section id="threads">
+<h2>4. スレッド</h2>
+<figure class="fig"><svg viewBox="0 0 860 360" role="img" aria-label="図 2. スレッドと受け渡し（GUI スレッドは待たない。合図は Queued で届く）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="20" y="20" width="250" height="330" rx="8" class="lane"/><text x="145" y="46" class="tb" text-anchor="middle">GUI スレッド</text><rect x="40" y="64" width="210" height="44" rx="8" class="bx"/><text x="145.0" y="91.0" class="tb" text-anchor="middle">QML</text><rect x="40" y="126" width="210" height="44" rx="8" class="bx"/><text x="145.0" y="153.0" class="tb" text-anchor="middle">PlayerController</text><rect x="40" y="188" width="210" height="44" rx="8" class="bx"/><text x="145.0" y="215.0" class="tb" text-anchor="middle">VideoEngine（変換・処理）</text><rect x="40" y="250" width="210" height="44" rx="8" class="bx"/><text x="145.0" y="277.0" class="tb" text-anchor="middle">PresentHost（描画・Present）</text><rect x="560" y="20" width="280" height="46" rx="8" class="bx2"/><text x="700.0" y="39.0" class="tb" text-anchor="middle">デコードスレッド</text><text x="700.0" y="56.0" class="ts" text-anchor="middle">decode_thread（ファイルごと）</text><line x1="560" y1="43" x2="270" y2="43" class="ln" marker-end="url(#ah)"/><text x="415" y="37" class="tl" text-anchor="middle">send_decode_image（Queued）</text><rect x="560" y="76" width="280" height="46" rx="8" class="bx2"/><text x="700.0" y="95.0" class="tb" text-anchor="middle">VblankClock</text><text x="700.0" y="112.0" class="ts" text-anchor="middle">WaitForVBlank を回す</text><line x1="560" y1="99" x2="270" y2="99" class="ln" marker-end="url(#ah)"/><text x="415" y="93" class="tl" text-anchor="middle">拍 onVblankTick（Queued）</text><rect x="560" y="132" width="280" height="46" rx="8" class="bx2"/><text x="700.0" y="151.0" class="tb" text-anchor="middle">SlotMaker</text><text x="700.0" y="168.0" class="ts" text-anchor="middle">組のテクスチャを作る・消す</text><line x1="560" y1="155" x2="270" y2="155" class="ln" marker-end="url(#ah)"/><text x="415" y="149" class="tl" text-anchor="middle">made / texturesDeleted（Queued）</text><rect x="560" y="188" width="280" height="46" rx="8" class="bx2"/><text x="700.0" y="207.0" class="tb" text-anchor="middle">fps_thread</text><text x="700.0" y="224.0" class="ts" text-anchor="middle">再生の刻み</text><line x1="560" y1="211" x2="270" y2="211" class="ln dash" marker-end="url(#ah)"/><text x="415" y="205" class="tl" text-anchor="middle">fps_signal → processFrame（デコードへ）</text><rect x="560" y="244" width="280" height="46" rx="8" class="bx2"/><text x="700.0" y="263.0" class="tb" text-anchor="middle">info_thread</text><text x="700.0" y="280.0" class="ts" text-anchor="middle">NVML / PDH</text><line x1="560" y1="267" x2="270" y2="267" class="ln" marker-end="url(#ah)"/><text x="415" y="261" class="tl" text-anchor="middle">g_GPUInfo（0.5 秒ごとに読む）</text><rect x="560" y="300" width="280" height="46" rx="8" class="bx2"/><text x="700.0" y="319.0" class="tb" text-anchor="middle">audio_decode / save_encode</text><text x="700.0" y="336.0" class="ts" text-anchor="middle">音声 / NVENC のワーカー</text></svg><figcaption>図 2. スレッドと受け渡し（GUI スレッドは待たない。合図は Queued で届く）</figcaption></figure>
+<table>
+<tr><th>スレッド</th><th>仕事</th><th>決まりごと</th></tr>
+<tr><td>GUI</td><td>QML・PlayerController・VideoEngine（CUDA の変換と GL の処理）・PresentHost（描画と Present）</td><td>待たない。重い確保・解放は別スレッドへ。合図は Queued で受ける</td></tr>
+<tr><td>デコード</td><td>ファイルごとの <code>decode_thread</code>（<code>QThread</code> に移す）</td><td>止めるときは合図だけ出し、片付けはこのスレッドで。<code>QThread</code> は <code>wait(0)</code> が真になってから消す</td></tr>
+<tr><td>VblankClock</td><td>ウィンドウのモニターで <code>WaitForVBlank</code> を回し、vblank の時刻と周期を記録・拍を送る</td><td>拍は取りこぼした vblank の数も届ける</td></tr>
+<tr><td>SlotMaker</td><td>組のテクスチャを作る（CUDA に登録）・消す</td><td>engine と共有する自前の GL の文脈。16K の 1 組は作るのに数百 ms、消すのに 40〜70 ms</td></tr>
+<tr><td>fps_thread / info_thread</td><td>再生の刻み / GPU の使用率（NVML・PDH）</td><td>エンコード中は刻みを切り離す</td></tr>
+<tr><td>audio_decode・save_encode のワーカー</td><td>音声・タイルごとの NVENC と mux</td><td></td></tr>
+</table>
+</section>
+
+<section id="classes">
+<h2>5. クラス図</h2>
+<figure class="fig"><svg viewBox="0 0 940 595" role="img" aria-label="図 3. 表示まわりのクラス図（主なメンバだけ）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="20" y="20" width="260" height="177" rx="4" class="cb"/><text x="150.0" y="38" class="tb" text-anchor="middle">PlayerController</text><line x1="20" y1="46" x2="280" y2="46" class="sep"/><text x="28" y="60" class="tm" text-anchor="start">presentQueue_ : 待ち行列</text><text x="28" y="75" class="tm" text-anchor="start">plannedGen_ / presentEveryN_</text><text x="28" y="90" class="tm" text-anchor="start">retiringThreads_</text><line x1="20" y1="99" x2="280" y2="99" class="sep"/><text x="28" y="113" class="tm" text-anchor="start">openFile() / closeFile()</text><text x="28" y="128" class="tm" text-anchor="start">decode_view(VideoFrame)</text><text x="28" y="143" class="tm" text-anchor="start">tryPresent() / showFrame()</text><text x="28" y="158" class="tm" text-anchor="start">presentEveryVblanks()</text><text x="28" y="173" class="tm" text-anchor="start">applyDecodeCap()</text><text x="28" y="188" class="tm" text-anchor="start">tryFinishPreparing()</text><rect x="335" y="20" width="260" height="177" rx="4" class="cb"/><text x="465.0" y="38" class="tb" text-anchor="middle">VideoEngine</text><line x1="335" y1="46" x2="595" y2="46" class="sep"/><text x="343" y="60" class="tm" text-anchor="start">front_ / ready_ / spare_ : 組の輪</text><text x="343" y="75" class="tm" text-anchor="start">interop_stream : 変換の CUDA</text><text x="343" y="90" class="tm" text-anchor="start">retiredGl_ : 消す予定</text><line x1="335" y1="99" x2="595" y2="99" class="sep"/><text x="343" y="113" class="tm" text-anchor="start">upload(VideoFrame)</text><text x="343" y="128" class="tm" text-anchor="start">FBO_Rendering()</text><text x="343" y="143" class="tm" text-anchor="start">syncFront() ← 描画の sync</text><text x="343" y="158" class="tm" text-anchor="start">onVblankTick() / kickPresent()</text><text x="343" y="173" class="tm" text-anchor="start">acquireBack() / commitBack()</text><text x="343" y="188" class="tm" text-anchor="start">releaseFileResources()</text><rect x="650" y="20" width="260" height="147" rx="4" class="cb"/><text x="780.0" y="38" class="tb" text-anchor="middle">PresentHost</text><line x1="650" y1="46" x2="910" y2="46" class="sep"/><text x="658" y="60" class="tm" text-anchor="start">swapChain_ : DxgiSwapChain</text><text x="658" y="75" class="tm" text-anchor="start">interop_ : GlDxInterop</text><text x="658" y="90" class="tm" text-anchor="start">rc_ : QQuickRenderControl</text><line x1="650" y1="99" x2="910" y2="99" class="sep"/><text x="658" y="113" class="tm" text-anchor="start">renderFrame() / drawScene()</text><text x="658" y="128" class="tm" text-anchor="start">requestFrame()</text><text x="658" y="143" class="tm" text-anchor="start">onSlot() ← 待機ハンドル</text><text x="658" y="158" class="tm" text-anchor="start">onWatchdog()</text><rect x="20" y="300" width="200" height="99" rx="4" class="cb2"/><text x="120.0" y="314" class="ts" text-anchor="middle">«abstract»</text><text x="120.0" y="330" class="tb" text-anchor="middle">decode_thread</text><line x1="20" y1="338" x2="220" y2="338" class="sep"/><text x="28" y="352" class="tm" text-anchor="start">Frame : VideoFrame</text><line x1="20" y1="361" x2="220" y2="361" class="sep"/><text x="28" y="375" class="tm" text-anchor="start">processFrame()</text><text x="28" y="390" class="tm" text-anchor="start">get_decode_image() = 0</text><rect x="255" y="300" width="150" height="87" rx="4" class="cb"/><text x="330.0" y="318" class="tb" text-anchor="middle">SlotMaker</text><line x1="255" y1="326" x2="405" y2="326" class="sep"/><text x="263" y="340" class="tm" text-anchor="start">thread_ / 共有 GL</text><line x1="255" y1="349" x2="405" y2="349" class="sep"/><text x="263" y="363" class="tm" text-anchor="start">request()</text><text x="263" y="378" class="tm" text-anchor="start">destroyTextures()</text><rect x="425" y="300" width="150" height="87" rx="4" class="cb"/><text x="500.0" y="318" class="tb" text-anchor="middle">DrawDoneWaiter</text><line x1="425" y1="326" x2="575" y2="326" class="sep"/><text x="433" y="340" class="tm" text-anchor="start">thread_</text><line x1="425" y1="349" x2="575" y2="349" class="sep"/><text x="433" y="363" class="tm" text-anchor="start">watch(fence)</text><text x="433" y="378" class="tm" text-anchor="start">→ done()</text><rect x="610" y="300" width="140" height="72" rx="4" class="cb"/><text x="680.0" y="318" class="tb" text-anchor="middle">DrawOrderFence</text><line x1="610" y1="326" x2="750" y2="326" class="sep"/><text x="618" y="340" class="tm" text-anchor="start">D3D12 共有フェンス</text><line x1="610" y1="349" x2="750" y2="349" class="sep"/><text x="618" y="363" class="tm" text-anchor="start">create() / valid()</text><rect x="770" y="300" width="140" height="87" rx="4" class="cb"/><text x="840.0" y="318" class="tb" text-anchor="middle">PresentTimeline</text><line x1="770" y1="326" x2="910" y2="326" class="sep"/><text x="778" y="340" class="tm" text-anchor="start">表示の統計</text><line x1="770" y1="349" x2="910" y2="349" class="sep"/><text x="778" y="363" class="tm" text-anchor="start">addFrame()</text><text x="778" y="378" class="tm" text-anchor="start">resolve()</text><rect x="20" y="440" width="200" height="72" rx="4" class="cb"/><text x="120.0" y="458" class="tb" text-anchor="middle">VideoItem</text><line x1="20" y1="466" x2="220" y2="466" class="sep"/><text x="28" y="480" class="tm" text-anchor="start">HistogramItem も同様</text><line x1="20" y1="489" x2="220" y2="489" class="sep"/><text x="28" y="503" class="tm" text-anchor="start">updatePaintNode()</text><rect x="255" y="440" width="150" height="72" rx="4" class="cb"/><text x="330.0" y="458" class="tb" text-anchor="middle">PerfMeter</text><line x1="255" y1="466" x2="405" y2="466" class="sep"/><text x="263" y="480" class="tm" text-anchor="start">段ごとのリング</text><line x1="255" y1="489" x2="405" y2="489" class="sep"/><text x="263" y="503" class="tm" text-anchor="start">take()</text><rect x="425" y="440" width="150" height="99" rx="4" class="cb"/><text x="500.0" y="454" class="ts" text-anchor="middle">«singleton»</text><text x="500.0" y="470" class="tb" text-anchor="middle">VblankClock</text><line x1="425" y1="478" x2="575" y2="478" class="sep"/><text x="433" y="492" class="tm" text-anchor="start">vblank の時刻・周期</text><line x1="425" y1="501" x2="575" y2="501" class="sep"/><text x="433" y="515" class="tm" text-anchor="start">grid()</text><text x="433" y="530" class="tm" text-anchor="start">setTick()</text><rect x="770" y="440" width="140" height="87" rx="4" class="cb"/><text x="840.0" y="458" class="tb" text-anchor="middle">PresentTrace</text><line x1="770" y1="466" x2="910" y2="466" class="sep"/><text x="778" y="480" class="tm" text-anchor="start">RENDER_DEBUG のみ</text><line x1="770" y1="489" x2="910" y2="489" class="sep"/><text x="778" y="503" class="tm" text-anchor="start">beginDraw()</text><text x="778" y="518" class="tm" text-anchor="start">endDraw()</text><line x1="280" y1="100" x2="335" y2="100" class="ln" marker-start="url(#dia)"/><text x="307" y="93" class="tl" text-anchor="middle">持つ</text><line x1="650" y1="100" x2="595" y2="100" class="ln dash" marker-end="url(#ah)"/><text x="622" y="93" class="tl" text-anchor="middle">合図</text><line x1="120" y1="197" x2="120" y2="300" class="ln dash" marker-end="url(#ah)"/><text x="126" y="248.5" class="tl" text-anchor="start">生成</text><path d="M 465 197 V 215" class="ln" marker-start="url(#dia)"/><path d="M 330 215 H 500" class="ln"/><line x1="330" y1="215" x2="330" y2="300" class="ln" marker-end="url(#ah)"/><line x1="500" y1="215" x2="500" y2="300" class="ln" marker-end="url(#ah)"/><path d="M 245 215 H 330" class="ln"/><path d="M 245 215 V 490 H 255" class="ln" marker-end="url(#ah)"/><path d="M 780 167 V 185" class="ln" marker-start="url(#dia)"/><path d="M 680 185 H 925" class="ln"/><line x1="680" y1="185" x2="680" y2="300" class="ln" marker-end="url(#ah)"/><line x1="840" y1="185" x2="840" y2="300" class="ln" marker-end="url(#ah)"/><path d="M 925 185 V 470 H 910" class="ln" marker-end="url(#ah)"/><path d="M 220 470 H 236 V 237 H 380 V 197" class="ln dash" marker-end="url(#ah)" fill="none"/><text x="150" y="432" class="tl" text-anchor="middle">syncFront / frontTexture</text><path d="M 575 470 H 595 V 237 H 560 V 197" class="ln dash" marker-end="url(#ah)" fill="none"/><text x="600" y="486" class="tl" text-anchor="start">拍</text><line x1="20" y1="578" x2="60" y2="578" class="ln" marker-start="url(#dia)"/><text x="66" y="582" class="tl" text-anchor="start">持つ（合成）</text><line x1="170" y1="578" x2="210" y2="578" class="ln dash" marker-end="url(#ah)"/><text x="216" y="582" class="tl" text-anchor="start">使う・合図</text><line x1="320" y1="578" x2="360" y2="578" class="ln" marker-end="url(#ah)"/><text x="366" y="582" class="tl" text-anchor="start">持つ先</text></svg><figcaption>図 3. 表示まわりのクラス図（主なメンバだけ）</figcaption></figure>
+<ul>
+<li><b>PlayerController</b>: QML の窓口（context property <code>player</code>）。デコーダの生成と片付け、表示のペース、UI への通知。</li>
+<li><b>VideoEngine</b>: 変換・処理・組の輪・拍。メンバ変数の <code>fbo</code> などが指すのは「裏」（今書いている組）。</li>
+<li><b>PresentHost</b>: 見える窓。<code>QQuickRenderControl</code> で UI と映像を canvas に描き、<code>DxgiSwapChain</code>（待ち行列 1 枚）で出す。</li>
+<li><b>VideoItem / HistogramItem</b>: 表の組のテクスチャをコピーせずにシーングラフへ。<code>updatePaintNode</code> の最初に <code>syncFront</code>。</li>
+<li><b>PresentTimeline</b>: DXGI の表示の統計から、どのコマが予定の vblank に出たかを判定。<b>PresentTrace</b> は診断用（RENDER_DEBUG のときだけ）。</li>
+</ul>
+<figure class="fig"><svg viewBox="0 0 900 560" role="img" aria-label="図 4. デコードまわりのクラス図" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="330" y="20" width="240" height="129" rx="4" class="cb2"/><text x="450.0" y="34" class="ts" text-anchor="middle">«abstract»</text><text x="450.0" y="50" class="tb" text-anchor="middle">decode_thread</text><line x1="330" y1="58" x2="570" y2="58" class="sep"/><text x="338" y="72" class="tm" text-anchor="start">Frame : VideoFrame</text><text x="338" y="87" class="tm" text-anchor="start">inflight_frames : 未受け取り</text><line x1="330" y1="96" x2="570" y2="96" class="sep"/><text x="338" y="110" class="tm" text-anchor="start">processFrame()</text><text x="338" y="125" class="tm" text-anchor="start">receve_decode_flag()</text><text x="338" y="140" class="tm" text-anchor="start">get_decode_image() = 0</text><rect x="20" y="230" width="250" height="147" rx="4" class="cb"/><text x="145.0" y="248" class="tb" text-anchor="middle">nvgpudecode</text><line x1="20" y1="256" x2="270" y2="256" class="sep"/><text x="28" y="270" class="tm" text-anchor="start">NVDEC（*_cuvid）</text><text x="28" y="285" class="tm" text-anchor="start">hw_frames : 8 段のリング</text><text x="28" y="300" class="tm" text-anchor="start">remote_ : 別 GPU のタイル</text><line x1="20" y1="309" x2="270" y2="309" class="sep"/><text x="28" y="323" class="tm" text-anchor="start">get_singledecode_image()</text><text x="28" y="338" class="tm" text-anchor="start">get_multidecode_image()</text><text x="28" y="353" class="tm" text-anchor="start">publish_decode_frame()</text><text x="28" y="368" class="tm" text-anchor="start">transfer_remote()</text><rect x="330" y="230" width="240" height="72" rx="4" class="cb"/><text x="450.0" y="248" class="tb" text-anchor="middle">cpudecode</text><line x1="330" y1="256" x2="570" y2="256" class="sep"/><text x="338" y="270" class="tm" text-anchor="start">YuvPlaneRing（3 面）</text><line x1="330" y1="279" x2="570" y2="279" class="sep"/><text x="338" y="293" class="tm" text-anchor="start">gpu_upload()（cudaMemcpy2D）</text><rect x="630" y="230" width="250" height="72" rx="4" class="cb"/><text x="755.0" y="248" class="tb" text-anchor="middle">avidecode</text><line x1="630" y1="256" x2="880" y2="256" class="sep"/><text x="638" y="270" class="tm" text-anchor="start">YuvPlaneRing（3 面）</text><line x1="630" y1="279" x2="880" y2="279" class="sep"/><text x="638" y="293" class="tm" text-anchor="start">gpu_upload()</text><rect x="20" y="440" width="250" height="87" rx="4" class="cb"/><text x="145.0" y="458" class="tb" text-anchor="middle">XferCodec</text><line x1="20" y1="466" x2="270" y2="466" class="sep"/><text x="28" y="480" class="tm" text-anchor="start">nvCOMP（Cascaded / LZ4 …）</text><line x1="20" y1="489" x2="270" y2="489" class="sep"/><text x="28" y="503" class="tm" text-anchor="start">compress() ← 別 GPU</text><text x="28" y="518" class="tm" text-anchor="start">decompress() ← 表示用 GPU</text><rect x="330" y="440" width="240" height="72" rx="4" class="cb"/><text x="450.0" y="458" class="tb" text-anchor="middle">audio_decode</text><line x1="330" y1="466" x2="570" y2="466" class="sep"/><text x="338" y="480" class="tm" text-anchor="start">swr / 出力デバイス</text><line x1="330" y1="489" x2="570" y2="489" class="sep"/><text x="338" y="503" class="tm" text-anchor="start">seek() / 再生</text><rect x="630" y="440" width="250" height="114" rx="4" class="cb2"/><text x="755.0" y="454" class="ts" text-anchor="middle">«struct»</text><text x="755.0" y="470" class="tb" text-anchor="middle">VideoFrame</text><line x1="630" y1="478" x2="880" y2="478" class="sep"/><text x="638" y="492" class="tm" text-anchor="start">src_mode : NV12_TILE / YUV_PLANE</text><text x="638" y="507" class="tm" text-anchor="start">d_y[] / d_uv[] / pitch</text><text x="638" y="522" class="tm" text-anchor="start">decode_ready / consumed</text><line x1="630" y1="531" x2="880" y2="531" class="sep"/><text x="638" y="545" class="tm" text-anchor="start">__global__.h の受け渡しの値</text><path d="M 450 161 V 149" class="ln" marker-end="url(#tri)"/><path d="M 145 161 H 755" class="ln"/><path d="M 145 230 V 161" class="ln"/><path d="M 450 230 V 161" class="ln"/><path d="M 755 230 V 161" class="ln"/><line x1="145" y1="410" x2="145" y2="440" class="ln" marker-end="url(#ah)"/><path d="M 145 405 V 410" class="ln" marker-start="url(#odia)"/><text x="152" y="428" class="tl" text-anchor="start">別 GPU ごと（圧縮時）</text><path d="M 570 90 H 600 V 420 H 450 V 440" class="ln" marker-end="url(#ah)" fill="none"/><path d="M 570 90 H 572" class="ln" marker-start="url(#dia)"/><text x="606" y="410" class="tl" text-anchor="start">再生の音声</text><text x="755" y="432" class="tl" text-anchor="middle">send_decode_image で GUI へ</text></svg><figcaption>図 4. デコードまわりのクラス図</figcaption></figure>
+</section>
+
+<section id="frame">
+<h2>6. 1 コマの流れ</h2>
+<figure class="fig"><svg viewBox="0 0 900 666" role="img" aria-label="図 5. 1 コマの流れ（デコード → 変換・処理 → 組の輪 → 描画 → 画面）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="5" y="10" width="150" height="34" rx="8" class="bx"/><text x="80.0" y="32.0" class="tb" text-anchor="middle">decode_thread</text><line x1="80" y1="44" x2="80" y2="620" class="life"/><rect x="185" y="10" width="150" height="34" rx="8" class="bx"/><text x="260.0" y="32.0" class="tb" text-anchor="middle">PlayerController</text><line x1="260" y1="44" x2="260" y2="620" class="life"/><rect x="365" y="10" width="150" height="34" rx="8" class="bx"/><text x="440.0" y="32.0" class="tb" text-anchor="middle">VideoEngine</text><line x1="440" y1="44" x2="440" y2="620" class="life"/><rect x="545" y="10" width="150" height="34" rx="8" class="bx"/><text x="620.0" y="32.0" class="tb" text-anchor="middle">GPU（CUDA / GL）</text><line x1="620" y1="44" x2="620" y2="620" class="life"/><rect x="725" y="10" width="150" height="34" rx="8" class="bx"/><text x="800.0" y="32.0" class="tb" text-anchor="middle">PresentHost</text><line x1="800" y1="44" x2="800" y2="620" class="life"/><line x1="80" y1="78" x2="260" y2="78" class="ln" marker-end="url(#ah)"/><text x="170.0" y="72" class="tl" text-anchor="middle">① send_decode_image(VideoFrame)</text><path d="M 260 108 h 26 v 14 h -24" class="ln" fill="none" marker-end="url(#ah)"/><text x="292" y="118" class="tl" text-anchor="start">② 待ち行列へ。出す sync（G）を決める</text><line x1="260" y1="154" x2="440" y2="154" class="ln" marker-end="url(#ah)"/><text x="350.0" y="148" class="tl" text-anchor="middle">③ upload（処理を始める時刻に）</text><line x1="440" y1="192" x2="620" y2="192" class="ln" marker-end="url(#ah)"/><text x="530.0" y="186" class="tl" text-anchor="middle">④ decode_ready を待つ → YUV→RGBA</text><line x1="440" y1="230" x2="620" y2="230" class="ln" marker-end="url(#ah)"/><text x="530.0" y="224" class="tl" text-anchor="middle">⑤ FBO_Rendering → 裏の組</text><path d="M 440 260 h 26 v 14 h -24" class="ln" fill="none" marker-end="url(#ah)"/><text x="472" y="270" class="tl" text-anchor="start">⑥ commitBack: 処理済みへ</text><line x1="260" y1="306" x2="80" y2="306" class="ln" marker-end="url(#ah)"/><text x="170.0" y="300" class="tl" text-anchor="middle">⑦ receve_decode_flag（返事）</text><path d="M 800 336 h -26 v 14 h 24" class="ln" fill="none" marker-end="url(#ah)"/><text x="768" y="346" class="tl" text-anchor="end">⑧ vblank の拍 → kickPresent</text><line x1="800" y1="382" x2="440" y2="382" class="ln" marker-end="url(#ah)"/><text x="620.0" y="376" class="tl" text-anchor="middle">⑨ sync: syncFront（G に達したコマを表へ）</text><line x1="800" y1="420" x2="620" y2="420" class="ln" marker-end="url(#ah)"/><text x="710.0" y="414" class="tl" text-anchor="middle">⑩ 描く → DrawOrderFence の合図</text><path d="M 800 450 h -26 v 14 h 24" class="ln" fill="none" marker-end="url(#ah)"/><text x="768" y="460" class="tl" text-anchor="end">⑪ Present（待ち行列 1 枚）</text><line x1="440" y1="496" x2="620" y2="496" class="ln" marker-end="url(#ah)"/><text x="530.0" y="490" class="tl" text-anchor="middle">⑫ 次のコマの CUDA は合図の後に積む</text><line x1="800" y1="534" x2="440" y2="534" class="ln" marker-end="url(#ah)"/><text x="620.0" y="528" class="tl" text-anchor="middle">⑬ 画面に入った → onPresentShown</text><line x1="440" y1="572" x2="260" y2="572" class="ln" marker-end="url(#ah)"/><text x="350.0" y="566" class="tl" text-anchor="middle">⑭ framePresented → 計測・UI の通知</text><rect x="560" y="604" width="330" height="48" rx="8" class="note"/><text x="725" y="624" class="ts" text-anchor="middle">画面に出るのは G 回目の sync の次の vblank</text><text x="725" y="642" class="ts" text-anchor="middle">ずれたら取りこぼしとして数える</text></svg><figcaption>図 5. 1 コマの流れ（デコード → 変換・処理 → 組の輪 → 描画 → 画面）</figcaption></figure>
+<ul>
+<li>受け取ったコマはすぐ出さず、<b>何回目の sync で表に入れるか（G）</b>を決めて待ち行列に置く（7.2）。</li>
+<li>処理は「処理に要る時間（<code>readySpanMs</code>）」だけ前に、その vblank の描画を積んだ直後に始める。描画が処理を待って遅れない。</li>
+<li>デコードへの返事はコマを出すときに 1 枚ずつ返す。返事が欠けると先行の枚数ぶん欠けた時点でデコードが止まる。</li>
+<li>一時停止・シーク・コマ送り・逆再生・エンコード・vsync オフのときは表示のペースを使わず、届いたらすぐ出す。</li>
+</ul>
+</section>
+
+<section id="display">
+<h2>7. 表示</h2>
+<h3 id="present">7.1 PresentHost と拍</h3>
+<ul>
+<li>自前のフリップ型スワップチェーン（D3D11・待ち行列 1 枚・待機ハンドル）。canvas を <code>WGL_NV_DX_interop</code> で GL から描く。</li>
+<li>1 枚の流れ（GUI スレッド）: 合図 → polish → beginFrame → sync → render → endFrame → Present。前の絵が画面に入ると待機ハンドルが合図する。</li>
+<li><b>拍</b>: 再生中は vblank ごとに多くても 1 回だけ描く。描くのは「表に入るコマがある vblank」（<code>frameDue</code>）と、止めていた UI の更新が溜まった vblank だけ。表の変わらない Present は待ち行列をふさぐので出さない。</li>
+<li>UI の変更（<code>UpdateRequest</code>）は拍の最中は印だけ付け、次にコマを出す vblank で一緒に描く。</li>
+</ul>
+<h3 id="pacing">7.2 表示のペース</h3>
+<figure class="fig"><svg viewBox="0 0 900 310" role="img" aria-label="図 7. 表示のペース（拍・何回目の sync で入れるか G・処理の時刻）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><text x="20" y="40" class="tl" text-anchor="start">vblank</text><line x1="60" y1="30" x2="60" y2="300" class="vb"/><text x="60" y="22" class="ts" text-anchor="middle">V0</text><text x="64" y="52" class="tl" text-anchor="start">拍</text><line x1="210" y1="30" x2="210" y2="300" class="vb"/><text x="210" y="22" class="ts" text-anchor="middle">V1</text><text x="214" y="52" class="tl" text-anchor="start">拍</text><line x1="360" y1="30" x2="360" y2="300" class="vb"/><text x="360" y="22" class="ts" text-anchor="middle">V2</text><text x="364" y="52" class="tl" text-anchor="start">拍</text><line x1="510" y1="30" x2="510" y2="300" class="vb"/><text x="510" y="22" class="ts" text-anchor="middle">V3</text><text x="514" y="52" class="tl" text-anchor="start">拍</text><line x1="660" y1="30" x2="660" y2="300" class="vb"/><text x="660" y="22" class="ts" text-anchor="middle">V4</text><text x="664" y="52" class="tl" text-anchor="start">拍</text><line x1="810" y1="30" x2="810" y2="300" class="vb"/><text x="810" y="22" class="ts" text-anchor="middle">V5</text><text x="814" y="52" class="tl" text-anchor="start">拍</text><text x="135" y="70" class="ts" text-anchor="middle">sync g=0</text><text x="285" y="70" class="ts" text-anchor="middle">sync g=1</text><text x="435" y="70" class="ts" text-anchor="middle">sync g=2</text><text x="585" y="70" class="ts" text-anchor="middle">sync g=3</text><text x="735" y="70" class="ts" text-anchor="middle">sync g=4</text><text x="20" y="110" class="tl" text-anchor="start">描画</text><rect x="66" y="95" width="48" height="22" rx="3" class="bar1"/><rect x="366" y="95" width="48" height="22" rx="3" class="bar1"/><rect x="666" y="95" width="48" height="22" rx="3" class="bar1"/><text x="20" y="160" class="tl" text-anchor="start">処理</text><rect x="120" y="145" width="180" height="22" rx="3" class="bar2"/><text x="210" y="160" class="tw" text-anchor="middle">コマ A: upload → 処理</text><rect x="420" y="145" width="180" height="22" rx="3" class="bar2"/><text x="510" y="160" class="tw" text-anchor="middle">コマ B</text><text x="20" y="210" class="tl" text-anchor="start">表</text><rect x="366" y="195" width="288" height="22" rx="3" class="bar3"/><text x="510" y="210" class="tw" text-anchor="middle">A（G=2 の sync で入れ替え）</text><rect x="666" y="195" width="138" height="22" rx="3" class="bar3"/><text x="730" y="210" class="tw" text-anchor="middle">B</text><text x="20" y="260" class="tl" text-anchor="start">画面</text><rect x="510" y="245" width="300" height="22" rx="3" class="bar4"/><text x="660" y="260" class="tw" text-anchor="middle">A が出る（V3〜）</text><text x="360" y="292" class="ts" text-anchor="middle">処理は描画を積んだ直後に始める（readySpanMs 前）。2 vblank ごと（presentEveryN = 2）の例</text></svg><figcaption>図 7. 表示のペース（拍・何回目の sync で入れるか G・処理の時刻）</figcaption></figure>
+<ul>
+<li>理想の表示時刻 = 起点 ＋ k × 1 コマ（fps × 再生速度から計算）。その時刻に一番近い vblank を選び、何回目の sync（G）かに直す。</li>
+<li><code>syncFront</code> は G より前の sync では入れ替えない。GPU の処理が終わっていないコマも入れない（描画がそれを待って遅れるため）。</li>
+<li><b>リフレッシュより速い再生</b>（例: 60Hz で 4 倍速）: vblank ごとにデータが揃った一番新しいコマを出し、出せないコマはデコーダが送らずに捨てる（<code>can_skip_for_display</code>）。</li>
+<li>追いつかないときは起点を取り直さず、理想の時刻を過ぎたコマを捨てて追いつく（0.25 秒以上遅れたら取り直す）。</li>
+</ul>
+<h3 id="interval">7.3 表示の間隔（何 vblank ごとに出すか）</h3>
+<ul>
+<li>1 コマに要る時間（拍で描き始めてから次のコマを積めるまで ＋ 処理に要る時間）を測り、1 周期に収まらなければ 2・3… vblank ごとにする（<code>presentEveryVblanks</code>）。</li>
+<li>上げるのはすぐ、下げるのは 1 つずつ待ってから。境目で行き来したら次に下げるまでの間を倍にする（最大 16 秒）。</li>
+<li>取りこぼしの原因が処理（分類 3）ならすぐ上げる。表示側（1）と GUI（2）は間隔を広げても直らないので上げない。</li>
+<li>ファイルを開いた直後は重いコマで一時的に 2 になることがある（測り直して戻る）。</li>
+</ul>
+<h3 id="ring">7.4 組の輪</h3>
+<figure class="fig"><svg viewBox="0 0 900 410" role="img" aria-label="図 6. 組の輪（表・処理済み・裏・空き）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="30" y="80" width="200" height="60" rx="8" class="bx"/><text x="130.0" y="106.0" class="tb" text-anchor="middle">裏（back）</text><text x="130.0" y="123.0" class="ts" text-anchor="middle">engine が書く</text><rect x="350" y="80" width="200" height="60" rx="8" class="bx"/><text x="450.0" y="106.0" class="tb" text-anchor="middle">処理済み（ready）</text><text x="450.0" y="123.0" class="ts" text-anchor="middle">出す順に並ぶ</text><rect x="670" y="80" width="200" height="60" rx="8" class="bx"/><text x="770.0" y="106.0" class="tb" text-anchor="middle">表（front）</text><text x="770.0" y="123.0" class="ts" text-anchor="middle">描画が貼る</text><rect x="350" y="270" width="200" height="60" rx="8" class="bx"/><text x="450.0" y="296.0" class="tb" text-anchor="middle">空き（spare）</text><text x="450.0" y="313.0" class="ts" text-anchor="middle">描画が読み終えたら使える</text><line x1="230" y1="110" x2="350" y2="110" class="ln" marker-end="url(#ah)"/><text x="290" y="100" class="tl" text-anchor="middle">commitBack</text><line x1="550" y1="110" x2="670" y2="110" class="ln" marker-end="url(#ah)"/><text x="610" y="62" class="tl" text-anchor="middle">syncFront（G に達し、GPU も終わった）</text><path d="M 770 140 C 770 260, 650 300, 550 300" class="ln" fill="none" marker-end="url(#ah)"/><text x="700" y="262" class="tl" text-anchor="middle">古い表（最後の描画のフェンス付き）</text><path d="M 350 300 C 230 300, 130 240, 130 140" class="ln" fill="none" marker-end="url(#ah)"/><text x="160" y="282" class="tl" text-anchor="start">acquireBack（読み終えを GPU で待つ）</text><line x1="450" y1="140" x2="450" y2="270" class="ln" marker-end="url(#ah)"/><text x="458" y="210" class="tl" text-anchor="start">出す時刻を過ぎたコマ</text><path d="M 360 85 C 320 40, 200 40, 160 80" class="ln" fill="none" marker-end="url(#ah)"/><text x="260" y="40" class="tl" text-anchor="middle">書く組が無ければ一番古い処理済みを上書き</text><rect x="20" y="350" width="860" height="50" rx="8" class="note"/><text x="450" y="371" class="ts" text-anchor="middle">組の数は表示用 GPU の空きメモリで 2〜4 組（16K RGBA8 で 1 組約 0.5GB、RGBA16 で約 1.1GB）。</text><text x="450" y="389" class="ts" text-anchor="middle">3 組以上あると、前のコマが表に入る前に次のコマを処理しておける（240Hz で毎 vblank 出すため）。</text></svg><figcaption>図 6. 組の輪（表・処理済み・裏・空き）</figcaption></figure>
+<ul>
+<li>1 組 = <code>fbo</code>・<code>tempfbo</code>・ヒストグラムのプロット先・CUDA の登録。engine は裏にだけ書き、描画は表だけを読む。</li>
+<li>描画が貼っているかもしれないテクスチャは、表から外れて画面に入った描画を 2 回過ぎてから SlotMaker のスレッドで消す（名前の使い回しで別のテクスチャを貼るのを防ぐ）。</li>
+</ul>
+<h3 id="order">7.5 GPU 上の順番（DrawOrderFence）</h3>
+<ul>
+<li>描画（PresentHost の GL）の直後に D3D12 の共有フェンスの値を進め、次のコマの CUDA の仕事はその値を GPU で待ってから始める。CPU は描画の終わりを待たない。</li>
+<li>フェンスが使えない環境では <code>DrawDoneWaiter</code> のスレッドが GL のフェンスを待ち、終わったら次のコマへ進める。</li>
+<li>engine と描画の受け渡しは GL のフェンス: 処理済みのコマには処理の終わりのフェンス、空きに戻った組には最後の描画のフェンス。</li>
+</ul>
+</section>
+
+<section id="decode">
+<h2>8. デコード</h2>
+<h3 id="dsel">8.1 デコーダの選択</h3>
+<figure class="fig"><svg viewBox="0 0 900 345" role="img" aria-label="図 10. デコーダの選び方（PlayerController::start_decode_thread）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="20" y="120" width="130" height="44" rx="8" class="bx"/><text x="85.0" y="147.0" class="tb" text-anchor="middle">ファイル</text><rect x="200" y="110" width="200" height="64" rx="8" class="bx2"/><text x="300.0" y="138.0" class="tb" text-anchor="middle">NVDEC で扱える？</text><text x="300.0" y="155.0" class="ts" text-anchor="middle">H.264 ≤4096² / HEVC・AV1 ≤8192²</text><rect x="470" y="40" width="170" height="44" rx="8" class="bx"/><text x="555.0" y="67.0" class="tb" text-anchor="middle">nvgpudecode</text><rect x="470" y="200" width="170" height="44" rx="8" class="bx2"/><text x="555.0" y="227.0" class="tb" text-anchor="middle">拡張子は？</text><rect x="700" y="170" width="170" height="40" rx="8" class="bx"/><text x="785.0" y="195.0" class="tb" text-anchor="middle">cpudecode（.mp4）</text><rect x="700" y="230" width="170" height="40" rx="8" class="bx"/><text x="785.0" y="255.0" class="tb" text-anchor="middle">avidecode（.avi）</text><rect x="700" y="290" width="170" height="40" rx="8" class="bx4"/><text x="785.0" y="315.0" class="tb" text-anchor="middle">非対応</text><rect x="700" y="20" width="170" height="40" rx="8" class="bx"/><text x="785.0" y="45.0" class="tb" text-anchor="middle">1 タイル</text><rect x="700" y="70" width="170" height="40" rx="8" class="bx"/><text x="785.0" y="95.0" class="tb" text-anchor="middle">2 / 4 / 8 タイル</text><line x1="150" y1="142" x2="200" y2="142" class="ln" marker-end="url(#ah)"/><line x1="400" y1="130" x2="470" y2="62" class="ln" marker-end="url(#ah)"/><text x="430" y="90" class="tl" text-anchor="middle">はい</text><line x1="400" y1="155" x2="470" y2="222" class="ln" marker-end="url(#ah)"/><text x="430" y="200" class="tl" text-anchor="middle">いいえ</text><line x1="640" y1="62" x2="700" y2="40" class="ln" marker-end="url(#ah)"/><line x1="640" y1="62" x2="700" y2="90" class="ln" marker-end="url(#ah)"/><line x1="640" y1="222" x2="700" y2="190" class="ln" marker-end="url(#ah)"/><line x1="640" y1="222" x2="700" y2="250" class="ln" marker-end="url(#ah)"/><line x1="640" y1="222" x2="700" y2="310" class="ln" marker-end="url(#ah)"/></svg><figcaption>図 10. デコーダの選び方（PlayerController::start_decode_thread）</figcaption></figure>
+<p>タイル分割の動画は 1 ファイルに映像ストリームが 2 / 4 / 8 本（2×1 / 2×2 / 4×2）。NVDEC の経路だけが扱い、全体は 16K（15360×8640）でもよい。</p>
+<h3 id="handshake">8.2 受け渡し（ハンドシェイク）</h3>
+<ul>
+<li>刻み（<code>fps_thread</code>）で <code>processFrame</code> → <code>get_decode_image</code> → <code>send_decode_image(VideoFrame)</code>。GUI は受け取ったら <code>receve_decode_flag</code> で返事する。</li>
+<li><b>先行</b>: 順方向の通常再生では未受け取りが上限（既定 2、リフレッシュより速い再生の NVDEC は 3）未満なら返事を待たずに次をデコードする。</li>
+<li>ポインタが有効なのは送り手のリングが一周するまで（NVDEC: 8 段、CPU 系: 3 面）。使い回す前に GUI が読み終えた印（<code>consumed</code> のイベント）を待つ。</li>
+<li>同時に使う枠 = 未受け取り（先行の上限）＋ GUI の処理中 2 ＋ デコード中 1 ≦ リングの段数。上限やリングを変えるときはこの式を守る。</li>
+</ul>
+<h3 id="multigpu">8.3 マルチ GPU デコード</h3>
+<figure class="fig"><svg viewBox="0 0 900 310" role="img" aria-label="図 9. マルチ GPU デコード（タイルを GPU で分け、表示用 GPU に集める）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="20" y="20" width="250" height="250" rx="8" class="lane"/><text x="145" y="42" class="tb" text-anchor="middle">別 GPU（例: GPU0〜2）</text><rect x="40" y="60" width="210" height="40" rx="8" class="bx3"/><text x="145.0" y="85.0" class="tb" text-anchor="middle">NVDEC → hw_frames</text><rect x="40" y="130" width="210" height="40" rx="8" class="bx2"/><text x="145.0" y="155.0" class="tb" text-anchor="middle">XferCodec.compress</text><text x="145" y="190" class="ts" text-anchor="middle">（圧縮しないときは 2 段コピー）</text><rect x="330" y="20" width="200" height="250" rx="8" class="lane"/><text x="430" y="42" class="tb" text-anchor="middle">メインメモリ / PCIe</text><rect x="345" y="130" width="170" height="40" rx="8" class="bx3"/><text x="430.0" y="155.0" class="tb" text-anchor="middle">ピン留めバッファ</text><rect x="590" y="20" width="290" height="250" rx="8" class="lane"/><text x="735" y="42" class="tb" text-anchor="middle">表示用 GPU（例: GPU3）</text><rect x="610" y="60" width="250" height="40" rx="8" class="bx3"/><text x="735.0" y="85.0" class="tb" text-anchor="middle">NVDEC → 自分のタイル</text><rect x="610" y="130" width="250" height="40" rx="8" class="bx3"/><text x="735.0" y="155.0" class="tb" text-anchor="middle">r_y / r_uv（転送先リング）</text><rect x="610" y="200" width="250" height="40" rx="8" class="bx"/><text x="735.0" y="225.0" class="tb" text-anchor="middle">VideoEngine::upload（全タイルを変換）</text><line x1="145" y1="100" x2="145" y2="130" class="ln" marker-end="url(#ah)"/><line x1="250" y1="150" x2="345" y2="150" class="ln" marker-end="url(#ah)"/><text x="298" y="142" class="tl" text-anchor="middle">D2H</text><line x1="515" y1="150" x2="610" y2="150" class="ln" marker-end="url(#ah)"/><text x="562" y="142" class="tl" text-anchor="middle">H2D</text><line x1="735" y1="100" x2="735" y2="200" class="ln" marker-end="url(#ah)"/><line x1="735" y1="170" x2="735" y2="200" class="ln" marker-end="url(#ah)"/><text x="450" y="295" class="ts" text-anchor="middle">全タイルが揃ったら decode_ready（CUDA イベント）を付けて VideoFrame で GUI へ。GUI は GPU 上でそれだけ待つ。</text></svg><figcaption>図 9. マルチ GPU デコード（タイルを GPU で分け、表示用 GPU に集める）</figcaption></figure>
+<ul>
+<li>タイルを GPU に割り振り（<code>decode_gpu_map.h</code>）、それぞれの NVDEC でデコードして表示用 GPU に集める。</li>
+<li>転送は 2 段コピー（D2H → H2D）か、<code>XferCodec</code>（nvCOMP）で圧縮して送る。詰めたまま渡したタイルは表示用 GPU の upload で解凍する。</li>
+<li>詳細・実測は <code>DECODE_CORE.md</code> 8 章。</li>
+</ul>
+</section>
+
+<section id="switch">
+<h2>9. ファイルの切り替え</h2>
+<figure class="fig"><svg viewBox="0 0 900 310" role="img" aria-label="図 8. ファイルの切り替え（後始末 → 準備 → 再生 を直列に）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="20" y="30" width="220" height="60" rx="8" class="bx"/><text x="130.0" y="56.0" class="tb" text-anchor="middle">① 前のファイルの後始末</text><text x="130.0" y="73.0" class="ts" text-anchor="middle">GUI スレッドは待たない</text><rect x="340" y="30" width="220" height="60" rx="8" class="bx"/><text x="450.0" y="56.0" class="tb" text-anchor="middle">② 新しいファイルの準備</text><text x="450.0" y="73.0" class="ts" text-anchor="middle">最初の 1 コマ ＋ 組がそろう</text><rect x="660" y="30" width="220" height="60" rx="8" class="bx"/><text x="770.0" y="56.0" class="tb" text-anchor="middle">③ 再生</text><text x="770.0" y="73.0" class="ts" text-anchor="middle">拍・音声・表示のペース</text><line x1="240" y1="60" x2="340" y2="60" class="ln" marker-end="url(#ah)"/><text x="290" y="52" class="tl" text-anchor="middle">両方終わった</text><line x1="560" y1="60" x2="660" y2="60" class="ln" marker-end="url(#ah)"/><text x="610" y="52" class="tl" text-anchor="middle">そろった</text><rect x="20" y="110" width="220" height="190" rx="8" class="lane"/><text x="130" y="130" class="tb" text-anchor="middle">並んで進む 2 つ</text><text x="30" y="155" class="ts" text-anchor="start">デコーダ: stopProcessing・quit</text><text x="30" y="173" class="ts" text-anchor="start">→ デコードスレッドで解放</text><text x="30" y="191" class="ts" text-anchor="start">→ destroyed（Queued）</text><text x="30" y="209" class="ts" text-anchor="start">   onDecoderRetired</text><text x="30" y="237" class="ts" text-anchor="start">表示側: releaseFileResources</text><text x="30" y="255" class="ts" text-anchor="start">→ 組を外し、SlotMaker が消す</text><text x="30" y="273" class="ts" text-anchor="start">→ fileResourcesReleased</text><text x="30" y="291" class="ts" text-anchor="start">   onEngineReleased → tryStartPending</text><rect x="340" y="110" width="220" height="190" rx="8" class="lane"/><text x="450" y="130" class="tb" text-anchor="middle">準備</text><text x="350" y="155" class="ts" text-anchor="start">start_decode_thread</text><text x="350" y="173" class="ts" text-anchor="start">init_decodethread_complete</text><text x="350" y="191" class="ts" text-anchor="start">→ go1frame・processFrame 1 回</text><text x="350" y="219" class="ts" text-anchor="start">最初のコマが届く（decode_view）</text><text x="350" y="237" class="ts" text-anchor="start">組がそろう（ringCompleted）</text><text x="350" y="265" class="ts" text-anchor="start">→ tryFinishPreparing</text><rect x="660" y="110" width="220" height="190" rx="8" class="lane"/><text x="770" y="130" class="tb" text-anchor="middle">再生</text><text x="670" y="155" class="ts" text-anchor="start">restartWorkMeasure</text><text x="670" y="173" class="ts" text-anchor="start">setControlsEnabled(true)</text><text x="670" y="191" class="ts" text-anchor="start">resumePlayback・拍を開始</text><text x="670" y="219" class="ts" text-anchor="start">QThread は wait(0) が真に</text><text x="670" y="237" class="ts" text-anchor="start">なってから消す</text><text x="670" y="255" class="ts" text-anchor="start">（deleteFinishedThreads）</text></svg><figcaption>図 8. ファイルの切り替え（後始末 → 準備 → 再生 を直列に）</figcaption></figure>
+<ul>
+<li>前の片付けと次の準備は重ねない（デコーダが共有の状態を書くため）。片付けの間に開いたファイルは <code>pendingOpenPath_</code> に置き、終わってから開く。</li>
+<li>準備中は操作を止める。最初のコマが届き、組がそろってから拍・再生・音声をそろって始める（遅いコマで表示の間隔を上げないため）。</li>
+<li>アプリの終了時だけは片付け中のスレッドを待つ（<code>waitRetiringDecoders</code>）。</li>
+</ul>
+</section>
+
+<section id="encode">
+<h2>10. エンコード</h2>
+<figure class="fig"><svg viewBox="0 0 900 160" role="img" aria-label="図 11. エンコードの流れ（1 フレーム）" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk"/></marker><marker id="tri" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L12,6 L0,12 z" class="mkh"/></marker><marker id="dia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mk"/></marker><marker id="odia" viewBox="0 0 14 10" refX="1" refY="5" markerWidth="12" markerHeight="9" orient="auto-start-reverse"><path d="M0,5 L7,0 L14,5 L7,10 z" class="mkh"/></marker></defs><rect x="20" y="60" width="150" height="50" rx="8" class="bx"/><text x="95.0" y="81.0" class="tb" text-anchor="middle">FBO（処理後）</text><text x="95.0" y="98.0" class="ts" text-anchor="middle">表示ツールは入らない</text><rect x="220" y="60" width="170" height="50" rx="8" class="bx"/><text x="305.0" y="81.0" class="tb" text-anchor="middle">変換（表示用 GPU）</text><text x="305.0" y="98.0" class="ts" text-anchor="middle">RGBA → NV12 / P010</text><rect x="440" y="20" width="180" height="40" rx="8" class="bx3"/><text x="530.0" y="45.0" class="tb" text-anchor="middle">自分のタイル</text><rect x="440" y="100" width="180" height="40" rx="8" class="bx2"/><text x="530.0" y="125.0" class="tb" text-anchor="middle">別 GPU へ転送</text><rect x="670" y="55" width="215" height="60" rx="8" class="bx"/><text x="777.5" y="81.0" class="tb" text-anchor="middle">NVENC × タイル</text><text x="777.5" y="98.0" class="ts" text-anchor="middle">ワーカー → mux</text><line x1="170" y1="85" x2="220" y2="85" class="ln" marker-end="url(#ah)"/><line x1="390" y1="80" x2="440" y2="40" class="ln" marker-end="url(#ah)"/><line x1="390" y1="90" x2="440" y2="120" class="ln" marker-end="url(#ah)"/><line x1="620" y1="40" x2="680" y2="75" class="ln" marker-end="url(#ah)"/><line x1="620" y1="120" x2="680" y2="95" class="ln" marker-end="url(#ah)"/></svg><figcaption>図 11. エンコードの流れ（1 フレーム）</figcaption></figure>
+<ul>
+<li>書き出すのは再生範囲の、画像処理を反映した FBO（表示ツールは入らない）。エンコード中は刻みを切り、「1 枚受け取ったら 1 枚デコード」で進む（コマを落とさない）。</li>
+<li>1 タイル = 1 本の NVENC。変換は表示用 GPU でまとめて 1 回、別 GPU のタイルはその後で送る。投入と mux はタイルごとのワーカー。</li>
+<li>途中の失敗は <code>save_encode::fail</code> が最初の 1 件を記録し、VideoEngine が毎フレーム見て閉じる。詳細は <code>ENCODE_CORE.md</code>。</li>
+</ul>
+</section>
+
+<section id="errors">
+<h2>11. 失敗の扱い</h2>
+<div class="callout ok">CUDA / FFmpeg / nvCOMP の戻り値は全部見る。続けられるものは <code>CUDA_OK(call)</code> / <code>FF_OK(call)</code>（<code>src/main/apicheck.h</code>）で警告し、壊れた絵・壊れた順番にならない代わりの手を取る。同じ場所の警告は最初の 5 回まで。</div>
+<table>
+<tr><th>場面</th><th>失敗したら</th></tr>
+<tr><td>開くとき（FFmpeg・GPU の選択）</td><td><code>initialized_ffmpeg</code> が false → 理由をダイアログ</td></tr>
+<tr><td>ファイルを読めない（I/O）</td><td>3 回やり直して続けばファイルを閉じてダイアログ</td></tr>
+<tr><td>壊れたパケット・シークの失敗</td><td>警告して続ける</td></tr>
+<tr><td>別 GPU のタイルの転送</td><td>そのコマは前のコマを再送。30 回続いたら止める</td></tr>
+<tr><td><code>decode_ready</code> を GPU で待てない</td><td>CPU で揃うのを待ってから変換</td></tr>
+<tr><td>読み終えた印（<code>consumed</code>）を付けられない</td><td>変換が終わるまで CPU で待つ（デコーダが読み終える前の枠を使い回さない）</td></tr>
+<tr><td>描画の順番を GPU で待てない</td><td>CPU で待つ経路に切り替える</td></tr>
+<tr><td>エンコードへ渡す印</td><td>エンコードを止める（完了前の FBO を読まない）</td></tr>
+<tr><td>canvas を D3D11 に戻せない</td><td>その描画は Present しない</td></tr>
+</table>
+<p>見ないのは解放（<code>cudaFree</code> など。失敗しても取れる手が無い）と、終わりを知らせる <code>avcodec_send_packet(nullptr)</code> だけ。全表は <code>DECODE_CORE.md</code> 3.5・<code>RENDER_CORE.md</code> 7.3。</p>
+</section>
+
+<section id="diag">
+<h2>12. 診断と計測</h2>
+<h3>RENDER_DEBUG=1</h3>
+<table>
+<tr><th>出力</th><th>中身</th></tr>
+<tr><td><code>[present]</code>（5 秒ごと）</td><td>Present の数・描画の時間・遅れたコマの分類・GUI スレッドの主な処理</td></tr>
+<tr><td><code>[pacing]</code>（10 秒ごと・変化のたび）</td><td>表示のペースの方式・表示の間隔・1 コマに要る時間・デコードの上限</td></tr>
+<tr><td><code>[open]</code>・<code>[mem]</code></td><td>後始末と準備の時間、GPU のメモリ</td></tr>
+<tr><td><code>render_frames.csv</code></td><td>画面に出たコマごと（表示の間隔・upload→表示・処理の GPU の時間・取りこぼしの分類）</td></tr>
+<tr><td><code>render_present.csv</code></td><td>Present ごと（描き始め・GPU の描画・画面に入った時刻・遅れの段 A / B / C・GUI を塞いでいた処理）</td></tr>
+<tr><td><code>render_gpu.csv</code></td><td>表示用 GPU の仕事（fetch / expand / decompress / convert / process）の時間</td></tr>
+</table>
+<p>3 つの CSV の時刻とログの行頭は同じ時計（mono_now_ns の ms）なので、そのまま突き合わせられる。<kbd>Ctrl+Shift+M</kbd> でログに印（<code>[mark]</code>）を残せる。</p>
+<h3>性能 HUD（<kbd>Ctrl+Shift+P</kbd>）</h3>
+<table>
+<tr><th>行</th><th>意味</th></tr>
+<tr><td>Decode (wait)</td><td>デコードスレッドがデコードを待った時間</td></tr>
+<tr><td>Convert (YUV→RGB) / Filters / Display tools / Histogram</td><td>GPU の段ごとの時間（CUDA イベント・GL タイムスタンプ）</td></tr>
+<tr><td>Upload (CPU)</td><td><code>VideoEngine::upload</code> の CPU 時間（GUI スレッド）</td></tr>
+<tr><td>Compress / Transfer / Decompress</td><td>マルチ GPU の転送</td></tr>
+<tr><td>Upload interval</td><td>新しいコマを upload した間隔</td></tr>
+<tr><td>Present interval / Upload→present / Jitter (σ)</td><td>画面に出たコマの間隔・遅れ・揺れ</td></tr>
+<tr><td>Skipped / shown・└ overwritten</td><td>番号の飛びの累計 / 出した枚数。そのうち出さずに上書きした枚数</td></tr>
+<tr><td>NVDEC / Decode limit (est.)</td><td>NVDEC の使用率とデコードの上限の見積もり</td></tr>
+</table>
+<h3>計測の読み方のこつ</h3>
+<ul>
+<li>まず <code>render_frames.csv</code> の <code>present_interval_ms</code> と <code>miss</code> で、いつ・何回遅れたかを見る。</li>
+<li>遅れた時刻の <code>render_present.csv</code> で、どの段（A 描き始め / B GPU の描画 / C 画面に入るまで）で越えたかと、GUI を塞いでいた処理を見る。</li>
+<li>GPU が混んでいるかは <code>render_gpu.csv</code> と HUD の NVDEC で見る。</li>
+</ul>
+</section>
+
+<section id="howto">
+<h2>13. 変更するときの手順</h2>
+<div class="grid2">
+<div class="card"><h4>画像処理を 1 つ足す</h4><p>設定 → シェーダ → PlayerController → *Params.qml → 登録（<code>IMG_PROCESS_CORE.md</code> 14 節）。</p></div>
+<div class="card"><h4>ダイアログを 1 つ足す</h4><p>設定の QObject → context property → XxxPanel.qml → qrc・qmldir・.pro（<code>QML_UI_CORE.md</code> 7.2）。</p></div>
+<div class="card"><h4>表示の値を足す</h4><p>動画情報は <code>videoInfo</code> のキー、HUD は <code>PerfMeter</code> の計測（OFF の間は即 return）。</p></div>
+<div class="card"><h4>表示まわりを変える</h4><p>変える前に <code>RENDER_DEBUG=1</code> の CSV で測り、変えた後も同じ条件で比べる。経緯は <code>RENDER_CORE.md</code> に追記する。</p></div>
+</div>
+<h3>守ること</h3>
+<ul>
+<li>GUI スレッドで待たない（<code>QThread::wait</code>・<code>cudaDeviceSynchronize</code>・大きな確保と解放）。</li>
+<li>API の戻り値は見る（<code>CUDA_OK</code> / <code>FF_OK</code>）。失敗したときの代わりの手を決める。</li>
+<li>ログは <code>RENDER_LOG</code>（RENDER_DEBUG のときだけ）、エラー・警告は <code>qWarning</code>。</li>
+<li>コメントは短く「何を・なぜ」。経緯・実測は md に書く。</li>
+<li>リング・先行の枚数を変えるときは 8.2 の式を守る。</li>
+</ul>
+</section>
+
+<section id="pitfalls">
+<h2>14. ハマりどころ</h2>
+<ul>
+<li><code>~QThread</code> はスレッドの終わりを待つ。<code>finished</code> で <code>deleteLater</code> すると GUI スレッドが止まる（<code>wait(0)</code> が真になってから消す）。</li>
+<li>GL の名前は使い回される。描画が貼っているかもしれないテクスチャはすぐ消さない（7.4）。</li>
+<li>処理が終わっていないコマを表に入れると、10bit のウィンドウで前後のコマが混ざってちらつく。</li>
+<li>映像の上に重ねる部品で QML の Canvas を使わない（GUI スレッドで描かれて映像に割り込む）。</li>
+<li>Repeater に毎回新しくなる配列を渡さない（行が作り直されてちらつく）。</li>
+<li>エンコード中は後ろの画面を描き直さない（NVENC と GPU を取り合う）。</li>
+<li><code>windows.h</code> を読む所では <code>NOMINMAX</code>、<code>(std::max)</code>。</li>
+</ul>
+</section>
+
+<section id="glossary">
+<h2>15. 用語</h2>
+<table>
+<tr><th>用語</th><th>意味</th></tr>
+<tr><td>vblank / 拍</td><td>モニターの垂直帰線。VblankClock が vblank ごとに GUI へ届ける合図が「拍」</td></tr>
+<tr><td>sync / G</td><td>描画のたびの表の入れ替えの機会と、その回数。コマごとに何回目の sync で入れるか（G）を決める</td></tr>
+<tr><td>表・処理済み・裏・空き</td><td>組の輪の 4 つの状態（front / ready / back / spare）</td></tr>
+<tr><td>表示の間隔</td><td>何 vblank ごとにコマを出すか（presentEveryN）</td></tr>
+<tr><td>処理に要る時間</td><td>upload の始めから GPU の処理の終わりまで（readySpanMs。p99）</td></tr>
+<tr><td>1 コマに要る時間</td><td>拍で描き始めてから次のコマを積めるまで ＋ 処理に要る時間（frameCycleMs）</td></tr>
+<tr><td>取りこぼし（miss）</td><td>予定の vblank に出なかった。3 = 処理、1 = 表示側、2 = GUI</td></tr>
+<tr><td>表示用 GPU</td><td>モニターがつながり、GL と変換を受け持つ GPU（<code>g_openglDeviceID</code>）</td></tr>
+<tr><td>decode_ready / consumed</td><td>デコードの完了の印 / GUI が読み終えた印（どちらも CUDA イベント）</td></tr>
+</table>
+</section>
+</main>
+</div>
+</body></html>
