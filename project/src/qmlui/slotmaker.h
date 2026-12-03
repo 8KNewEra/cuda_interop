@@ -32,7 +32,6 @@ public:
         bool   rgba16 = false;
         GLsync fence = nullptr;                    // 作り終えた（受け手が待つ）
         bool   ok = false;                         // false = 作れなかった（メモリ不足など。テクスチャは無い）
-        double texMs = 0, regMs = 0;               // 診断: テクスチャを作る・CUDA に登録する時間
     };
 
     explicit SlotMaker(QObject* parent = nullptr);

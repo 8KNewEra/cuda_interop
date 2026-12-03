@@ -14,21 +14,21 @@
 
 // 表示の計測で使う時計（ns）。スレッドをまたいで比べられる。
 //   MSVC の steady_clock は QueryPerformanceCounter そのもの（QPC を ns にしたもの）なので、
-//   DWM の vblank 時刻（DWM_TIMING_INFO::qpcVBlank）とも同じ物差しで比べられる（VideoEngine::onFrameSwapped）
+//   DWM の vblank 時刻（DWM_TIMING_INFO::qpcVBlank）とも同じ物差しで比べられる（VideoEngine::onFrameShown）
 inline int64_t mono_now_ns()
 {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 // vsync（NVIDIA ドライバの「垂直同期」設定から起動時に決める。DisplayProbe::vsyncPolicy、main.cpp の prepareQmlUi）
-//   g_vsync_paced = true（オン）: 表示のペース（docs/DECODE_CORE.md 3.6）で vblank ごとに 1 コマを選んで出す。リフレッシュより速い再生も同じ
+//   g_vsync_paced = true（オン）: 表示のペース（docs/RENDER_CORE.md 2）で vblank ごとに 1 コマを選んで出す。リフレッシュより速い再生も同じ
 //   g_vsync_paced = false（オフ・高速）: 表示のペースを使わず、届いたらすぐ描く（ティアリングは覚悟。ベンチマーク向け）
 //   設定を変えたらアプリの再起動で反映（swap interval はウィンドウを作るときに決まる）
 inline int     g_vsync_swap_interval = 1;
 inline bool    g_vsync_paced         = true;
-inline QString g_vsync_text;            // 動画情報・ログ用（例「オン（ドライバ: アプリの設定 → 既定）」）
+inline QString g_vsync_text;            // 動画情報・ログ用（例「On · G-SYNC」。RENDER_CORE.md 2.5）
 
-// 表示に回らないコマを表示用 GPU へ送らない（docs/DECODE_CORE.md 3.6「表示しないコマを送らない」）
+// 表示に回らないコマを表示用 GPU へ送らない（docs/RENDER_CORE.md 2.3「表示しないコマを送らない」）
 //   PlayerController（GUI）が書き、デコードのスレッド（nvgpudecode::can_skip_for_display）が読む。
 //   g_decode_skip_active: vsync オンのリフレッシュより速い再生（一番新しいコマを出す）の最中
 //   g_display_back_busy : 表示の裏に出すのを待っているコマがある（空いていれば次に届いたコマはすぐ裏に描かれて必ず出る）
@@ -489,7 +489,7 @@ struct VideoFrame {
     //音声（エンコード入力。再生は audio_decode が別に読む）
     QVector<QByteArray> audio_pcm{};
 
-    // 表示の計測（mono_now_ns。0 = なし。docs/IMG_PROCESS_CORE.md 13.1）
+    // 表示の計測（mono_now_ns。0 = なし。docs/RENDER_CORE.md 8）
     //   刻み（fps_thread）→ デコード開始 → 送出（emit）→ GUI の受け取り（decode_view）→ upload → 画面
     int64_t t_tick_ns         = 0;   // このフレームを作らせた刻みの時刻（最後の刻み）
     int64_t t_decode_begin_ns = 0;   // processFrame がデコードを始めた時刻

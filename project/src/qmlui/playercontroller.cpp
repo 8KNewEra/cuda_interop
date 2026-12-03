@@ -1193,7 +1193,7 @@ static const GPUInfo* displayGpuInfo()
 // 表示のペースのまとめ（RENDER_DEBUG=1 のとき 10 秒ごとにログ。項目は RENDER_CORE.md 9）
 void PlayerController::notePacingSummary(qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs)
 {
-    if (!RenderDebug::enabled()) return;
+    if (!RenderDebug::enabled()) { if (engine_) engine_->takeKicks(); return; }   // 数えた描画の回数は溜め続けない
     if (!engine_ || pause_flag || !play_intent_ || !render_active_ || encode_state != STATE_NOT_ENCODE) { sumStartNs_ = 0; return; }
     const qint64 now = presentNs > 0 ? presentNs : mono_now_ns();
     if (sumStartNs_ == 0) {

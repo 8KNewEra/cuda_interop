@@ -55,7 +55,7 @@ QSurfaceFormat defaultSurfaceFormat()
 }
 
 // vsync は NVIDIA ドライバの「垂直同期」設定に合わせる（DisplayProbe::vsyncPolicy。設定の変更は再起動で反映）
-//   オン: 表示のペース（docs/DECODE_CORE.md 3.6）がどのコマをどの vblank に出すかを決める
+//   オン: 表示のペース（docs/RENDER_CORE.md 2）がどのコマをどの vblank に出すかを決める
 //   オフ・高速: 表示のペースは使わない（届いたらすぐ描く。ティアリングは覚悟。g_vsync_paced、__global__.h）
 void applyVsyncPolicy()
 {

@@ -520,7 +520,7 @@
 | `render_gpu.csv` | 表示用 GPU の仕事（fetch / expand / decompress / convert / process）が走った時間 |
 
 - CSV は `CUDA_VIEWER_LOG_FILE` と同じフォルダ（無ければカレント）に書く。時刻はどれも `mono_now_ns` の ms で、ログの行頭と同じ時計。
-- 診断のための記録（GuiActivity の印、描画の GL タイムスタンプ）も RENDER_DEBUG=1 のときだけ取る。
+- 診断のための記録（GuiActivity の印）も RENDER_DEBUG=1 のときだけ取る。描画の GL タイムスタンプは表示の間隔に使う（`renderGpuMs`）ので常に取る。
 - 動作を変える環境変数（診断用）: `CUDA_VIEWER_DRAW_ORDER=cpu`（描画の順番を CPU で待つ予備の経路）、`CUDA_VIEWER_PACING=0`（表示のペースを使わない）、
   `CUDA_VIEWER_DECODE_CAP=0`（デコードの上限を使わない）、`CUDA_VIEWER_DECODE_SKIP=0`（画面に出ないコマを捨てない）、`CUDA_VIEWER_DECODE_AHEAD=0`（デコードを先行させない）、
   `CUDA_VIEWER_DISPLAY_PRIO=0`（表示のストリームを既定の優先度に）、`CUDA_VIEWER_DISPLAY_BITS=8`（表示を 8bit に）。

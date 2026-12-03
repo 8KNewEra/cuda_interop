@@ -207,7 +207,7 @@ flowchart LR
 | `infoChanged` / `histogramChanged` / `perfChanged` / `pickChanged` | 動画情報と GPU / ヒストグラム / 性能 HUD / スポイト |
 
 - 細かい値は個別のプロパティにせず `QVariantMap`（`filterParams` / `videoInfo` / `perf` / `pick`）でまとめて渡し、書き込みは
-  `setFilterParam(key, v)`（エンコード設定は `encoder.setValue(key, v)`）。キーを足すときは読み・書き・`allFiltersOff` をそろえる。
+  `setFilterParam(key, v)`（エンコード設定は `encoder.setValue(key, v)`）。キーを足すときは読み（`filterParams`）と書き（`setFilterParam`）をそろえる。
 - 設定の本体は `g_AppSettings` / `EncodeSettings` / `g_GPUInfo`（`__global__.h`）。QML 側は値を持たない（表示用の一時状態だけ）。
   画像処理の値を変えたら `engine_->filter_change_flag = true`（次の描画で uniform を送り直す）。
 - ini（`setting.ini`）は起動時に読み、終了時に `logfile_control` のデストラクタがまとめて保存する（画像処理は `[Filter]`、

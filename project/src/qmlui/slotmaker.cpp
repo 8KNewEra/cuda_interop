@@ -104,7 +104,6 @@ void SlotMaker::run()
         }
         Made m;
         m.w = job.w; m.h = job.h; m.rgba16 = job.rgba16;
-        const qint64 t0 = mono_now_ns();
         while (f->glGetError() != GL_NO_ERROR) {}
         auto makeTex = [&](unsigned& t) {
             f->glGenTextures(1, &t);
@@ -126,18 +125,14 @@ void SlotMaker::run()
             continue;
         }
         f->glFinish();   // テクスチャの確保を終えてから登録する（CUDA の登録は GL の名前を見る）
-        const qint64 t1 = mono_now_ns();
         if (cudaGraphicsGLRegisterImage(&m.res, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly) != cudaSuccess) {
             m.res = nullptr; cudaGetLastError();
         }
         if (cudaGraphicsGLRegisterImage(&m.resShot, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly) != cudaSuccess) {
             m.resShot = nullptr; cudaGetLastError();
         }
-        const qint64 t2 = mono_now_ns();
         m.fence = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         f->glFlush();
-        m.texMs = (t1 - t0) / 1e6;
-        m.regMs = (t2 - t1) / 1e6;
         m.ok = true;
         emit made(m);
     }

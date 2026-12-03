@@ -407,12 +407,17 @@ void PresentHost::noteSlotToPresent(qint64 presentNs)
 //   表示側の遅れの手がかり（描けるようになってから Present まで・予定の vblank に遅れたコマ）
 void PresentHost::logStats()
 {
-    if (!RenderDebug::enabled()) return;
     const qint64 now = mono_now_ns();
     if (statsAtNs_ == 0) { statsAtNs_ = now; return; }
     if (now - statsAtNs_ < 5000000000LL) return;
     const double secs = (now - statsAtNs_) / 1e9;
     statsAtNs_ = now;
+    if (!RenderDebug::enabled()) {   // ログは出さないが、数えた値は 5 秒ごとに捨てる（溜め続けない）
+        int compared = 0, late = 0;
+        timeline_.takeLateCount(compared, late);
+        presents_ = 0; renderMsMax_ = 0; slotToPresentMaxMs_ = 0; slotToPresentOver_ = 0;
+        return;
+    }
     const DxgiSwapChain::Stats s = swapChain_.stats();
     const QString perSec = QString::number(presents_ / secs, 'f', 1);
     const QString render = QString::number(renderMsMax_, 'f', 1);

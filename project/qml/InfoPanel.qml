@@ -73,7 +73,7 @@ Rectangle {
         root.hist = h
         root.fpsHist = pushed(root.fpsHist, root.playing ? root.renderFps : null)
     }
-    // 1 秒ごと（player.infoSampleTick。表示のペースの最中は swap の直後に来る。docs/DECODE_CORE.md 3.6）
+    // 1 秒ごと（player.infoSampleTick。表示のペースの最中は描画を積んだ直後に来る。docs/RENDER_CORE.md 5）
     Connections { target: player; function onInfoSampleTick() { root.sample() } }
     // ファイルを閉じた・別のファイルを開いたら記録をやり直す
     property bool fileOpen: false
