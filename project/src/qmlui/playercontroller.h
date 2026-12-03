@@ -21,6 +21,8 @@
 #include <QVariantMap>
 #include <QVariantList>
 #include <QElapsedTimer>
+#include <QList>
+#include <QPointer>
 #include <deque>
 #include <vector>
 #include "src/main/__global__.h"
@@ -280,6 +282,22 @@ private:
     void start_decode_thread(const QString& filePath);
     void stop_decode_thread();
     bool canUseGpuDecode(const QString& filename);
+
+    // ---- 止めたデコーダの片付け（GUI スレッドは待たない。docs/DECODE_CORE.md 3.7）----
+    //   片付け（NVDEC・FFmpeg・音声の解放、GPU の同期）はデコードスレッドの上で行い、終わったら destroyed で知らせる。
+    //   次のファイルは片付けが終わってから開く（デコーダは VideoInfo などの共有の状態を書くので、前の片付けと重ねない）
+    QList<QPointer<QThread>> retiringThreads_;   // 片付け中のスレッド（アプリの終了時だけ待つ）
+    int     retiringDecoders_ = 0;               // 片付けが終わっていないデコーダの数
+    QString pendingOpenPath_;                    // 片付けが終わったら開くファイル（空 = なし）
+    qint64  retireStartNs_ = 0;                  // 止めた時刻（ログ用）
+    // 計測（診断）: 片付けの間に GUI スレッドが塞がったか（5 ms おきのタイマーの間隔の最大と、そのとき塞いでいた印）
+    QTimer  retireProbe_;
+    qint64  retireProbeLastNs_ = 0;
+    qint64  retireProbeMaxNs_  = 0;
+    qint64  retireProbeMaxAtNs_ = 0;             // 最大の間隔が始まった時刻（止めてから）
+    QString retireProbeBlame_;
+    void onDecoderRetired();
+    void waitRetiringDecoders();
     void decode_view(VideoFrame Frame, bool pause, bool reverse);
     void showFrame(const VideoFrame& f);   // 表示するコマの番号・時刻を画面へ（frameChanged）
 
@@ -298,7 +316,7 @@ private:
     int     presentEveryN_ = 1;
     void    resetDecodeCap();           // デコードの上限を忘れて取り直す（前提が変わった: 再生速度・1 コマの GPU の仕事）
     qint64  presentLowerSinceNs_ = 0;   // 下げてよい状態が続いている起点（下げるのは presentLowerWaitNs_ 続いてから）
-    qint64  presentLowerWaitNs_ = 1000000000LL;   // 下げるまで待つ長さ（下げた後すぐ上げたら倍。最大 16 秒。noteIntervalRaise）
+    qint64  presentLowerWaitNs_ = 0;    // 下げるまで待つ長さ（初め 0。下げた後すぐ上げたら 1 秒 → 倍。最大 16 秒。noteIntervalRaise）
     qint64  presentLoweredAtNs_ = 0;    // 最後に下げた時刻（その後すぐ遅れたら、下げたのが早すぎた）
     bool    presentMissRaised_ = false; // 今の間隔は予定の vblank に遅れて上げたもの（測り値では 1 つ下で足りる）
     int     presentFramesSinceRaise_ = 0;   // 上げてから画面に出たコマの数（上げる前に予定を決めたコマの遅れで重ねて上げない）

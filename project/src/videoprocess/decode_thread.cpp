@@ -4,6 +4,7 @@
 #include <QDebug>
 #include <QThread>
 #include <QElapsedTimer>
+#include <QStringList>
 #include <cmath>
 
 extern "C" {
@@ -30,13 +31,26 @@ decode_thread::decode_thread(QString FilePath,QObject *parent)
 }
 
 decode_thread::~decode_thread() {
+    // 計測（診断）: 片付けの内訳。ファイルの切り替えで GUI スレッドが止まる理由を調べる（2026-11-30）
+    QElapsedTimer total;
+    total.start();
+    QElapsedTimer t;
+    t.start();
+    QStringList parts;
+    auto mark = [&](const char* name) {
+        parts << QString("%1 %2ms").arg(name).arg(t.nsecsElapsed() / 1e6, 0, 'f', 1);
+        t.restart();
+    };
+
     // ★ 音声スレッドを先に畳む（自前の AVFormatContext しか触らないので
     //   こちらの解放順とは独立）。
     stop_audio_decode();
+    mark("音声スレッド");
 
     // ★ デコードスレッドが最後の 1 周を抜けるのを待つ。
     //   stopProcessing() で thread_stop_flag は立っている前提。
     QThread::msleep(10);
+    mark("待ち");
 
     // CUDA同期（非同期処理完了待ち）
     cudaError_t cerr = cudaDeviceSynchronize();
@@ -44,6 +58,7 @@ decode_thread::~decode_thread() {
         qWarning() << "cudaDeviceSynchronize failed:"
                    << cudaGetErrorString(cerr);
     }
+    mark("GPU の同期");
 
     // FFmpeg関係の安全な解放
     auto safe_free_codec = [&]() {
@@ -108,12 +123,12 @@ decode_thread::~decode_thread() {
     };
 
     try {
-        safe_free_codec();
-        safe_free_format();
-        safe_free_frames();
-        safe_free_hwctx();
+        safe_free_codec();   mark("デコーダ（codec_ctx）");
+        safe_free_format();  mark("ファイル");
+        safe_free_frames();  mark("フレーム");
+        safe_free_hwctx();   mark("デバイスコンテキスト");
         safe_free_packet();
-        safe_free_audio();
+        safe_free_audio();   mark("パケット・音声");
     } catch (...) {
         qWarning() << "Exception during FFmpeg cleanup (ignored)";
     }
@@ -128,6 +143,9 @@ decode_thread::~decode_thread() {
     }
     consumed_ev.clear();
     dec_stream = nullptr;
+    mark("イベント");
+    qDebug().noquote() << QString("[decode] 片付け（デコードスレッド）: 計 %1ms = ").arg(total.nsecsElapsed() / 1e6, 0, 'f', 1)
+                          + parts.join("・");
 
     VideoInfo.video_open_flag = false;
     // ★ デコード面のメモリはここでは持たない。

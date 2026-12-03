@@ -133,22 +133,9 @@ bool VideoEngine::acquireBack()
 {
     deleteDeadFences();
     if (!fbo) {
-        if (!spare_.empty()) {
-            const SpareSlot sp = spare_.back();
-            spare_.pop_back();
-            putBack(sp.slot);
-            QMutexLocker lock(&fenceMutex_);
-            if (backFreeFence_) glDeleteSync(backFreeFence_);
-            backFreeFence_ = sp.freeFence;
-        } else if (slotsMade_ < ringSize_) {
-            Slot s;
-            if (createSlot(s, width_, height_)) {
-                ++slotsMade_;
-                putBack(s);
-            } else {
-                ringSize_ = std::max(1, slotsMade_);   // これ以上は作れない
-            }
-        }
+        // 空きが無く、組の数に足りなければ頼む（別スレッドで作るなら今は無い。届いたら backFreed で呼び直される）
+        if (spare_.empty() && slotsMade_ + slotsPending_ < ringSize_) requestSlots(1, width_, height_);
+        takeSpareToBack();
         if (!fbo && !ready_.empty()) {
             const ReadyFrame r = ready_.front();
             ready_.pop_front();
@@ -162,9 +149,14 @@ bool VideoEngine::acquireBack()
     if (backW_ != width_ || backH_ != height_ || backRgba16_ != rgba16_) {
         Slot old = takeBack();
         destroySlot(old);
-        Slot s;
-        if (!createSlot(s, width_, height_)) { --slotsMade_; ringSize_ = std::max(1, slotsMade_); return false; }
-        putBack(s);
+        --slotsMade_;
+        {
+            QMutexLocker lock(&fenceMutex_);
+            if (backFreeFence_) { glDeleteSync(backFreeFence_); backFreeFence_ = nullptr; }
+        }
+        if (spare_.empty() && slotsMade_ + slotsPending_ < ringSize_) requestSlots(1, width_, height_);
+        takeSpareToBack();
+        if (!fbo) return false;   // 作っている（届いたら backFreed で呼び直される）
     }
     return true;
 }
@@ -219,6 +211,10 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
 //   大きさ・形式が変わったときは、表以外の組を作り直す（表は表示中なので、空きに戻ってきたとき acquireBack が作り直す）
 void VideoEngine::rebuildRing(int width, int height)
 {
+    ringMadeLast_ = ringFreedLast_ = 0;
+    ringMakeMsLast_ = ringFreeMsLast_ = 0;
+    const qint64 tFree = mono_now_ns();
+    const int madeBefore = slotsMade_;
     const bool resized = backW_ != width || backH_ != height || backRgba16_ != rgba16_ || !ringDecided_;
     if (resized) {
         dropAllReady();
@@ -241,6 +237,7 @@ void VideoEngine::rebuildRing(int width, int height)
     }
     ringSize_ = decideRingSize(slotBytes(width, height, rgba16_));
     ringDecided_ = true;
+    const int afterFree0 = slotsMade_;
     // 余った空きの組は消す（前のファイルより組を減らした）
     while (slotsMade_ > ringSize_ && !spare_.empty()) {
         destroySlot(spare_.back().slot);
@@ -248,14 +245,95 @@ void VideoEngine::rebuildRing(int width, int height)
         spare_.pop_back();
         --slotsMade_;
     }
-    // 足りない分は今作る（再生の途中で 1GB 単位の確保をしてがくつかない）。1 つは裏に、残りは空きに
-    while (slotsMade_ < ringSize_) {
+    ringFreedLast_ = std::max(0, madeBefore - slotsMade_);
+    ringFreeMsLast_ = (mono_now_ns() - tFree) / 1e6;
+    (void)afterFree0;
+    const qint64 tMake = mono_now_ns();
+    // 足りない分を今頼む（再生の途中で 1GB 単位の確保をしてがくつかない）。作るのは別スレッド（SlotMaker）で、届いたら
+    //   裏か空きに入る（onSlotMade）。以前はここで作っていて、1 組 260〜510 ms × 組の数だけ GUI と表示が止まっていた
+    const int need = ringSize_ - slotsMade_ - slotsPending_;
+    ringMadeLast_ = std::max(0, need);
+    if (need > 0) requestSlots(need, width, height);
+    ringMakeMsLast_ = (mono_now_ns() - tMake) / 1e6;
+}
+
+// 組を n 個頼む。SlotMaker があれば別スレッドで作る（onSlotMade）。無ければここで作って裏か空きに入れる
+void VideoEngine::requestSlots(int n, int width, int height)
+{
+    if (n <= 0) return;
+    if (slotMaker_ && slotMaker_->running()) {
+        slotsPending_ += n;
+        slotMaker_->request(n, width, height, rgba16_);
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
         Slot s;
         if (!createSlot(s, width, height)) { ringSize_ = std::max(1, slotsMade_); break; }
         ++slotsMade_;
         if (!fbo) putBack(s);
         else spare_.push_back({s, nullptr});
     }
+}
+
+// 別スレッドで作った組を受け取る: テクスチャを作り終えるのを GPU 側で待ち、この文脈の FBO を作って裏か空きに入れる
+//   （FBO は文脈ごとのもので共有されないので、作るスレッドでは作らない）
+void VideoEngine::onSlotMade(const SlotMaker::Made& m)
+{
+    slotsPending_ = std::max(0, slotsPending_ - 1);
+    if (!m.ok) {
+        qWarning() << "[VideoEngine] 組を作れない（表示用 GPU のメモリが足りない）";
+        ringSize_ = std::max(1, slotsMade_ + slotsPending_);
+        return;
+    }
+    if (!makeCurrent()) { discardMade(m); return; }
+    glWaitSync(m.fence, 0, GL_TIMEOUT_IGNORED);
+    glDeleteSync(m.fence);
+    // 頼んだ後に大きさ・形式が変わった（別のファイルを開いた）・組が足りている: 捨てて、足りなければ今の大きさで頼み直す
+    if (m.w != width_ || m.h != height_ || m.rgba16 != rgba16_ || slotsMade_ >= ringSize_) {
+        discardMade(m);
+        const int need = ringSize_ - slotsMade_ - slotsPending_;
+        if (need > 0 && width_ > 0 && height_ > 0) requestSlots(need, width_, height_);
+        return;
+    }
+    Slot s;
+    auto makeFbo = [this](GLuint& f, GLuint tex) {
+        glGenFramebuffers(1, &f);
+        glBindFramebuffer(GL_FRAMEBUFFER, f);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    };
+    s.fboTex = m.fboTex;   makeFbo(s.fbo, s.fboTex);
+    s.tempTex = m.tempTex; makeFbo(s.tempfbo, s.tempTex);
+    s.res = m.res; s.resShot = m.resShot;
+    s.w = m.w; s.h = m.h; s.rgba16 = m.rgba16;
+    s.size = QSize(m.w, m.h);
+    s.dispTex = s.fboTex;
+    ++slotsMade_;
+    if (!fbo) putBack(s);
+    else spare_.push_back({s, nullptr});
+    qDebug().noquote() << QString("[VideoEngine] 組を作った（別のスレッド）: テクスチャ %1ms・CUDA の登録 %2ms（%3 / %4 組）")
+                          .arg(m.texMs, 0, 'f', 1).arg(m.regMs, 0, 'f', 1).arg(slotsMade_).arg(ringSize_);
+    emit backFreed();   // 組を待っていたコマを処理できる（受け手は Queued）
+}
+
+void VideoEngine::discardMade(const SlotMaker::Made& m)
+{
+    if (m.res)     cudaGraphicsUnregisterResource(m.res);
+    if (m.resShot) cudaGraphicsUnregisterResource(m.resShot);
+    const qint64 half = slotBytes(m.w, m.h, m.rgba16) / 2;
+    retireGl(m.fboTex, 0, half);
+    retireGl(m.tempTex, 0, half);
+}
+
+void VideoEngine::takeSpareToBack()
+{
+    if (fbo || spare_.empty()) return;
+    const SpareSlot sp = spare_.back();
+    spare_.pop_back();
+    putBack(sp.slot);
+    QMutexLocker lock(&fenceMutex_);
+    if (backFreeFence_) glDeleteSync(backFreeFence_);
+    backFreeFence_ = sp.freeFence;
 }
 
 // ==============================================================

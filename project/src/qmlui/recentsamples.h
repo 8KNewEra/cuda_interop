@@ -31,6 +31,15 @@ public:
         std::nth_element(tmp, tmp + k, tmp + count_);
         return tmp[k];
     }
+    // 新しい方から k 個の最大。minCount 個そろうまでは -1
+    double recentMax(int k, int minCount) const
+    {
+        if (count_ < minCount || count_ == 0) return -1.0;
+        const int n = std::min(k, count_);
+        double m = v_[(pos_ - 1 + N) % N];
+        for (int i = 1; i < n; ++i) m = std::max(m, v_[(pos_ - 1 - i + 2 * N) % N]);
+        return m;
+    }
 
 private:
     double v_[N] = {};

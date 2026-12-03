@@ -171,7 +171,7 @@ private:
     bool transfer_compressed(const std::vector<int>& tiles, int s);
     void record_decode_ready();                             // xfer_stream_ の最後で decode_ready を記録
     void wait_slot_consumed(cudaStream_t stream);           // リングの今の枠を engine が読み終えるのを stream に待たせる
-    void release_remote();
+    void release_remote(double pendingMs);   // デストラクタだけが呼ぶ（pendingMs: 保留パケットの破棄にかかった時間。ログ用）
 
     // ---- 性能 HUD: デコード（待ち）の内訳（get_multidecode_image 1 回分の CPU 実時間 ms）----
     //   cuvid は avcodec_send_packet の中でパース〜出力コピーまで進むので、待ちはほぼ send に出る

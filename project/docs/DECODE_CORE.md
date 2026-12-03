@@ -330,6 +330,20 @@ sequenceDiagram
 - 音声は従来どおりデコード側の映像位置（`play_pos_us_`）に合わせるので、待ち行列と裏のぶん（1〜2 コマ）音が先に出る。
 - Widgets 版（MainWindow）は従来どおり（すぐ出す）。
 
+### 3.7 ファイルの切り替え（前のデコーダの片付けを GUI スレッドで待たない）
+
+- `stop_decode_thread` は拍（`fps_thread`）を止め、デコーダに `stopProcessing` と `QThread::quit` を出すだけで戻る。
+  デコーダのデストラクタ（音声スレッドの停止、`cudaDeviceSynchronize`、NVDEC・FFmpeg・転送の解放）は
+  デコードスレッドの上で `QThread::finished` → `deleteLater` のときに走る。
+- 片付けの終わりは `QObject::destroyed`（派生のデストラクタが全部済んでから出る）を Queued で受け取る（`onDecoderRetired`）。
+- 片付けの間に開いたファイルは `pendingOpenPath_` に置き、片付けが終わってから `start_decode_thread` で開く。
+  デコーダは `VideoInfo` などの共有の状態を書く（デストラクタも `video_open_flag` を下ろす）ので、前の片付けと次の準備は重ねない。
+  片付けの間に `closeFile` されたら開く予定は取りやめる。
+- アプリの終了時だけは片付け中のスレッドを `wait` する（`waitRetiringDecoders`）。
+- 以前は GUI スレッドで `QThread::wait` していた。16K で約 0.26 秒、その間は拍・描画・入力が止まり、
+  待機ハンドルの見張り（250 ms）も出ていた（2026-11-30）。
+- ログ: `[open] デコーダに止める合図を出した`・`[open] 前のデコーダの片付けが終わった: 止めてから … ms`・`[open] 開く前の確認（canUseGpuDecode、GUI スレッド）: … ms`
+
 ## 4. 経路ごとのデコード
 
 ```mermaid

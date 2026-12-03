@@ -1,0 +1,125 @@
+#include "src/qmlui/slotmaker.h"
+#include "src/main/__global__.h"
+
+#include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
+#include <QOffscreenSurface>
+#include <QThread>
+#include <QDebug>
+
+#include <cuda_runtime.h>
+#include <cuda_gl_interop.h>
+
+SlotMaker::SlotMaker(QObject* parent) : QObject(parent)
+{
+    qRegisterMetaType<SlotMaker::Made>();
+}
+
+SlotMaker::~SlotMaker() { stop(); }
+
+bool SlotMaker::start(QOpenGLContext* share, int cudaDevice)
+{
+    if (thread_) return true;
+    if (!share) return false;
+    surface_ = new QOffscreenSurface;   // GUI スレッドで作る（Qt の決まり）
+    surface_->setFormat(share->format());
+    surface_->create();
+    ctx_ = new QOpenGLContext;
+    ctx_->setFormat(share->format());
+    ctx_->setShareContext(share);
+    if (!surface_->isValid() || !ctx_->create() || !QOpenGLContext::areSharing(ctx_, share)) {
+        qWarning() << "[SlotMaker] 共有コンテキストを作れません（組は GUI スレッドで作る）";
+        delete ctx_; ctx_ = nullptr;
+        delete surface_; surface_ = nullptr;
+        return false;
+    }
+    cudaDevice_ = cudaDevice;
+    stop_ = false;
+    thread_ = QThread::create([this] { run(); });
+    thread_->setObjectName(QStringLiteral("SlotMaker"));
+    ctx_->moveToThread(thread_);
+    thread_->start();
+    return true;
+}
+
+void SlotMaker::stop()
+{
+    if (!thread_) return;
+    {
+        QMutexLocker lock(&mutex_);
+        stop_ = true;
+        queue_.clear();
+        cond_.wakeAll();
+    }
+    thread_->wait();   // 作っている途中の 1 組は作り終えてから抜ける（その分は made で渡る）
+    delete thread_; thread_ = nullptr;
+    delete ctx_; ctx_ = nullptr;
+    delete surface_; surface_ = nullptr;
+}
+
+void SlotMaker::request(int n, int w, int h, bool rgba16)
+{
+    if (n <= 0) return;
+    QMutexLocker lock(&mutex_);
+    for (int i = 0; i < n; ++i) queue_.push_back({w, h, rgba16});
+    cond_.wakeOne();
+}
+
+void SlotMaker::run()
+{
+    if (!ctx_->makeCurrent(surface_)) {
+        qWarning() << "[SlotMaker] makeCurrent に失敗";
+        return;
+    }
+    cudaSetDevice(cudaDevice_);
+    QOpenGLExtraFunctions* f = ctx_->extraFunctions();
+    for (;;) {
+        Job job{};
+        {
+            QMutexLocker lock(&mutex_);
+            while (queue_.empty() && !stop_) cond_.wait(&mutex_);
+            if (stop_) break;
+            job = queue_.front();
+            queue_.pop_front();
+        }
+        Made m;
+        m.w = job.w; m.h = job.h; m.rgba16 = job.rgba16;
+        const qint64 t0 = mono_now_ns();
+        while (f->glGetError() != GL_NO_ERROR) {}
+        auto makeTex = [&](unsigned& t) {
+            f->glGenTextures(1, &t);
+            f->glBindTexture(GL_TEXTURE_2D, t);
+            // 入力テクスチャと同じ形式（8bit 経路 RGBA8 / 10bit 経路 RGBA16）
+            f->glTexImage2D(GL_TEXTURE_2D, 0, job.rgba16 ? GL_RGBA16 : GL_RGBA8, job.w, job.h, 0, GL_RGBA,
+                            job.rgba16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            f->glBindTexture(GL_TEXTURE_2D, 0);
+        };
+        makeTex(m.fboTex);
+        makeTex(m.tempTex);
+        if (f->glGetError() == GL_OUT_OF_MEMORY) {
+            f->glDeleteTextures(1, &m.fboTex);
+            f->glDeleteTextures(1, &m.tempTex);
+            m.fboTex = m.tempTex = 0;
+            emit made(m);   // ok = false
+            continue;
+        }
+        f->glFinish();   // テクスチャの確保を終えてから登録する（CUDA の登録は GL の名前を見る）
+        const qint64 t1 = mono_now_ns();
+        if (cudaGraphicsGLRegisterImage(&m.res, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly) != cudaSuccess) {
+            m.res = nullptr; cudaGetLastError();
+        }
+        if (cudaGraphicsGLRegisterImage(&m.resShot, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly) != cudaSuccess) {
+            m.resShot = nullptr; cudaGetLastError();
+        }
+        const qint64 t2 = mono_now_ns();
+        m.fence = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        f->glFlush();
+        m.texMs = (t1 - t0) / 1e6;
+        m.regMs = (t2 - t1) / 1e6;
+        m.ok = true;
+        emit made(m);
+    }
+    ctx_->doneCurrent();
+}

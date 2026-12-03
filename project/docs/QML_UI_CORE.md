@@ -351,6 +351,9 @@ flowchart LR
 ## 6. 操作・状態
 
 - ショートカット: Space（再生 / 一時停止）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
+  context は既定の `Qt.WindowShortcut` にする（`Qt.ApplicationShortcut` は使わない）。QML の窓は見えない QQuickWindow（`QQuickRenderControl` で
+  PresentHost に描く）で、Qt Quick Controls の判定は ApplicationShortcut を「その item の窓が見えているか」で決め、見える窓（`renderWindow`）に
+  置き換えないので一度も効かない。WindowShortcut は見える窓に置き換えて、その窓がアクティブかで決める（2026-11-29）。
 - `win.busy` = ファイルを開いていて `controlsEnabled` が false（高精度シーク・画像保存などの重い処理中。デコードの `heavy_process_signal`）。
   busy 中に使えるのは「ファイルを閉じる」とウィンドウ操作だけ。復帰しない場合も「ファイルを閉じる」で抜けられる。
 - `win.modalOpen` 中はヘッダーとショートカットを止める（3.3）。

@@ -35,7 +35,7 @@ extern "C" {
 
 namespace {
 // 表示の間隔（presentEveryVblanks / notePresentMiss）
-constexpr qint64 kLowerWaitMinNs   = 1000000000LL;    // 下げるまで待つ長さ（初め）
+constexpr qint64 kLowerWaitMinNs   = 1000000000LL;    // 下げるまで待つ長さ（下げてすぐ上げた後。初めは待たない）
 constexpr qint64 kLowerWaitMaxNs   = 16000000000LL;   // 同（最大）
 }
 
@@ -77,6 +77,24 @@ PlayerController::PlayerController(QObject* parent)
         collectPerf();
     });
 
+    // 計測（診断）: 止めたデコーダの片付けの間、GUI スレッドが塞がったかを測る（onDecoderRetired で出す）
+    retireProbe_.setInterval(5);
+    retireProbe_.setTimerType(Qt::PreciseTimer);
+    connect(&retireProbe_, &QTimer::timeout, this, [this] {
+        const qint64 now = mono_now_ns();
+        const qint64 gap = now - retireProbeLastNs_;
+        if (gap > retireProbeMaxNs_) {
+            retireProbeMaxNs_   = gap;
+            retireProbeMaxAtNs_ = retireProbeLastNs_ - retireStartNs_;
+            const GuiActivity::Blame b = GuiActivity::blame(retireProbeLastNs_, now);
+            retireProbeBlame_ = QString("印 %1 %2ms（中 %3 %4ms）・印のない処理 %5ms")
+                                    .arg(b.top ? b.top : "-").arg(b.topMs, 0, 'f', 1)
+                                    .arg(b.child ? b.child : "-").arg(b.childMs, 0, 'f', 1)
+                                    .arg(b.otherMs, 0, 'f', 1);
+        }
+        retireProbeLastNs_ = now;
+    });
+
     infoTimer_.setInterval(500);
     connect(&infoTimer_, &QTimer::timeout, this, [this] {
         GuiActivity::Scope gui("infoTimer");
@@ -88,6 +106,7 @@ PlayerController::PlayerController(QObject* parent)
 PlayerController::~PlayerController()
 {
     stop_decode_thread();
+    waitRetiringDecoders();   // 終了時だけは片付けの終わりを待つ（GPU・音声の解放を済ませてから閉じる）
     stop_info_thread();
     infoTimer_.stop();
 
@@ -850,6 +869,7 @@ void PlayerController::openFile(const QUrl& url)
 
 void PlayerController::closeFile()
 {
+    pendingOpenPath_.clear();   // 片付け待ちで開く予定だったファイルも取りやめる
     if (run_decode_thread) stop_decode_thread();
     if (engine_) engine_->reset();
     FrameNo = 0;
@@ -933,8 +953,18 @@ bool PlayerController::canUseGpuDecode(const QString& filename)
 void PlayerController::start_decode_thread(const QString& filePath)
 {
     if (run_decode_thread) return;
+    // 前のデコーダの片付けが終わってから開く（onDecoderRetired が呼び直す）
+    if (retiringDecoders_ > 0) {
+        pendingOpenPath_ = filePath;
+        return;
+    }
 
-    if (canUseGpuDecode(filePath)) {
+    QElapsedTimer probeTimer;
+    probeTimer.start();
+    const bool gpuOk = canUseGpuDecode(filePath);
+    qDebug().noquote() << QString("[open] 開く前の確認（canUseGpuDecode、GUI スレッド）: %1 ms")
+                              .arg(probeTimer.nsecsElapsed() / 1e6, 0, 'f', 1);
+    if (gpuOk) {
         decodestream = new nvgpudecode(filePath);
     } else {
         const QString ext = QFileInfo(filePath).suffix().toLower();
@@ -1036,7 +1066,7 @@ void PlayerController::stop_decode_thread()
     capApplied_ = false;
     capBackoffNs_ = 10000000000LL;
     capWinStartNs_ = 0;
-    presentLowerWaitNs_ = kLowerWaitMinNs;   // 表示の間隔とその行き来の覚えも次のファイルへ持ち越さない
+    presentLowerWaitNs_ = 0;   // 表示の間隔とその行き来の覚えも次のファイルへ持ち越さない
     presentLoweredAtNs_ = 0;
     presentMissRaised_ = false;
     expandMs_.clear();
@@ -1046,16 +1076,63 @@ void PlayerController::stop_decode_thread()
     disconnect(decodestream, nullptr, this, nullptr);
     disconnect(this, nullptr, decodestream, nullptr);
 
-    decodestream->stopProcessing();
-    decode__thread->quit();
-    decode__thread->wait();
-
+    // 拍（fps_thread）はデコーダの processFrame を呼ぶので、デコーダより先に止める
+    QElapsedTimer fpsStopTimer;
+    fpsStopTimer.start();
     stop_fps_thread();
+    const double fpsStopMs = fpsStopTimer.nsecsElapsed() / 1e6;
+
+    // デコーダは止める合図だけ出し、片付けの終わりは待たない。
+    //   片付け（デストラクタ: 音声スレッドの停止、cudaDeviceSynchronize、NVDEC・FFmpeg の解放）はデコードスレッドの上で
+    //   QThread::finished → deleteLater のときに走り、16K で約 0.26 秒かかる。GUI スレッドで wait すると、その間
+    //   拍・描画・入力が止まり、待機ハンドルの見張り（250 ms）も出ていた（2026-11-30）。
+    //   終わりは QObject::destroyed（派生のデストラクタが全部済んだ後に出る）で受け取る
+    decodestream->stopProcessing();
+    ++retiringDecoders_;
+    retireStartNs_ = mono_now_ns();
+    retiringThreads_.append(QPointer<QThread>(decode__thread));
+    connect(decodestream, &QObject::destroyed, this, &PlayerController::onDecoderRetired, Qt::QueuedConnection);
+    decode__thread->quit();
+    retireProbeLastNs_ = mono_now_ns();
+    retireProbeMaxNs_ = retireProbeMaxAtNs_ = 0;
+    retireProbeBlame_.clear();
+    retireProbe_.start();
+    qDebug().noquote() << QString("[open] デコーダに止める合図を出した（拍の停止 %1 ms。片付けは待たない）")
+                              .arg(fpsStopMs, 0, 'f', 1);
 
     // 寿命は QThread::finished → deleteLater に任せている
     decodestream = nullptr;
     decode__thread = nullptr;
     emit stateChanged();
+}
+
+// 止めたデコーダの片付けが終わった（デコードスレッドの destroyed。GUI スレッドへ Queued で届く）
+void PlayerController::onDecoderRetired()
+{
+    if (retiringDecoders_ > 0) --retiringDecoders_;
+    retireProbe_.stop();
+    qDebug().noquote() << QString("[open] 前のデコーダの片付けが終わった: 止めてから %1 ms（GUI スレッドは待っていない）。"
+                                  "その間の GUI スレッド: 5 ms おきのタイマーの間隔 最大 %2 ms（止めてから %3 ms から。%4）")
+                              .arg((mono_now_ns() - retireStartNs_) / 1e6, 0, 'f', 1)
+                              .arg(retireProbeMaxNs_ / 1e6, 0, 'f', 1)
+                              .arg(retireProbeMaxAtNs_ / 1e6, 0, 'f', 1)
+                              .arg(retireProbeBlame_.isEmpty() ? QString("-") : retireProbeBlame_);
+    // deleteLater で消えたスレッドは外す
+    retiringThreads_.removeIf([](const QPointer<QThread>& t) { return t.isNull(); });
+    if (retiringDecoders_ == 0 && !pendingOpenPath_.isEmpty()) {
+        const QString path = std::exchange(pendingOpenPath_, QString());
+        start_decode_thread(path);
+    }
+}
+
+// アプリの終了時: 片付け中のデコーダが終わるのを待つ（QThread::wait は deleteLater によるデストラクタの後に戻る）
+void PlayerController::waitRetiringDecoders()
+{
+    pendingOpenPath_.clear();
+    for (const QPointer<QThread>& t : std::as_const(retiringThreads_))
+        if (t) t->wait();
+    retiringThreads_.clear();
+    retiringDecoders_ = 0;
 }
 
 void PlayerController::init_decodethread_complete()
@@ -1314,8 +1391,10 @@ static const GPUInfo* displayGpuInfo()
 void PlayerController::noteIntervalRaise(qint64 now)
 {
     presentLowerSinceNs_ = 0;
-    if (presentLoweredAtNs_ > 0 && now - presentLoweredAtNs_ < presentLowerWaitNs_)
-        presentLowerWaitNs_ = std::min(presentLowerWaitNs_ * 2, kLowerWaitMaxNs);
+    // 下げてすぐ上げた（下げたのが早すぎた = 境目）: 次に下げるまで待つ。待つ長さは初め 0、境目で上げ直すたびに 1 秒 → 倍（最大 16 秒）。
+    //   境目で行き来した分だけ待つ（最初から 1 秒待っていた頃は、ファイルを開いた直後や重い処理を外した後の戻りが毎回 1 秒遅れた）
+    if (presentLoweredAtNs_ > 0 && now - presentLoweredAtNs_ < std::max(presentLowerWaitNs_, kLowerWaitMinNs))
+        presentLowerWaitNs_ = std::clamp(presentLowerWaitNs_ * 2, kLowerWaitMinNs, kLowerWaitMaxNs);
     presentLoweredAtNs_ = 0;
 }
 
@@ -1325,7 +1404,7 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
     const double expand = std::max(0.0, expandMs_.percentile(0.9, 8));   // 圧縮転送でなければ 0（ログだけ）
     const double draw = engine_ ? std::max(0.0, engine_->renderGpuMs()) : 0.0;
     const double cycUp  = engine_ ? engine_->frameCycleMs(0.9) : -1.0;    // 上げる: 9 割の値（ほかの測り値と同じ）
-    const double cycMax = engine_ ? engine_->frameCycleMs(1.0) : -1.0;    // 下げる: 最大
+    const double cycMax = engine_ ? engine_->frameCycleRecentMaxMs() : -1.0;   // 下げる: 直近 16 枚の最大
     const double perMs = perNs / 1e6;
     // 上限は置かない（1 コマに要る時間は 200ms で頭打ち）。以前は 6 で止めていて、240Hz で 1 コマ約 35ms の処理（要るのは 9）が
     //   6 vblank ごとの予定のまま処理が重なり、表示が 9〜16 vblank ごとにばらついて 24fps だった。モニターの周期が短いほど N は大きくなる
@@ -1344,13 +1423,14 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
                    .arg(conv, 0, 'f', 2).arg(draw, 0, 'f', 2).arg(expand, 0, 'f', 2);
     }
     // 下げた後、待った長さだけ上げずに済んだ: 境目ではなかったので待つ長さを初めに戻す
-    if (presentLoweredAtNs_ > 0 && now - presentLoweredAtNs_ >= presentLowerWaitNs_) {
-        presentLowerWaitNs_ = kLowerWaitMinNs;
+    if (presentLoweredAtNs_ > 0 && now - presentLoweredAtNs_ >= std::max(presentLowerWaitNs_, kLowerWaitMinNs)) {
+        presentLowerWaitNs_ = 0;
         presentLoweredAtNs_ = 0;
     }
     const int n = presentEveryN_;
     // 1 コマの GPU の仕事 ＋ 描画: 順番待ちを含まない（GPU で動いていた時間だけ）ので、要る間隔の下限
-    const int floorN = conv > 0 ? vblanksFor(conv + draw) : 1;
+    const double convMed = engine_ ? engine_->gpuWorkMedianMs() : -1.0;
+    const int floorN = convMed > 0 ? vblanksFor(convMed + draw) : 1;
     if (needUp > n) {
         // 上げる先: 1 つ上か、下限のうち大きい方。1 コマに要る時間は今の間隔で測った値で、今の間隔が足りないと順番待ちが
         //   積み重なって長く出る（240Hz・16K の 4 倍速で、1 vblank ごとの間に 12.7ms と出て 1 → 4 に上げ、2 に戻るまで約 2 秒
@@ -1372,7 +1452,7 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
         const bool trial = presentMissRaised_ && !bigDrop && !workChanged_;
         // 1 コマの仕事が変わった直後（測り直した値で決める）は待たない。待つのは境目の揺れを避けるためで、仕事が変わったのは
         //   理由のはっきりした変化
-        const qint64 wait = workChanged_ ? 0 : bigDrop ? kLowerWaitMinNs : presentLowerWaitNs_;
+        const qint64 wait = workChanged_ ? 0 : bigDrop ? std::min(presentLowerWaitNs_, kLowerWaitMinNs) : presentLowerWaitNs_;
         const int target = trial ? n - 1 : needDown;
         if (presentLowerSinceNs_ == 0 && wait > 0) {
             presentLowerSinceNs_ = now;

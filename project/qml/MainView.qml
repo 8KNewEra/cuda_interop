@@ -78,16 +78,21 @@ Page {
     }
 
     // 再生系のショートカット。ダイアログ表示中・重い処理中は止める（canOperate）
-    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: win.canOperate && player.fileOpen; onActivated: player.togglePlay() }
-    Shortcut { sequence: "F11";   context: Qt.ApplicationShortcut; enabled: win.canOperate; onActivated: win.toggleFullscreenVideo() }
+    //   context は既定の Qt.WindowShortcut のまま（ApplicationShortcut にしない）: この QML の窓は見えない QQuickWindow
+    //   （QQuickRenderControl で PresentHost に描く）で、Qt Quick Controls の判定は ApplicationShortcut を「その item の窓が
+    //   見えているか」で決め、見える窓（renderWindow）に置き換えないので、見えない窓の ApplicationShortcut は一度も効かない
+    //   （F11 / Esc / Space / Ctrl+Shift+P が効かなかった。2026-11-29）。WindowShortcut は見える窓に置き換えて、その窓が
+    //   アクティブかで決める
+    Shortcut { sequence: "Space"; enabled: win.canOperate && player.fileOpen; onActivated: player.togglePlay() }
+    Shortcut { sequence: "F11";   enabled: win.canOperate; onActivated: win.toggleFullscreenVideo() }
     Shortcut {
-        sequence: "Esc"; context: Qt.ApplicationShortcut
+        sequence: "Esc"
         enabled: win.fullscreenVideo
         onActivated: win.toggleFullscreenVideo()
     }
     Shortcut { sequence: "Ctrl+I"; enabled: win.canOperate && player.fileOpen; onActivated: player.showProperties() }
     // 性能 HUD（映像の左下。処理段ごとの時間）。全画面中も使える
-    Shortcut { sequence: "Ctrl+Shift+P"; context: Qt.ApplicationShortcut; enabled: !win.modalOpen; onActivated: player.perfVisible = !player.perfVisible }
+    Shortcut { sequence: "Ctrl+Shift+P"; enabled: !win.modalOpen; onActivated: player.perfVisible = !player.perfVisible }
     Shortcut { sequences: [StandardKey.Open]; enabled: win.canOperate && player.ready; onActivated: player.openFileDialog() }
 
     // ---- エンコード設定（再生画面の上に重ねる）----

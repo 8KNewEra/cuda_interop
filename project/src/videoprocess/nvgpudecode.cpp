@@ -535,8 +535,12 @@ void nvgpudecode::get_decode_image(){
 // ==============================================================
 nvgpudecode::~nvgpudecode()
 {
+    // 計測（診断）: 片付けの内訳。ファイルの切り替えで GUI スレッドが止まる理由を調べる（2026-11-30）
+    QElapsedTimer t;
+    t.start();
     clear_pending();
-    release_remote();
+    const double pendingMs = t.nsecsElapsed() / 1e6;
+    release_remote(pendingMs);
 }
 
 // ==============================================================
@@ -872,9 +876,18 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
     return true;
 }
 
-void nvgpudecode::release_remote()
+void nvgpudecode::release_remote(double pendingMs)
 {
+    QElapsedTimer t;
+    t.start();
+    QStringList parts;
+    parts << QString("保留パケット %1ms").arg(pendingMs, 0, 'f', 1);
+    auto markNs = [&](const char* name, QElapsedTimer& tt) {
+        parts << QString("%1 %2ms").arg(name).arg(tt.nsecsElapsed() / 1e6, 0, 'f', 1);
+        tt.restart();
+    };
     codecs_.clear();   // 中で各 GPU を待ってから解放する
+    markNs("圧縮転送の解放", t);
     for (auto& [g, r] : remote_) {
         cudaSetDevice(g);
         cudaDeviceSynchronize();
@@ -884,6 +897,7 @@ void nvgpudecode::release_remote()
         }
     }
     remote_.clear();
+    markNs("別 GPU の同期・イベント", t);
     cudaSetDevice(g_openglDeviceID);
     if (xfer_stream_) { cudaStreamSynchronize(xfer_stream_); cudaStreamDestroy(xfer_stream_); xfer_stream_ = nullptr; }
     for (int s = 0; s < kStage; s++) {
@@ -891,16 +905,23 @@ void nvgpudecode::release_remote()
         if (h2d_ev_[s])   { cudaEventDestroy(h2d_ev_[s]);   h2d_ev_[s] = nullptr; }
     }
     remote_init_ = false;
+    markNs("転送のストリーム", t);
     for (VideoDecorder& d : vd) {
         for (uint8_t* p : d.r_y)  if (p) cudaFree(p);
         for (uint8_t* p : d.r_uv) if (p) cudaFree(p);
+    }
+    markNs("転送先（cudaFree）", t);
+    for (VideoDecorder& d : vd) {
         for (uint8_t* p : d.h_y)  if (p) cudaFreeHost(p);
         for (uint8_t* p : d.h_uv) if (p) cudaFreeHost(p);
         d.r_y.clear(); d.r_uv.clear(); d.h_y.clear(); d.h_uv.clear();
     }
+    markNs("中継（cudaFreeHost）", t);
     // デコーダ（codec_ctx）も参照を持っているので、ここで外しても先には壊れない
     for (auto& [g, ctx] : remote_ctx_) if (ctx) av_buffer_unref(&ctx);
     remote_ctx_.clear();
+    markNs("別 GPU のデバイスコンテキスト", t);
+    qDebug().noquote() << "[nvgpudecode] 片付け（デコードスレッド）: " + parts.join("・");
 }
 
 

@@ -1,6 +1,7 @@
 #include "src/qmlui/videoengine.h"
 #include "src/qmlui/tonecurve.h"
 
+#include <QStringList>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
@@ -124,6 +125,7 @@ VideoEngine::~VideoEngine()
     if (d_cudaScreenshot) { cudaFree(d_cudaScreenshot); d_cudaScreenshot = nullptr; }
 
     if (drawDoneWaiter_) drawDoneWaiter_->stop();   // 待っているフェンスを消してから（共有のコンテキストが先に消えないように）
+    if (slotMaker_) slotMaker_->stop();             // 作っている途中の組を作り終えてから（届いていない分は終了と一緒に消える）
     if (current) {
         {
             QMutexLocker lock(&fenceMutex_);
@@ -400,6 +402,14 @@ bool VideoEngine::initialize()
     drawDoneWaiter_ = new DrawDoneWaiter(this);
     if (drawDoneWaiter_->start(ctx_))
         connect(drawDoneWaiter_, &DrawDoneWaiter::done, this, &VideoEngine::onDrawDone, Qt::QueuedConnection);
+    // 処理済みのコマの組（1 組 1〜2 GB のテクスチャ）を作る専用のスレッド（作れなければ GUI スレッドで作る）
+    {
+        int dev = 0;
+        cudaGetDevice(&dev);
+        slotMaker_ = new SlotMaker(this);
+        if (slotMaker_->start(ctx_, dev))
+            connect(slotMaker_, &SlotMaker::made, this, &VideoEngine::onSlotMade, Qt::QueuedConnection);
+    }
 
     fpsTimer.start();
     initialize_completed_flag = true;
@@ -990,14 +1000,30 @@ void VideoEngine::upload(const VideoFrame& Frame)
     const int want_w = VideoInfo.width  * VideoInfo.width_scale;
     const int want_h = VideoInfo.height * VideoInfo.height_scale;
     const bool want16 = wantsRgba16(Frame);
+    // 診断: ファイルを開いて最初のコマ（作り直しのある upload）の CPU の時間の内訳をログに出す。
+    //   この upload は GUI スレッドを 1〜1.6 秒止めていた（16K。8bit → 10bit のファイルを開いたとき 1.57 秒。2026-11-29）
+    const bool ff = want_w != width_ || want_h != height_ || want16 != rgba16_ || !ringDecided_;
+    const qint64 ffStart = mono_now_ns();
+    qint64 ffLast = ffStart;
+    QStringList ffParts;
+    auto ffMark = [&](const QString& name) {
+        if (!ff) return;
+        const qint64 t = mono_now_ns();
+        ffParts << QString("%1 %2ms").arg(name).arg((t - ffLast) / 1e6, 0, 'f', 1);
+        ffLast = t;
+    };
     if (want_w != width_ || want_h != height_ || want16 != rgba16_) {
         if (want16 != rgba16_)
             qDebug() << "[VideoEngine] 処理経路:" << (want16 ? "10bit（RGBA16）" : "8bit（RGBA8）");
         rgba16_ = want16;
         initCudaTexture(want_w, want_h);
+        ffMark("入力テクスチャ");
         initCudaScreenshot(want_w, want_h);
+        ffMark("保存用");
         setShaderUniform(want_w, want_h);
+        ffMark("シェーダ");
         initCudaHist();
+        ffMark("ヒストグラム");
         width_  = want_w;
         height_ = want_h;
         frame_valid_ = false;
@@ -1007,7 +1033,11 @@ void VideoEngine::upload(const VideoFrame& Frame)
     }
 
     // 組の数はファイルを開いて最初のコマで決める（デコーダの枠などを確保した後の空きメモリで。videoengine_ring.cpp）
-    if (!ringDecided_) rebuildRing(want_w, want_h);
+    if (!ringDecided_) {
+        rebuildRing(want_w, want_h);
+        ffMark(QString("組（消した %1 組 %2ms・別のスレッドに頼んだ %3 組 %4ms）").arg(ringFreedLast_).arg(ringFreeMsLast_, 0, 'f', 1)
+                   .arg(ringMadeLast_).arg(ringMakeMsLast_, 0, 'f', 1));
+    }
 
     FrameNo = Frame.FrameNo;
 
@@ -1040,11 +1070,13 @@ void VideoEngine::upload(const VideoFrame& Frame)
     } else {
         upWaitMs_ = 0;
     }
+    ffMark("前のコマの GPU 待ち");
 
     cudaArray_t array;
     const qint64 tm = mono_now_ns();
     cudaError_t err = cudaGraphicsMapResources(1, &cudaResource1, interop_stream);
     upMapMs_ = (mono_now_ns() - tm) / 1e6;        // 計測（CSV の up_map_ms）: 入力テクスチャの map（GL の完了を待つ）
+    ffMark("map");
     if (err != cudaSuccess) {
         qDebug() << "cudaGraphicsMapResources error:" << cudaGetErrorString(err);
         return;
@@ -1090,6 +1122,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
                 qWarning() << "[VideoEngine] 詰めたタイルの解凍に失敗 FrameNo =" << Frame.FrameNo;
             cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->expandNs.store(mono_now_ns()); }, hs);
         }
+        ffMark("解凍を積む");
 
         perf_.convertBegin(interop_stream);   // 変換カーネルの時間（デコード完了待ちの後から測る）
         if (Frame.src_mode == SRC_NV12_TILE)
@@ -1097,6 +1130,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
         else
             yuvToSurface(Frame, surf);
         perf_.convertEnd(interop_stream);
+        ffMark("変換を積む");
         // デコーダへ「このコマのタイルを読み終えた」（リングの枠を使い回してよい）
         if (Frame.consumed) cudaEventRecord(Frame.consumed, interop_stream);
         cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->convNs.store(mono_now_ns()); }, hs);
@@ -1113,6 +1147,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     cudaEventRecord(frameDone[fdIdx], interop_stream);
     frameDoneValid[fdIdx] = true;
     frameDoneNo = (fdIdx + 1) % kMaxFramesInFlight;
+    ffMark("unmap");
 
     {
         const qint64 tf = mono_now_ns();
@@ -1124,6 +1159,10 @@ void VideoEngine::upload(const VideoFrame& Frame)
             sh.upTotalMs = (mono_now_ns() - pendingStartNs) / 1e6;
         }
     }
+    ffMark("処理（FBO_Rendering）");
+    if (ff)
+        qDebug().noquote() << QString("[VideoEngine] 最初のコマの upload（CPU）: 計 %1ms = %2")
+                              .arg((mono_now_ns() - ffStart) / 1e6, 0, 'f', 1).arg(ffParts.join("・"));
     perf_.frameEnd();
     // upload にかかった CPU の時間（表示のペースが「今から間に合う vblank」を見積もる）
     {

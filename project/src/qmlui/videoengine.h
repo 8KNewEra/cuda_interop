@@ -43,6 +43,7 @@
 //   syncFront はその sync より前には表に入れない（docs/DECODE_CORE.md 3.6）
 // ==============================================================
 
+#include "src/qmlui/slotmaker.h"
 #include "src/videoprocess/save_encode.h"
 #include "src/imageprocess/cuda_imageprocess.h"
 #include "src/main/__global__.h"
@@ -188,7 +189,7 @@ public:
     //     その前に upload すると、次のコマの変換・処理がそのコマの描画の前に GPU で走る（拍が GUI に届く前に、データが揃った
     //     見直し・裏が空いた知らせから upload したコマが、描画の GPU が遅れたコマ（B）の 99% だった。2026-11-29）
     bool   drawPending() const { return awaitingPresent_ || (heartbeat_ && !ready_.empty()); }
-    bool   backFree() const { return fbo != 0 || !spare_.empty() || slotsMade_ < ringSize_; }
+    bool   backFree() const { return fbo != 0 || !spare_.empty() || slotsMade_ + slotsPending_ < ringSize_; }
     int    ringSize() const { return ringSize_; }       // 組の数（2〜4。ファイルを開いたときに決める）
     int    readyCount() const { return int(ready_.size()); }   // 処理済みで表を待つコマの数
     static int  procBands();       // 診断 CUDA_VIEWER_PROC_BANDS
@@ -221,6 +222,9 @@ public:
     // 1 コマの GPU の仕事の時間（ms。変換＋GL の処理。待ち時間を含まない。直近 32 枚の 9 割の値。測れていなければ -1）。
     //   表示の間隔（何 vblank ごとに出すか。PlayerController::presentEveryVblanks）はこれと renderGpuMs で決める
     double gpuWorkMs() const { return gpuWork_.percentile(0.9, 8); }
+    // 同じく中央値（表示の間隔の下限に使う。下限は外れ値で上げない: ファイルを開いた直後の 1 枚目は処理済みのコマの組を
+    //   作るぶん重く（16K 10bit で約 34ms、落ち着くと約 7ms）、9 割の値だと 8 枚のうち 1 枚で 60Hz の 1 → 3 に上げていた）
+    double gpuWorkMedianMs() const { return gpuWork_.percentile(0.5, 8); }
     // 1 回の描画（UI と映像を画面へ）の GPU の時間（ms。直近 64 回の 9 割の値。測れていなければ -1）。vblank ごとに掛かる
     double renderGpuMs() const { return renderGpu_.percentile(0.9, 8); }
     // 処理に要る時間（ms）: upload を始めてから、そのコマの GPU の処理が終わるまで（順番待ちを含む）。画面に出たコマの直近 64 枚の
@@ -232,6 +236,10 @@ public:
     //   表示の間隔 N は、これが N 周期に収まる一番小さい数（PlayerController::presentEveryVblanks）。
     //   p = 0.9（上げる）・1.0 = 最大（下げる）。画面に出たコマの直近 64 枚。測れていなければ -1
     double frameCycleMs(double p) const { return frameCycle_.percentile(p, 16); }
+    // 直近 16 枚の最大（下げてよいかを見る。直近 64 枚の最大で見ていた頃は、ファイルを開いた直後の重いコマ（デコーダが枠を
+    //   埋めて転送が混む間。60Hz・16K 10bit で 1 コマ約 20ms、落ち着くと約 10ms）が 2 vblank ごとの 64 枚分（約 2 秒）残り、
+    //   1 vblank ごとに戻るまで 3 秒かかった。2026-11-29）
+    double frameCycleRecentMaxMs() const { return frameCycle_.recentMax(16, 16); }
     // 1 コマに要る時間を測り直す（表示の間隔を変えた: 前の間隔で測った値は、その間隔の順番待ちを含むので使わない）。
     //   変える前に upload したコマ（前の間隔の予定で処理した分）も数えない
     void   restartFrameCycle() { frameCycle_.clear(); ++cycleEpoch_; }
@@ -533,6 +541,9 @@ private:
     std::vector<GLsync> deadFences_;               // 捨てたフェンス（engine のコンテキストで消す。deleteDeadFences）
     int    ringSize_ = 2;                          // 組の数（decideRingSize）
     int    slotsMade_ = 0;                         // 今ある組の数（表・処理済み・裏・空きの合計）
+    // 診断: 最後の rebuildRing で作った・消した組の数と時間（最初のコマの upload の内訳のログ）
+    int    ringMadeLast_ = 0, ringFreedLast_ = 0;
+    double ringMakeMsLast_ = 0, ringFreeMsLast_ = 0;
     // 裏の状態（fbo などのメンバが指す組）
     int    backW_ = 0, backH_ = 0; bool backRgba16_ = false;   // fbo / tempfbo を作ったときの大きさ・形式
     bool   backHistValid_ = false;     // 裏のヒストグラムのプロットがこのコマのものか
@@ -541,7 +552,14 @@ private:
     // 輪の操作（videoengine_ring.cpp。engine のコンテキストで。syncFront だけは描画の sync）
     Slot   takeBack();                             // 裏の組をメンバから外して返す（メンバは空になる）
     void   putBack(const Slot& s);                 // 組を裏にする（メンバへ）
-    bool   createSlot(Slot& s, int width, int height);   // fbo / tempfbo と CUDA の登録を作る
+    bool   createSlot(Slot& s, int width, int height);   // fbo / tempfbo と CUDA の登録を作る（GUI スレッドで。SlotMaker が無いとき）
+    // 組を n 個頼む（SlotMaker が別スレッドで作り、onSlotMade で受け取る。SlotMaker が無ければここで作る）
+    void   requestSlots(int n, int width, int height);
+    void   onSlotMade(const SlotMaker::Made& m);    // 別スレッドで作った組を受け取る（FBO はここで作る）
+    void   discardMade(const SlotMaker::Made& m);   // 要らなくなった組（大きさ・形式が変わった）を消す
+    void   takeSpareToBack();                       // 空きの組を裏にする（acquireBack）
+    SlotMaker* slotMaker_ = nullptr;                // 組のテクスチャを作る専用のスレッド
+    int    slotsPending_ = 0;                       // 頼んでまだ受け取っていない組の数
     void   destroySlot(Slot& s);                   // 組を消す（GL の名前は描画が読み終えてから: retireGl）
     bool   acquireBack();                          // 書く組を用意する（裏 → 空き → 新しく作る → 一番古い処理済みを上書き）
     void   commitBack(qint64 releaseAtNs, quint64 releaseAtGen);   // 書き終えた裏を処理済みへ
