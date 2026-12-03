@@ -16,6 +16,7 @@
 #include "src/qmlui/draworderfence.h"
 #include "src/qmlui/guiactivity.h"
 #include "src/main/gpuworklog.h"
+#include "src/main/renderdebug.h"
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -34,11 +35,7 @@
 #include <utility>
 #include <thread>
 #include <gpuimg/gpuimg.hpp>
-#include <QLoggingCategory>
 #include <QKeyEvent>
-
-// 診断: 拍・入れ替えの記録（QT_LOGGING_RULES="cuda.pacing=true"。qt.scenegraph.renderloop と並べて読む）
-Q_LOGGING_CATEGORY(lcPacing, "cuda.pacing", QtWarningMsg)
 
 VideoEngine* VideoEngine::s_instance = nullptr;
 
@@ -188,7 +185,6 @@ VideoEngine::~VideoEngine()
     CUDA_IMG_Proc = nullptr;
 
     if (s_instance == this) s_instance = nullptr;
-    qDebug() << "VideoEngine: Destructor called";
 }
 
 bool VideoEngine::makeCurrent()
@@ -239,7 +235,7 @@ bool VideoEngine::initialize()
                    << ctx_->format();
         return false;
     }
-    qDebug() << "[VideoEngine] GL context:" << ctx_->format();
+    RENDER_LOG << "[VideoEngine] GL context:" << ctx_->format();
 
     // === 頂点データ（GLWidget と同じ）===
     static const float vertices[] = {
@@ -537,7 +533,6 @@ void VideoEngine::noteBeforeRendering(QQuickWindow* w)
 //   画面に入った後に置くと、フェンスが次の vblank まで終わらず engine が待たされる（3.1 の経緯）ので使わない
 void VideoEngine::noteAfterRendering(QQuickWindow* w)
 {
-    qCDebug(lcPacing) << "afterRendering gen" << syncGen_.load();
     afterRenderNs_.store(mono_now_ns());
     QOpenGLContext* cur = QOpenGLContext::currentContext();
     if (!cur || cur == ctx_) return;
@@ -560,19 +555,6 @@ void VideoEngine::noteAfterRendering(QQuickWindow* w)
         }
     }
     if (w) w->endExternalCommands();
-}
-
-// 診断: CUDA_VIEWER_PROC_BANDS=N（2..64）でフィルタのパスを N 本の帯に分けて描く（FBO_Rendering）。最後のリファクタで外すか本実装にする
-int VideoEngine::procBands()
-{
-    static const int bands = [] {
-        bool ok = false;
-        const int v = qEnvironmentVariableIntValue("CUDA_VIEWER_PROC_BANDS", &ok);
-        const int k = ok ? std::clamp(v, 1, 64) : 1;
-        if (k > 1) qDebug() << "[diag] CUDA_VIEWER_PROC_BANDS=" << k << ": フィルタのパスを帯に分けて描く";
-        return k;
-    }();
-    return bands;
 }
 
 // engine の処理の GPU の時刻（計測）を読む。serial より古いもの（画面に出なかったコマ）は捨てる。GUI スレッド・engine のコンテキスト
@@ -662,7 +644,6 @@ void VideoEngine::recordShownFrame()
         ++releaseRenders_;
         QMetaObject::invokeMethod(this, [this] { continueRelease(); }, Qt::QueuedConnection);
     }
-    qCDebug(lcPacing) << "frameShown gen" << syncGen_.load();
 
     // 計測は GUI スレッドで（front_ を書くのは sync だけなので、ここで読んでよい）
     const qint64 now   = mono_now_ns();
@@ -686,7 +667,6 @@ void VideoEngine::kickPresent()
 {
     if (ready_.empty() && !heartbeat_) return;
     emit presentRequested();   // 映像とヒストグラムの item が update()（同期の接続）
-    qCDebug(lcPacing) << "kick begin gen" << syncGen_.load() << "ready" << ready_.size() << "deferredUI" << deferredUpdate_;
     if (presentWindow_) {
         inKick_ = true;
         deferredUpdate_ = false;   // この sync で UI の変更もまとめて描く
@@ -700,7 +680,6 @@ void VideoEngine::kickPresent()
         kickSumMs_ += ms;
         if (ms > kickMaxMs_) kickMaxMs_ = ms;
         inKick_ = false;
-        qCDebug(lcPacing) << "kick end gen" << syncGen_.load() << "blocked ms" << ms;
     }
 }
 
@@ -722,16 +701,15 @@ void VideoEngine::setHeartbeat(bool on)
 
 bool VideoEngine::eventFilter(QObject* obj, QEvent* ev)
 {
-    // 診断: Ctrl+Shift+M でログに印（ちらついた瞬間を記録と突き合わせる。CUDA_VIEWER_LOG_FILE と一緒に使う）
-    if (obj == presentWindow_ && ev->type() == QEvent::KeyPress) {
+    // 診断: Ctrl+Shift+M でログに印（RENDER_DEBUG=1 のとき。記録と突き合わせる）
+    if (RenderDebug::enabled() && obj == presentWindow_ && ev->type() == QEvent::KeyPress) {
         const auto* ke = static_cast<QKeyEvent*>(ev);
         if (ke->key() == Qt::Key_M && (ke->modifiers() & Qt::ControlModifier) && (ke->modifiers() & Qt::ShiftModifier)) {
-            qDebug().noquote() << QString("[mark] 印（t_ms = %1）").arg(logT0Ns_ > 0 ? (mono_now_ns() - logT0Ns_) / 1e6 : -1.0, 0, 'f', 1);
+            RENDER_LOG << QString("[mark] 印（t_ms = %1）").arg(logT0Ns_ > 0 ? (mono_now_ns() - logT0Ns_) / 1e6 : -1.0, 0, 'f', 1);
             return true;
         }
     }
     if (obj == presentWindow_ && ev->type() == QEvent::UpdateRequest && heartbeat_ && !inKick_) {
-        qCDebug(lcPacing) << "UpdateRequest held";
         deferredUpdate_ = true;            // 次の拍で描く
         return true;
     }
@@ -857,7 +835,7 @@ void VideoEngine::attachDrawOrder(DrawOrderFence* fence)
     }
     drawOrder_ = fence;
     drawOrderSem_ = sem;
-    qDebug() << "[VideoEngine] 描画の順番: GPU で決める（描画の後の合図を次のコマの CUDA が待つ。D3D12 の共有フェンス）";
+    RENDER_LOG << "[VideoEngine] 描画の順番: GPU で決める（描画の後の合図を次のコマの CUDA が待つ。D3D12 の共有フェンス）";
 }
 
 void VideoEngine::detachDrawOrder()
@@ -1002,7 +980,7 @@ int VideoEngine::displayStreamPriority()
     const bool off = qEnvironmentVariable("CUDA_VIEWER_DISPLAY_PRIO").trimmed() == "0";
     if (!off && cudaDeviceGetStreamPriorityRange(&least, &greatest) == cudaSuccess) displayPrio_ = greatest;
     else displayPrio_ = 0;
-    qDebug().noquote() << QString("[VideoEngine] 表示のストリームの優先度: %1（範囲 %2..%3%4）")
+    RENDER_LOG << QString("[VideoEngine] 表示のストリームの優先度: %1（範囲 %2..%3%4）")
                           .arg(displayPrio_).arg(least).arg(greatest).arg(off ? "、CUDA_VIEWER_DISPLAY_PRIO=0 で既定" : "");
     return displayPrio_;
 }
@@ -1013,7 +991,7 @@ void VideoEngine::setInteropNonBlocking(bool nb)
     if (interop_stream) { cudaStreamSynchronize(interop_stream); cudaStreamDestroy(interop_stream); interop_stream = nullptr; }
     cudaStreamCreateWithPriority(&interop_stream, nb ? cudaStreamNonBlocking : cudaStreamDefault, displayStreamPriority());
     interopNonBlocking_ = nb;
-    qDebug().noquote() << QString("[VideoEngine] 変換のストリーム: %1")
+    RENDER_LOG << QString("[VideoEngine] 変換のストリーム: %1")
                           .arg(nb ? "non-blocking（デコード完了をイベントで待ち、枠の使い回しはデコーダが待つ）"
                                   : "blocking（CUDA の既定ストリームと同期する。保険）");
 }
@@ -1032,31 +1010,15 @@ void VideoEngine::upload(const VideoFrame& Frame)
     const int want_w = VideoInfo.width  * VideoInfo.width_scale;
     const int want_h = VideoInfo.height * VideoInfo.height_scale;
     const bool want16 = wantsRgba16(Frame);
-    // 診断: ファイルを開いて最初のコマ（作り直しのある upload）の CPU の時間の内訳をログに出す。
-    //   この upload は GUI スレッドを 1〜1.6 秒止めていた（16K。8bit → 10bit のファイルを開いたとき 1.57 秒。2026-11-29）
-    const bool ff = want_w != width_ || want_h != height_ || want16 != rgba16_ || !ringDecided_ || forceInputReinit_;
-    const qint64 ffStart = mono_now_ns();
-    qint64 ffLast = ffStart;
-    QStringList ffParts;
-    auto ffMark = [&](const QString& name) {
-        if (!ff) return;
-        const qint64 t = mono_now_ns();
-        ffParts << QString("%1 %2ms").arg(name).arg((t - ffLast) / 1e6, 0, 'f', 1);
-        ffLast = t;
-    };
     if (want_w != width_ || want_h != height_ || want16 != rgba16_ || forceInputReinit_) {
         forceInputReinit_ = false;   // ファイルの後始末の後は同じ大きさでも作り直す（どのファイルも同じ手順で始める）
         if (want16 != rgba16_)
-            qDebug() << "[VideoEngine] 処理経路:" << (want16 ? "10bit（RGBA16）" : "8bit（RGBA8）");
+            RENDER_LOG << "[VideoEngine] 処理経路:" << (want16 ? "10bit（RGBA16）" : "8bit（RGBA8）");
         rgba16_ = want16;
         initCudaTexture(want_w, want_h);
-        ffMark("入力テクスチャ");
         initCudaScreenshot(want_w, want_h);
-        ffMark("保存用");
         setShaderUniform(want_w, want_h);
-        ffMark("シェーダ");
         initCudaHist();
-        ffMark("ヒストグラム");
         width_  = want_w;
         height_ = want_h;
         frame_valid_ = false;
@@ -1068,20 +1030,18 @@ void VideoEngine::upload(const VideoFrame& Frame)
     // 組の数はファイルを開いて最初のコマで決める（デコーダの枠などを確保した後の空きメモリで。videoengine_ring.cpp）
     if (!ringDecided_) {
         rebuildRing(want_w, want_h);
-        ffMark(QString("組（消した %1 組 %2ms・別のスレッドに頼んだ %3 組 %4ms）").arg(ringFreedLast_).arg(ringFreeMsLast_, 0, 'f', 1)
-                   .arg(ringMadeLast_).arg(ringMakeMsLast_, 0, 'f', 1));
     }
 
     FrameNo = Frame.FrameNo;
 
     if (Frame.src_mode == SRC_NV12_TILE) {
         if (Frame.tile_count <= 0 || !Frame.d_y[0]) {
-            qDebug() << "入力データがNULLです(NV12 tile)";
+            qWarning() << "入力データがNULLです(NV12 tile)";
             return;
         }
     } else if (Frame.src_mode == SRC_YUV_PLANE) {
         if (Frame.plane_format == YUVFMT_NONE || !Frame.d_plane[0]) {
-            qDebug() << "入力データがNULLです(YUV plane) fmt=" << Frame.plane_format;
+            qWarning() << "入力データがNULLです(YUV plane) fmt=" << Frame.plane_format;
             return;
         }
     } else {
@@ -1103,20 +1063,18 @@ void VideoEngine::upload(const VideoFrame& Frame)
     } else {
         upWaitMs_ = 0;
     }
-    ffMark("前のコマの GPU 待ち");
 
     cudaArray_t array;
     const qint64 tm = mono_now_ns();
     cudaError_t err = cudaGraphicsMapResources(1, &cudaResource1, interop_stream);
     upMapMs_ = (mono_now_ns() - tm) / 1e6;        // 計測（CSV の up_map_ms）: 入力テクスチャの map（GL の完了を待つ）
-    ffMark("map");
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsMapResources error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsMapResources error:" << cudaGetErrorString(err);
         return;
     }
     err = cudaGraphicsSubResourceGetMappedArray(&array, cudaResource1, 0, 0);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsSubResourceGetMappedArray error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsSubResourceGetMappedArray error:" << cudaGetErrorString(err);
         cudaGraphicsUnmapResources(1, &cudaResource1, interop_stream);
         return;
     }
@@ -1155,7 +1113,6 @@ void VideoEngine::upload(const VideoFrame& Frame)
                 qWarning() << "[VideoEngine] 詰めたタイルの解凍に失敗 FrameNo =" << Frame.FrameNo;
             cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->expandNs.store(mono_now_ns()); }, hs);
         }
-        ffMark("解凍を積む");
 
         perf_.convertBegin(interop_stream);   // 変換カーネルの時間（デコード完了待ちの後から測る）
         if (Frame.src_mode == SRC_NV12_TILE)
@@ -1163,7 +1120,6 @@ void VideoEngine::upload(const VideoFrame& Frame)
         else
             yuvToSurface(Frame, surf);
         perf_.convertEnd(interop_stream);
-        ffMark("変換を積む");
         // デコーダへ「このコマのタイルを読み終えた」（リングの枠を使い回してよい）
         if (Frame.consumed) cudaEventRecord(Frame.consumed, interop_stream);
         cudaLaunchHostFunc(interop_stream, [](void* p) { static_cast<HostStamp*>(p)->convNs.store(mono_now_ns()); }, hs);
@@ -1173,14 +1129,13 @@ void VideoEngine::upload(const VideoFrame& Frame)
 
     err = cudaGraphicsUnmapResources(1, &cudaResource1, interop_stream);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsUnmapResources error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsUnmapResources error:" << cudaGetErrorString(err);
         return;
     }
 
     cudaEventRecord(frameDone[fdIdx], interop_stream);
     frameDoneValid[fdIdx] = true;
     frameDoneNo = (fdIdx + 1) % kMaxFramesInFlight;
-    ffMark("unmap");
 
     {
         const qint64 tf = mono_now_ns();
@@ -1192,10 +1147,6 @@ void VideoEngine::upload(const VideoFrame& Frame)
             sh.upTotalMs = (mono_now_ns() - pendingStartNs) / 1e6;
         }
     }
-    ffMark("処理（FBO_Rendering）");
-    if (ff)
-        qDebug().noquote() << QString("[VideoEngine] 最初のコマの upload（CPU）: 計 %1ms = %2")
-                              .arg((mono_now_ns() - ffStart) / 1e6, 0, 'f', 1).arg(ffParts.join("・"));
     perf_.frameEnd();
     // upload にかかった CPU の時間（表示のペースが「今から間に合う vblank」を見積もる）
     {
@@ -1330,21 +1281,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
         glUniform2f(passes[i]->loc_texelSize, 1.0f / width_, (i == 0 ? 1.0f : -1.0f) / height_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, srcTex);
-        if (const int nb = procBands(); nb > 1) {
-            // 診断 CUDA_VIEWER_PROC_BANDS=N: 上下 N 本の帯に分けて描き、帯ごとに GPU へ出す（glFlush）。1 つの大きな描画
-            //   （16K のガウシアン 9x9 で約 20ms）の間、ウィンドウの描画が GPU の順番待ちで vblank に遅れるのを、帯の切れ目で
-            //   割り込めるようにする狙い。結果は帯に分けない場合と同じ（パスの中の画素は互いに読まない）
-            glEnable(GL_SCISSOR_TEST);
-            for (int b = 0; b < nb; ++b) {
-                const int y0 = height_ * b / nb, y1 = height_ * (b + 1) / nb;
-                glScissor(0, y0, width_, y1 - y0);
-                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
-                glFlush();
-            }
-            glDisable(GL_SCISSOR_TEST);
-        } else {
-            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
-        }
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
         srcTex = toFbo ? fboTextureID : tempTextureID;
         toFbo  = !toFbo;
     }
@@ -1510,7 +1447,7 @@ void VideoEngine::logGridChange(int src, double perNs) const
     if (src == loggedGridSrc_ && (perNs <= 0 || std::abs(perNs - loggedGridPer_) < loggedGridPer_ * 0.02)) return;
     loggedGridSrc_ = src;
     loggedGridPer_ = perNs;
-    qDebug().noquote() << QString("[VideoEngine] vblank の時刻: %1、周期 %2ms（%3Hz）")
+    RENDER_LOG << QString("[VideoEngine] vblank の時刻: %1、周期 %2ms（%3Hz）")
                           .arg(src == 1 ? "ウィンドウのモニター（VblankClock）" : src == 0 ? "DWM（メインのモニター）" : "取れない")
                           .arg(perNs / 1e6, 0, 'f', 3).arg(perNs > 0 ? 1e9 / perNs : 0.0, 0, 'f', 2);
 }
@@ -1615,26 +1552,6 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
         //   データが揃うのを待たずに upload するので、データ待ちが入る（10bit で 22ms。それが 99 パーセンタイルに約 1 秒残り、
         //   毎回 2 sync 先に出して約 40 枚/秒になっていた。2026-12-03）
         const bool counted = steady_ && lastPresentNs_ >= 0 && painted.workEpoch == workEpoch_ && painted.releaseGen > 0;
-        if (startTraceUntilNs_ > 0 && mono_now_ns() < startTraceUntilNs_) {
-            // 計測（診断）: 再生を始めた直後の 1 コマごとの処理に要る時間の内訳（upload の始め → データが揃った → 変換が終わった →
-            //   GL の処理の始め → 終わり）。readySpan の 99 パーセンタイルが 1 周期を超えると、表示のペースが 2 sync 先に出す
-            double dataMs = -1, convMs = -1;
-            if (painted.upSeq > 0) {
-                const HostStamp& h = hostStamps_[painted.upSeq % kHostStamps];
-                if (h.seq.load() == painted.upSeq) {
-                    const qint64 rd = h.readyNs.load(), cv = h.convNs.load();
-                    if (rd > 0) dataMs = (rd - painted.uploadNs) / 1e6;
-                    if (cv > 0) convMs = (cv - painted.uploadNs) / 1e6;
-                }
-            }
-            const double procStartMs = procH.gpuStartNs > 0 ? (procH.gpuStartNs - painted.uploadNs) / 1e6 : -1;
-            qDebug().noquote() << QString("[start] +%1 ms コマ %2: 処理に要る時間 %3 ms%4（upload の始めから データが揃う %5・変換の終わり %6・"
-                                          "GL の処理の始め %7 ms）。今の 99 パーセンタイル %8 ms")
-                                      .arg((mono_now_ns() - startTraceBeginNs_) / 1e6, 0, 'f', 0).arg(painted.frameNo)
-                                      .arg(ms, 0, 'f', 2).arg(counted ? "" : "（数えない）")
-                                      .arg(dataMs, 0, 'f', 2).arg(convMs, 0, 'f', 2).arg(procStartMs, 0, 'f', 2)
-                                      .arg(readySpanMs() , 0, 'f', 2);
-        }
         if (counted) {
             readySpan_.add(ms);
             if (painted.releaseOffNs >= 0 && painted.cycleEpoch == cycleEpoch_) frameCycle_.add(std::min(painted.releaseOffNs / 1e6 + ms, 200.0));
@@ -1668,12 +1585,11 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     const int missCls = classifyMiss(intervalMs, painted);
     const double presSwapMax = swapMaxMsSince_, presGuiLag = swapToGuiMaxMs_;
 
-    // CSV（CUDA_VIEWER_PRESENT_LOG=<パス>。最初の表示で開く）
+    // 診断の CSV（RENDER_DEBUG=1。最初の表示で開く）
     if (!presentLogTried_) {
         presentLogTried_ = true;
-        // 前後の空白・タブは捨てる（Qt Creator の実行環境に貼ったときに末尾のタブが入り、開けなかったことがある）
-        const QString path = qEnvironmentVariable("CUDA_VIEWER_PRESENT_LOG").trimmed();
-        if (!path.isEmpty()) {
+        if (RenderDebug::enabled()) {
+            const QString path = RenderDebug::csvPath("render_frames.csv");
             presentLogFile_ = std::make_unique<QFile>(path);
             if (presentLogFile_->open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
                 presentLog_ = std::make_unique<QTextStream>(presentLogFile_.get());
@@ -1688,10 +1604,9 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
                                 "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms,gpu_work_ms,ready_span_ms,feedback,free_to_up_ms\n";
                 logT0Ns_ = now;
                 renderStampsOn_.store(true);
-                qDebug().noquote() << QString("[VideoEngine] 表示のログ: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
-                                      .arg(path).arg(now / 1e6, 0, 'f', 3);
+                qDebug().noquote() << QString("[RenderDebug] コマごとの記録: %1（t_ms の起点 %2 ms）").arg(path).arg(now / 1e6, 0, 'f', 3);
             } else {
-                qWarning() << "[VideoEngine] 表示のログを開けません:" << path;
+                qWarning() << "[RenderDebug] コマごとの記録を開けません:" << path;
                 presentLogFile_.reset();
             }
         }
@@ -2028,7 +1943,7 @@ void VideoEngine::initCudaScreenshot(int width, int height)
     // 1 画素 4 バイト（RGBA8）。10bit 経路は PNG / TIFF を 16bit で保存するので 8 バイト（RGBA16）
     cudaError_t err = cudaMallocPitch(&d_cudaScreenshot, &d_cudaScreenshotPitch, width * (rgba16_ ? 8 : 4), height);
     if (err != cudaSuccess) {
-        qDebug() << "cudaMallocPitch error:" << cudaGetErrorString(err);
+        qWarning() << "cudaMallocPitch error:" << cudaGetErrorString(err);
         d_cudaScreenshot = nullptr;
         d_cudaScreenshotPitch = 0;
     }
@@ -2040,7 +1955,7 @@ void VideoEngine::initCudaScreenshot(int width, int height)
     }
     err = cudaStreamCreateWithFlags(&screenshotStream, cudaStreamNonBlocking);
     if (err != cudaSuccess) {
-        qDebug() << "cudaStreamCreateWithFlags error:" << cudaGetErrorString(err);
+        qWarning() << "cudaStreamCreateWithFlags error:" << cudaGetErrorString(err);
         screenshotStream = nullptr;
     }
     // fbo の登録（cudaResource_screenshot）は組ごとに createSlot が作る
@@ -2290,7 +2205,7 @@ bool VideoEngine::createInputSurface(cudaArray_t array, cudaSurfaceObject_t& out
 
     cudaError_t err = cudaCreateSurfaceObject(&out, &resDesc);
     if (err != cudaSuccess) {
-        qDebug() << "cudaCreateSurfaceObject error:" << cudaGetErrorString(err);
+        qWarning() << "cudaCreateSurfaceObject error:" << cudaGetErrorString(err);
         out = 0;
         return false;
     }
@@ -2313,7 +2228,7 @@ bool VideoEngine::createArrayTexture(cudaArray_t array, cudaTextureObject_t& out
 
     cudaError_t err = cudaCreateTextureObject(&out, &resDesc, &texDesc, nullptr);
     if (err != cudaSuccess) {
-        qDebug() << "cudaCreateTextureObject(" << tag << ") error:" << cudaGetErrorString(err);
+        qWarning() << "cudaCreateTextureObject(" << tag << ") error:" << cudaGetErrorString(err);
         out = 0;
         return false;
     }
@@ -2326,7 +2241,7 @@ bool VideoEngine::createArrayTexture(cudaArray_t array, cudaTextureObject_t& out
 void VideoEngine::downloadToGLTexture_and_Encode(const VideoFrame& Frame)
 {
     if (!cudaResource2) {
-        qDebug() << "cudaResource2 is nullptr, can't map";
+        qWarning() << "cudaResource2 is nullptr, can't map";
         return;
     }
 
@@ -2335,13 +2250,13 @@ void VideoEngine::downloadToGLTexture_and_Encode(const VideoFrame& Frame)
     //   コマ数が進まないまま毎コマ同じ失敗を繰り返し、エンコードが終わらない
     cudaError_t err = cudaGraphicsMapResources(1, &cudaResource2, interop_stream);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsMapResources error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsMapResources error:" << cudaGetErrorString(err);
         abortEncode("FBO の受け渡し（map）", err);
         return;
     }
     err = cudaGraphicsSubResourceGetMappedArray(&array, cudaResource2, 0, 0);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsSubResourceGetMappedArray error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsSubResourceGetMappedArray error:" << cudaGetErrorString(err);
         cudaGraphicsUnmapResources(1, &cudaResource2, interop_stream);
         abortEncode("FBO の受け渡し（配列の取得）", err);
         return;
@@ -2377,7 +2292,7 @@ void VideoEngine::downloadToGLTexture_and_Encode(const VideoFrame& Frame)
 
     err = cudaGraphicsUnmapResources(1, &cudaResource2, interop_stream);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsUnmapResources error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsUnmapResources error:" << cudaGetErrorString(err);
         abortEncode("FBO の受け渡し（unmap）", err);
         return;
     }
@@ -2926,11 +2841,11 @@ void VideoEngine::getCudaDeviceIDFromOpenGL()
     int devices[8] = {};
     cudaError_t err = cudaGLGetDevices(&count, devices, 8, cudaGLDeviceListCurrentFrame);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGLGetDevices failed:" << cudaGetErrorString(err);
+        qWarning() << "cudaGLGetDevices failed:" << cudaGetErrorString(err);
         return;
     }
     if (count == 0 || devices[0] < 0) {
-        qDebug() << "No CUDA device associated with OpenGL context.";
+        qWarning() << "No CUDA device associated with OpenGL context.";
         return;
     }
 
@@ -2976,6 +2891,6 @@ void VideoEngine::getCudaDeviceIDFromOpenGL()
         }
     }
     if (!found) {
-        qDebug() << "[ERROR] OpenGL GPU match not found in g_GPUInfo:" << ogl.deviceName;
+        qWarning() << "[ERROR] OpenGL GPU match not found in g_GPUInfo:" << ogl.deviceName;
     }
 }

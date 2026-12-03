@@ -23,12 +23,10 @@
 #include <QElapsedTimer>
 #include <QList>
 #include <deque>
-#include <memory>
 #include <vector>
 #include "src/main/__global__.h"
 #include "src/qmlui/recentsamples.h"
 
-class GuiStallSampler;
 
 class VideoEngine;
 class decode_thread;
@@ -297,14 +295,6 @@ private:
     void    onEngineReleased();
     void    tryStartPending();                   // 後始末が全部終わっていれば、待っていたファイルを開く
     qint64  retireStartNs_ = 0;                  // 止めた時刻（ログ用）
-    // 計測（診断）: 片付けの間に GUI スレッドが塞がったか（5 ms おきのタイマーの間隔の最大と、そのとき塞いでいた印）
-    QTimer  retireProbe_;
-    qint64  retireProbeLastNs_ = 0;
-    qint64  retireProbeMaxNs_  = 0;
-    qint64  retireProbeMaxAtNs_ = 0;             // 最大の間隔が始まった時刻（止めてから）
-    QString retireProbeBlame_;
-    // 計測（診断）: 片付けの間に GUI スレッドが塞がったら、そのときのスタックを取ってログへ（guistallsampler.h）
-    std::unique_ptr<GuiStallSampler> stallSampler_;
     void onDecoderRetired();
 
     // ---- 開いた直後の準備（準備がそろってから再生を始める。docs/DECODE_CORE.md 3.8）----
@@ -318,13 +308,7 @@ private:
     void    onRingCompleted();
     void    tryFinishPreparing();
 
-    // ---- 計測（診断）: 再生を始めた直後（kStartTraceNs の間）、裏に描いたコマごとに出す sync の決め方と、
-    //   前のコマからの待ちの理由を [start] の行に出す。GPU のメモリは [mem] の行に出す ----
-    static constexpr qint64 kStartTraceNs = 2500000000LL;
-    qint64  startTraceBeginNs_ = 0, startTraceUntilNs_ = 0;
-    struct StartWaits { int empty = 0, backBusy = 0, notReady = 0, laterSync = 0, drawPending = 0; } startWaits_;
-    bool    startTracing() const { return startTraceUntilNs_ > 0 && mono_now_ns() < startTraceUntilNs_; }
-    void    logMemory(const char* when);
+    void    logMemory(const char* when);     // 診断（RENDER_DEBUG）: [mem] の行
     void waitRetiringDecoders();
     void deleteFinishedThreads();
     void decode_view(VideoFrame Frame, bool pause, bool reverse);

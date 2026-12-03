@@ -1,4 +1,5 @@
 #include "src/qmlui/displayprobe.h"
+#include "src/main/renderdebug.h"
 #include "src/qmlui/playercontroller.h"
 
 #include <QWindow>
@@ -204,7 +205,7 @@ void probeComposed(QWindow* w, PlayerController* player)
         const bool done = presented || ++*tries >= 8;
         if (done) {
             player->setComposed(presented ? 1 : 0);
-            qDebug() << "[display] 全画面:" << (presented ? "画面合成を通る" : "直接出している（合成なし）");
+            RENDER_LOG << "[display] 全画面:" << (presented ? "画面合成を通る" : "直接出している（合成なし）");
             QTimer::singleShot(0, w, [tick] { *tick = nullptr; });   // 自分への参照（循環）を外す
             return;
         }
@@ -262,7 +263,7 @@ void DisplayProbe::logPowerPolicy()
 #ifdef _WIN32
     NvU32 v = 0; int where = 0;
     if (!drsSetting(PREFERRED_PSTATE_ID, PREFERRED_PSTATE_DEFAULT, v, where)) {
-        qDebug() << "[display] 電源管理モード: ドライバの設定を読めない";
+        RENDER_LOG << "[display] 電源管理モード: ドライバの設定を読めない";
         return;
     }
     QString name;
@@ -278,7 +279,7 @@ void DisplayProbe::logPowerPolicy()
     const QString src = where == 1 ? QStringLiteral("このアプリの設定") : where == 2 ? QStringLiteral("全体の設定") : QStringLiteral("既定");
     wchar_t path[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, path, MAX_PATH);
-    qDebug().noquote() << QString("[display] 電源管理モード: %1（%2）。この exe: %3").arg(name, src, QString::fromWCharArray(path));
+    RENDER_LOG << QString("[display] 電源管理モード: %1（%2）。この exe: %3").arg(name, src, QString::fromWCharArray(path));
 #endif
 }
 
@@ -289,7 +290,7 @@ DisplayProbe::VsyncPolicy DisplayProbe::vsyncPolicy()
     NvU32 mode = 0; int where = 0;
     if (!drsSetting(VSYNCMODE_ID, VSYNCMODE_DEFAULT, mode, where)) {
         p.text = QStringLiteral("オン（ドライバの設定を読めない → 既定）");
-        qDebug() << "[display] vsync:" << p.text;
+        RENDER_LOG << "[display] vsync:" << p.text;
         return p;
     }
     const QString src = where == 1 ? QStringLiteral("このアプリの設定") : where == 2 ? QStringLiteral("全体の設定") : QStringLiteral("既定");
@@ -324,7 +325,7 @@ DisplayProbe::VsyncPolicy DisplayProbe::vsyncPolicy()
                     : vrr == VRR_MODE_FULLSCREEN_AND_WINDOWED ? QStringLiteral(" · G-SYNC 設定: ウィンドウも")
                                                               : QStringLiteral(" · G-SYNC 設定: 全画面のみ");
     p.text += g;
-    qDebug() << "[display] vsync:" << p.text << "swap interval" << p.swapInterval
+    RENDER_LOG << "[display] vsync:" << p.text << "swap interval" << p.swapInterval
              << (p.paced ? "（vblank に合わせて出す）" : "（届いたらすぐ描く）");
 #endif
     return p;
@@ -342,7 +343,7 @@ void DisplayProbe::install(QWindow* window, PlayerController* player)
         player->setOutputBits(out);
         player->setCompositionBits(comp);
         player->setDeepColorScanout(deep == 1);
-        qDebug() << "[display] モニター出力:" << out << "bit / 画面合成:" << comp << "bit"
+        RENDER_LOG << "[display] モニター出力:" << out << "bit / 画面合成:" << comp << "bit"
                  << "/ NVIDIA Deep color:" << (deep == 1 ? "有効" : deep == 0 ? "無効" : "不明");
     };
     // 全画面なら合成を通るかを調べる（切り替え直後は落ち着くまで少し待つ）。ウィンドウ表示は常に通る

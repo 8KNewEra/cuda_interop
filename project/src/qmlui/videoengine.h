@@ -180,7 +180,7 @@ public:
     // ---- 表示の計測（画面に出たフレーム。性能 HUD と CSV ログ）----
     //   upload しただけでは画面に出たとは限らない（入れ替える前に次のコマで裏を上書きすると出ない）。
     //   sync で表にしたフレームを、その後の Present が画面に入ったときに「出た」と数える（onFrameShown）
-    //   CSV: 環境変数 CUDA_VIEWER_PRESENT_LOG=<パス> で 1 表示ごとに 1 行（HUD の ON/OFF と無関係）
+    //   CSV: RENDER_DEBUG=1 で render_frames.csv に 1 表示ごとに 1 行（HUD の ON/OFF と無関係）
     void setSteadyPlayback(bool on);          // 安定して順方向に再生しているか（PlayerController::decode_view）。
                                               //   false の間は間隔の起点を捨てる（一時停止・シークの明けを数えない）
 
@@ -199,11 +199,8 @@ public:
     bool   ringComplete() const { return ringDecided_ && slotsPending_ == 0 && slotsMade_ >= ringSize_; }
     // 計測（診断）: 表示側が持っている組のメモリ（例「組 4 個（頼んで届いていない 0）× 2.12 GB = 8.49 GB・消す待ち 0.00 GB」）
     QString ringMemoryText() const;
-    // 計測（診断）: 再生を始めてからこの時刻まで、処理に要る時間（readySpan）の 1 コマごとの内訳をログに出す（[start]）
-    void   traceStartup(qint64 untilNs) { startTraceUntilNs_ = untilNs; startTraceBeginNs_ = mono_now_ns(); }
     int    ringSize() const { return ringSize_; }       // 組の数（2〜4。ファイルを開いたときに決める）
     int    readyCount() const { return int(ready_.size()); }   // 処理済みで表を待つコマの数
-    static int  procBands();       // 診断 CUDA_VIEWER_PROC_BANDS
     // 拍（sync の回数）は vblank の時計（VblankClock::setTick → onVblankTick）で数える。描かない vblank も数え、描くのは出すコマがある・
     //   UI が変わった vblank だけ（以前の Qt の窓の経路は毎 vblank 描いて、描いた回数を数えていた。その経路は削除した）
     // 表示の間隔の予定（何 vblank ごとに出すか。PlayerController::presentEveryVblanks）。UI だけの更新はこの間隔まで次のコマの描画を
@@ -557,8 +554,6 @@ private:
     int    ringSize_ = 2;                          // 組の数（decideRingSize）
     int    slotsMade_ = 0;                         // 今ある組の数（表・処理済み・裏・空きの合計）
     // 診断: 最後の rebuildRing で作った・消した組の数と時間（最初のコマの upload の内訳のログ）
-    int    ringMadeLast_ = 0, ringFreedLast_ = 0;
-    double ringMakeMsLast_ = 0, ringFreeMsLast_ = 0;
     // 裏の状態（fbo などのメンバが指す組）
     int    backW_ = 0, backH_ = 0; bool backRgba16_ = false;   // fbo / tempfbo を作ったときの大きさ・形式
     bool   backHistValid_ = false;     // 裏のヒストグラムのプロットがこのコマのものか
@@ -634,7 +629,6 @@ private:
     RecentSamples<32> gpuWork_;       // 1 コマの GPU の仕事（gpuWorkMs）
     RecentSamples<64> renderGpu_;     // 1 回の描画の GPU の時間（renderGpuMs）
     RecentSamples<64> readySpan_;     // 処理に要る時間（readySpanMs）
-    qint64 startTraceUntilNs_ = 0, startTraceBeginNs_ = 0;   // traceStartup
     RecentSamples<64> frameCycle_;    // 1 コマに要る時間（frameCycleMs）
     quint32 cycleEpoch_ = 0;          // 測り直した回数（restartFrameCycle。その前に upload したコマは数えない）
     quint32 workEpoch_ = 0;           // 1 コマの仕事が変わった回数（restartWorkMeasure。その前に upload したコマは数えない）

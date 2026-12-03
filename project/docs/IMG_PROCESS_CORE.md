@@ -488,7 +488,7 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
 - 数えるのは安定して順方向に再生している間だけ（`setSteadyPlayback`。PlayerController の `render_active_ && !reverse_flag`）。
   それ以外の間は起点を捨てるので、一時停止・シークの明けの長い間隔は入らない（受け取り間隔も同じく `resetTiming`）。
 - 時刻は待機ハンドルの合図の時刻（≒ 画面に入った時刻）。実際に出た vblank は表示の統計（`PresentTimeline`。DXGI の `GetFrameStatistics`）で確かめる。
-- Present ごとの CSV: 環境変数 `CUDA_VIEWER_PRESENT_TRACE=<パス>`（`PresentTrace`）。表示側の取りこぼしを、どの段で vblank を越えたかで分ける。
+- Present ごとの CSV: `RENDER_DEBUG=1` で `render_present.csv`（`PresentTrace`。RENDER_CORE.md の診断）。表示側の取りこぼしを、どの段で vblank を越えたかで分ける。
   時刻は「その描画を起こした vblank」（拍の vblank。実際の時刻は DXGI の表示の統計の SyncQPCTime から取る）を 0 とした ms。
   締め切り = 次の vblank（`period_ms`）。列: `present_id, t_ms, new_frame`（1 = 新しい映像のコマを運んだ）、`waited_slot`（1 = 拍のときに
   前の Present がまだ画面に入っておらず、空くまで待ってから描いた）、`period_ms`（実際の周期。統計の番号と時刻から）、
@@ -519,7 +519,7 @@ HUD が OFF の間は各フックが即 return する（クエリもイベント
     Present = 保険のタイマーが出してよい sync の前に kickPresent したもの。→ `frameDue` で表に入るコマがあるときだけ描くよう直した）、
     B 114（描画が GPU で始まるまで約 2ms 待った。ほかの GPU の仕事の後ろに並んだ）、C 59（描画の終わりが締め切りの 0.6ms ほど前より後。
     基準どおりに出たコマの描画の終わりは最大 3.9ms・99% 3.5ms（周期 4.17ms）なので、画面合成が拾うのは締め切りより少し前まで）。
-- CSV: 環境変数 `CUDA_VIEWER_PRESENT_LOG=<パス>` で 1 表示 1 行（HUD の ON/OFF と無関係。`steady` 列で再生中か分かる）。
+- CSV: `RENDER_DEBUG=1` で `render_frames.csv` に 1 表示 1 行（HUD の ON/OFF と無関係。`steady` 列で再生中か分かる）。
   列は `t_ms, frame_no, step, present_interval_ms, upload_interval_ms, upload_to_present_ms, overwritten, steady,
   tick_interval_ms, tick_to_begin_ms, decode_ms, emit_to_recv_ms, recv_to_upload_ms, vblank_idx, vblank_step, swap_phase, refresh_ms, paced`。
   `paced` = 表示のペース（`DECODE_CORE.md` 3.6）を通ったコマ。待ち行列で待った時間は `recv_to_upload_ms` に入る。

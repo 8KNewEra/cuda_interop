@@ -2,6 +2,7 @@
 #include "src/qmlui/quickinputforwarder.h"
 #include "src/qmlui/videoengine.h"
 #include "src/main/__global__.h"
+#include "src/main/renderdebug.h"
 
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -98,7 +99,7 @@ bool PresentHost::initialize(QString* error)
     if (!interop_.open(ctx_, swapChain_.device(), error)) return false;
     // 描画と次のコマの処理の順番を GPU で決める（DrawOrderFence）。検証用: CUDA_VIEWER_DRAW_ORDER=cpu で CPU が描画の終わりを待つ
     if (qgetenv("CUDA_VIEWER_DRAW_ORDER") == "cpu") {
-        qDebug() << "[present] 描画の順番: CPU が描画の終わりを待つ（CUDA_VIEWER_DRAW_ORDER=cpu）";
+        RENDER_LOG << "[present] 描画の順番: CPU が描画の終わりを待つ（CUDA_VIEWER_DRAW_ORDER=cpu）";
     } else {
         QString why;
         if (drawOrder_.create(ctx_, GlDxInterop::glAdapterLuid(ctx_), &why)) {
@@ -112,7 +113,7 @@ bool PresentHost::initialize(QString* error)
     startSlotNotifier();
 
     ready_ = true;
-    qDebug().noquote() << QString("[present] 自前の表示: DXGI フリップ（%1bit、待ち行列 1 枚、vsync %2%3）。D3D11: %4（%5）/ GL: %6")
+    RENDER_LOG << QString("[present] 自前の表示: DXGI フリップ（%1bit、待ち行列 1 枚、vsync %2%3）。D3D11: %4（%5）/ GL: %6")
                           .arg(swapChain_.bits())
                           .arg(g_vsync_swap_interval > 0 ? "オン" : "オフ")
                           .arg(swapChain_.tearing() ? "・ティアリング可" : "")
@@ -257,7 +258,7 @@ void PresentHost::onWatchdog()
 {
     if (!presentOutstanding_) return;
     if (++watchdogHits_ <= 5)
-        qDebug() << "[present] 待機ハンドルの合図が" << kWatchdogMs << "ms 来ない。空いたことにして続ける（" << watchdogHits_ << "回目）";
+        qWarning() << "[present] 待機ハンドルの合図が" << kWatchdogMs << "ms 来ない。空いたことにして続ける（" << watchdogHits_ << "回目）";
     slotNotifier_->setEnabled(false);
     slotAvailable_ = true;
     notifyEngineShown();
@@ -410,6 +411,7 @@ void PresentHost::noteSlotToPresent(qint64 presentNs)
 //   表示側の遅れの手がかり（描けるようになってから Present まで・予定の vblank に遅れたコマ）
 void PresentHost::logStats()
 {
+    if (!RenderDebug::enabled()) return;
     const qint64 now = mono_now_ns();
     if (statsAtNs_ == 0) { statsAtNs_ = now; return; }
     if (now - statsAtNs_ < 5000000000LL) return;

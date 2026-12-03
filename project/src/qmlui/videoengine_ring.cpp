@@ -7,15 +7,13 @@
 //   カレント）、ほかは engine のコンテキストがカレントのとき
 // ==============================================================
 #include "src/qmlui/videoengine.h"
+#include "src/main/renderdebug.h"
 
 #include <QDebug>
-#include <QLoggingCategory>
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
 #include <QTimer>
 #include <algorithm>
-
-Q_DECLARE_LOGGING_CATEGORY(lcPacing)
 
 namespace {
 constexpr int kMinSlots = 2;   // 表と裏（以前と同じ）
@@ -95,13 +93,13 @@ bool VideoEngine::createSlot(Slot& s, int width, int height)
     }
     cudaError_t err = cudaGraphicsGLRegisterImage(&s.res, s.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsGLRegisterImage (fbo) error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsGLRegisterImage (fbo) error:" << cudaGetErrorString(err);
         s.res = nullptr;
     }
     // GLWidget と同じく fboTex をもう一度登録している（画像保存用。読み取り専用）
     err = cudaGraphicsGLRegisterImage(&s.resShot, s.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly);
     if (err != cudaSuccess) {
-        qDebug() << "cudaGraphicsGLRegisterImage (screenshot) error:" << cudaGetErrorString(err);
+        qWarning() << "cudaGraphicsGLRegisterImage (screenshot) error:" << cudaGetErrorString(err);
         s.resShot = nullptr;
     }
     return true;
@@ -199,7 +197,7 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
     const qint64 avail = qint64(freeB) + retiredBytes_ - qint64(double(totalB) * kVramReserveRatio);
     const int extra = avail > 0 ? int(avail / bytesPerSlot) : 0;
     const int n = std::clamp(slotsMade_ + extra, kMinSlots, kMaxSlots);
-    qDebug().noquote() << QString("[VideoEngine] 処理済みのコマの組: %1 組（最大 %2。1 組 %3 GB、表示用 GPU の空き %4 GB / %5 GB、"
+    RENDER_LOG << QString("[VideoEngine] 処理済みのコマの組: %1 組（最大 %2。1 組 %3 GB、表示用 GPU の空き %4 GB / %5 GB、"
                                   "1 割は残す%6）")
                           .arg(n).arg(kMaxSlots).arg(bytesPerSlot / 1e9, 0, 'f', 2)
                           .arg((qint64(freeB) + retiredBytes_) / 1e9, 0, 'f', 1).arg(totalB / 1e9, 0, 'f', 1)
@@ -211,10 +209,6 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
 //   大きさ・形式が変わったときは、表以外の組を作り直す（表は表示中なので、空きに戻ってきたとき acquireBack が作り直す）
 void VideoEngine::rebuildRing(int width, int height)
 {
-    ringMadeLast_ = ringFreedLast_ = 0;
-    ringMakeMsLast_ = ringFreeMsLast_ = 0;
-    const qint64 tFree = mono_now_ns();
-    const int madeBefore = slotsMade_;
     const bool resized = backW_ != width || backH_ != height || backRgba16_ != rgba16_ || !ringDecided_;
     if (resized) {
         dropAllReady();
@@ -238,7 +232,6 @@ void VideoEngine::rebuildRing(int width, int height)
     ringSize_ = decideRingSize(slotBytes(width, height, rgba16_));
     ringDecided_ = true;
     ringCompleteSent_ = false;
-    const int afterFree0 = slotsMade_;
     // 余った空きの組は消す（前のファイルより組を減らした）
     while (slotsMade_ > ringSize_ && !spare_.empty()) {
         destroySlot(spare_.back().slot);
@@ -246,16 +239,10 @@ void VideoEngine::rebuildRing(int width, int height)
         spare_.pop_back();
         --slotsMade_;
     }
-    ringFreedLast_ = std::max(0, madeBefore - slotsMade_);
-    ringFreeMsLast_ = (mono_now_ns() - tFree) / 1e6;
-    (void)afterFree0;
-    const qint64 tMake = mono_now_ns();
     // 足りない分を今頼む（再生の途中で 1GB 単位の確保をしてがくつかない）。作るのは別スレッド（SlotMaker）で、届いたら
     //   裏か空きに入る（onSlotMade）。以前はここで作っていて、1 組 260〜510 ms × 組の数だけ GUI と表示が止まっていた
     const int need = ringSize_ - slotsMade_ - slotsPending_;
-    ringMadeLast_ = std::max(0, need);
     if (need > 0) requestSlots(need, width, height);
-    ringMakeMsLast_ = (mono_now_ns() - tMake) / 1e6;
     noteRingProgress();   // 前のファイルの組をそのまま使えた・ここで作った
 }
 
@@ -336,7 +323,7 @@ void VideoEngine::continueRelease()
         glFinish();   // この文脈で消したもの（FBO など）も GPU で手放させる（大きいテクスチャは SlotMaker が消して待った）
         releasing_ = false;
         slotsMade_ = 0;
-        qDebug().noquote() << QString("[VideoEngine] 前のファイルの組を片付けた: %1 ms（描画 %2 回を待った・消した %3 GB（別のスレッドで %4 ms）・"
+        RENDER_LOG << QString("[VideoEngine] 前のファイルの組を片付けた: %1 ms（描画 %2 回を待った・消した %3 GB（別のスレッドで %4 ms）・"
                                       "GPU の終わりを待つ %5 ms）")
                                   .arg((mono_now_ns() - releaseStartNs_) / 1e6, 0, 'f', 1).arg(releaseRenders_)
                                   .arg(releaseFreedBytes_ / 1e9, 0, 'f', 2).arg(releaseDeleteMs_, 0, 'f', 1)
@@ -422,8 +409,6 @@ void VideoEngine::onSlotMade(const SlotMaker::Made& m)
     ++slotsMade_;
     if (!fbo) putBack(s);
     else spare_.push_back({s, nullptr});
-    qDebug().noquote() << QString("[VideoEngine] 組を作った（別のスレッド）: テクスチャ %1ms・CUDA の登録 %2ms（%3 / %4 組）")
-                          .arg(m.texMs, 0, 'f', 1).arg(m.regMs, 0, 'f', 1).arg(slotsMade_).arg(ringSize_);
     emit backFreed();   // 組を待っていたコマを処理できる（受け手は Queued）
     noteRingProgress();
 }
@@ -479,7 +464,6 @@ bool VideoEngine::syncFront()
         eligible = i;
     }
     if (eligible < 0) {
-        qCDebug(lcPacing) << "syncFront hold: release gen" << ready_.front().releaseAtGen << "now gen" << gen;
         return false;
     }
     int pick = eligible;
@@ -499,7 +483,6 @@ bool VideoEngine::syncFront()
         for (int i = pick + 1; i <= eligible; ++i) ready_[size_t(i)].heldNotReady = true;
         if (pick < 0) {
             notReadyHolds_.fetch_add(1);
-            qCDebug(lcPacing) << "syncFront hold: frame GPU not done";
             if (!heartbeat_) {   // 拍がないときは自分で描き直しを頼む（拍があれば次の拍で見直す）
                 QMetaObject::invokeMethod(this, [this] {
                     QTimer::singleShot(1, this, [this] { if (!ready_.empty()) kickPresent(); });
@@ -536,8 +519,6 @@ bool VideoEngine::syncFront()
     front_.shown.syncNs = now;
     front_.shown.entryGen = gen;
     front_.shown.heldNotReady = r.heldNotReady;
-    qCDebug(lcPacing) << "syncFront SWAP gen" << gen << "frame" << front_.shown.frameNo << "tex" << front_.dispTex
-                      << "ready left" << ready_.size() << "spare" << spare_.size();
     emit backFreed();          // 受け手は Queued
     return true;
 }

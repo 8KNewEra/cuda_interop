@@ -1,4 +1,5 @@
 #include "src/qmlui/qmlapp.h"
+#include "src/main/renderdebug.h"
 #include "src/qmlui/playercontroller.h"
 #include "src/qmlui/videoengine.h"
 #include "src/qmlui/videoitem.h"
@@ -143,7 +144,7 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     connectEngineHooks(qw);
     attachVisibleWindow(&host, player, chrome);
     player.setDisplayBits(host.displayBits());
-    qDebug() << "[main] 表示の色深度:" << host.displayBits() << "bit";
+    RENDER_LOG << "[main] 表示の色深度:" << host.displayBits() << "bit";
 
     host.show();
     const int rc = execAndStop(app);
@@ -165,7 +166,7 @@ void QmlApp::prepare()
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
 
     // 表示まわりの環境（環境ごとの挙動の違いを追うため）
-    qDebug().noquote() << QString("[env] Qt %1、表示 %2、垂直同期 %3、swap interval %4、表示のペース %5")
+    RENDER_LOG << QString("[env] Qt %1、表示 %2、垂直同期 %3、swap interval %4、表示のペース %5")
                           .arg(QString::fromLatin1(qVersion()))
                           .arg(QStringLiteral("自前の DXGI スワップチェーン（PresentHost）"))
                           .arg(g_vsync_text)

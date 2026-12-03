@@ -2,7 +2,7 @@
 #define PRESENTTRACE_H
 
 // ==============================================================
-// PresentTrace（診断。CUDA_VIEWER_PRESENT_TRACE=<パス> のときだけ動く。PresentHost が GUI スレッドで使う）
+// PresentTrace（診断。RENDER_DEBUG=1 のときだけ render_present.csv に書く。PresentHost が GUI スレッドで使う）
 //
 //   責任: Present 1 回ごとに「狙った vblank に出たか」と、遅れたなら「どこで vblank を越えたか」を、
 //   時刻の実測で 1 行ずつ CSV に書き、5 秒ごとに遅れた映像のコマの内訳を返す（PresentHost::logStats が出す）。

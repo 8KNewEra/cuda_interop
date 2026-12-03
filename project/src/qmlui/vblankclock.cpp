@@ -1,5 +1,6 @@
 #include "src/qmlui/vblankclock.h"
 #include "src/main/__global__.h"
+#include "src/main/renderdebug.h"
 
 #include <QWindow>
 #include <QDebug>
@@ -117,7 +118,7 @@ void VblankClock::run()
                 if (output) {
                     DXGI_OUTPUT_DESC d;
                     output->GetDesc(&d);
-                    qDebug() << "[VblankClock] 測るモニター:" << QString::fromWCharArray(d.DeviceName);
+                    RENDER_LOG << "[VblankClock] 測るモニター:" << QString::fromWCharArray(d.DeviceName);
                 }
             }
         }

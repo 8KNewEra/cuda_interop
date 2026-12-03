@@ -12,7 +12,7 @@
 //     ・QuickInputForwarder… 見える窓の入力を見えない QQuickWindow へ渡す
 //     ・QQuickRenderControl… 見えない QQuickWindow を GL で canvas へ描く
 //     ・PresentTimeline    … どの present がどの vblank に出たか（表示の統計）。映像のコマが予定の vblank に出たかを engine が判定する
-//     ・PresentTrace       … 診断（CUDA_VIEWER_PRESENT_TRACE）。Present ごとに、遅れたならどこで vblank を越えたか
+//     ・PresentTrace       … 診断（RENDER_DEBUG=1）。Present ごとに、遅れたならどこで vblank を越えたか
 //
 //   なぜ: NVIDIA の OpenGL のウィンドウ表示（10bit）は、ドライバ内部の DXGI の待ち行列（3〜4 枚・アプリから制御できない）を
 //   通って出ていて、重い処理で表示の間隔が乱れ、UI の上に映像が出るちらつきもあった（docs/IMG_PROCESS_CORE.md 3.1）

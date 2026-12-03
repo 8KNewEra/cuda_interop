@@ -1,5 +1,6 @@
 #include "src/qmlui/presenttrace.h"
 #include "src/main/__global__.h"
+#include "src/main/renderdebug.h"
 
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
@@ -18,12 +19,11 @@ typedef void (*PfnGetQueryObjectui64v)(GLuint, GLenum, GLuint64*);
 
 PresentTrace::PresentTrace()
 {
-    // 前後の空白・タブは捨てる（Qt Creator の実行環境に貼ったときに末尾のタブが入ることがある）
-    const QString path = qEnvironmentVariable("CUDA_VIEWER_PRESENT_TRACE").trimmed();
-    if (path.isEmpty()) return;
+    if (!RenderDebug::enabled()) return;
+    const QString path = RenderDebug::csvPath("render_present.csv");
     file_ = std::make_unique<QFile>(path);
     if (!file_->open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        qWarning() << "[present] Present ごとの記録を開けません:" << path;
+        qWarning() << "[RenderDebug] Present ごとの記録を開けません:" << path;
         file_.reset();
         return;
     }
@@ -33,8 +33,7 @@ PresentTrace::PresentTrace()
              "tick_post_ms,gui_busy,gui_busy_ms,gui_child,gui_child_ms,gui_other_ms,draw_sync_ms,ui_flushed\n";
     t0Ns_ = mono_now_ns();
     enabled_ = true;
-    qDebug().noquote() << QString("[present] Present ごとの記録: %1（t_ms の起点 t0 = %2 ms。CUDA_VIEWER_LOG_FILE の行頭と同じ時計）")
-                          .arg(path).arg(t0Ns_ / 1e6, 0, 'f', 3);
+    qDebug().noquote() << QString("[RenderDebug] Present ごとの記録: %1（t_ms の起点 %2 ms）").arg(path).arg(t0Ns_ / 1e6, 0, 'f', 3);
 }
 
 PresentTrace::~PresentTrace()

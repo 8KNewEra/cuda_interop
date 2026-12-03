@@ -1,11 +1,11 @@
 #include "src/main/gpuworklog.h"
+#include "src/main/renderdebug.h"
 
 #include <QFile>
 #include <QTextStream>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QDebug>
-#include <algorithm>
 #include <memory>
 
 namespace {
@@ -17,21 +17,18 @@ struct Sink {
     bool ok = false;
     Sink()
     {
-        QString path = qEnvironmentVariable("CUDA_VIEWER_PRESENT_TRACE").trimmed();
-        if (path.isEmpty()) return;
-        const int dot = path.lastIndexOf('.');
-        const int sep = (std::max)(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-        path = (dot > sep) ? path.left(dot) + "_gpu" + path.mid(dot) : path + "_gpu.csv";
+        if (!RenderDebug::enabled()) return;
+        const QString path = RenderDebug::csvPath("render_gpu.csv");
         file = std::make_unique<QFile>(path);
         if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            qWarning() << "[present] GPU の仕事の記録を開けません:" << path;
+            qWarning() << "[RenderDebug] GPU の仕事の記録を開けません:" << path;
             file.reset();
             return;
         }
         out = std::make_unique<QTextStream>(file.get());
         *out << "kind,id,start_ms,end_ms,dur_ms\n";
         ok = true;
-        qDebug().noquote() << QString("[present] GPU の仕事の記録: %1（時刻は mono_now_ns の時計の ms。絶対値）").arg(path);
+        qDebug().noquote() << "[RenderDebug] GPU の仕事の記録:" << path;
     }
     ~Sink() { if (out) out->flush(); }
 };

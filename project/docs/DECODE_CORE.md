@@ -355,7 +355,7 @@ sequenceDiagram
     `[open] 前のファイルの後始末が終わった: 開く指示から … ms（デコーダ 止めてから … ms・表示側 … ms）→ 新しいファイルの準備へ`
 - `QThread` 自体は `finished` で `deleteLater` しない。`finished` はデコーダのデストラクタ（`deleteLater`）より前に出るので、
   GUI スレッドで消すと `~QThread` がスレッドの終わりを待ち、片付けの間（約 0.33 秒）GUI スレッドが止まっていた
-  （2026-12-03。`GuiStallSampler` で取った GUI スレッドのスタック: DeferredDelete → `~QThread` → `QThread::wait`）。
+  （2026-12-03。一時的に入れたサンプラーで取った GUI スレッドのスタック: DeferredDelete → `~QThread` → `QThread::wait`）。
   止めたスレッドは `retiringThreads_` に置き、OS のスレッドまで抜けたもの（`wait(0)` が true）から消す（`deleteFinishedThreads`。
   次に止めるとき・片付けの終わりの知らせのとき）。
 - 以前は GUI スレッドで `QThread::wait` していた。16K で約 0.26 秒、その間は拍・描画・入力が止まり、
@@ -637,7 +637,7 @@ decode_thread::processFrame
   出さずに捨てたコマは解凍しないので待つものも無い。メインメモリの枠は取り込みで空くので 3 段のまま。
 - 経緯（2026-11-29）: 以前はデコーダが送ったコマを全部 xfer_stream_ で解凍していた。240Hz・16K の 4 倍速（2 vblank ごと）で、
   出すのは 120 コマ/秒なのに解凍は 170〜220 回/秒。時刻も vblank と無関係で、解凍と次のコマの変換が描画・画面合成の時間帯に
-  重なると、描画が GPU で約 2ms 待たされて vblank に遅れた（Present ごとの記録 `CUDA_VIEWER_PRESENT_TRACE`。IMG_PROCESS_CORE.md 13.1）。
+  重なると、描画が GPU で約 2ms 待たされて vblank に遅れた（Present ごとの記録 `render_present.csv`。IMG_PROCESS_CORE.md 13.1）。
 - 性能表示の「展開」は取り込みだけになる（解凍・差分戻しの内訳は -1）。解凍は engine の「変換」に入る。
   エンコード（save_encode）と、詰めたまま渡さないときは今までどおりデコーダが解凍まで行う（`XferCodec::decompress`）。
 

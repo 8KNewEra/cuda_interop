@@ -1,5 +1,6 @@
 #include "src/qmlui/guiactivity.h"
 #include "src/main/__global__.h"
+#include "src/main/renderdebug.h"
 
 #include <algorithm>
 #include <cstring>
@@ -40,14 +41,17 @@ double overlapMs(qint64 s, qint64 e, qint64 a, qint64 b)
 }
 
 GuiActivity::Scope::Scope(const char* name)
-    : name_(name), startNs_(mono_now_ns()), depth_(g_depth)
+    : name_(RenderDebug::enabled() ? name : nullptr), startNs_(0), depth_(g_depth)
 {
+    if (!name_) return;   // 診断が切れているときは何も覚えない
+    startNs_ = mono_now_ns();
     if (g_depth < kMaxOpen) { g_openName[g_depth] = name; g_openStart[g_depth] = startNs_; }
     ++g_depth;
 }
 
 GuiActivity::Scope::~Scope()
 {
+    if (!name_) return;
     --g_depth;
     const qint64 end = mono_now_ns();
     addStat(name_, end - startNs_);
