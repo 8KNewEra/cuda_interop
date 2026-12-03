@@ -254,7 +254,7 @@ flowchart LR
 ### 4.3 動画情報（InfoPanel）
 
 - 基本情報: ファイル名・デコーダ・デコード方式（マルチ GPU なら Decode GPU の行）・解像度・**Bit Depth**（例 `10bit 4:2:0 · PQ`）・
-  **Process/Render Depth**（例 `16bit / 10bit`、`16bit / 10bit → 8bit`。5 節）・fps・総フレーム・現在フレーム・**Audio**（例 `AAC LC · 48 kHz · 6ch → 2ch`）。
+  **Process/Render Depth**（例 `16bit / 10bit`、`16bit / 10bit → 8bit`。5 節）・fps・総フレーム・現在フレーム・**Audio**（例 `AAC LC · 48 kHz · 6ch → 2ch`）・**Vsync**（`On` / `On (adaptive)` / `Off` / `Fast Sync` ＋ ` · G-SYNC`。`RENDER_CORE.md` 2.5）。
   Bit Depth / Audio はファイルを開くとき `canUseGpuDecode` の中で一緒に読む（`srcPixel_` / `srcAudio_`）。
 - 描画フレームレート: 実測 / 目標と直近 60 秒の推移（破線 = 目標、一時停止中は線が途切れる）。このアプリはコマを落とさず遅れるだけなので、取りこぼし数は出していない。
 - GPU（表示用が先頭）: GPU 全体 / 3D / CUDA / NVDEC / MEM の推移（直近 60 秒）。
@@ -266,18 +266,35 @@ flowchart LR
 
 ### 4.4 性能 HUD（PerfHud.qml / PerfMeter。Ctrl+Shift+P・表示トグル「性能」）
 
-- 映像の左下。段ごとの時間（直近 0.5 秒の平均・最大 ms）と受け取り間隔（upload の間隔）の推移（直近 300 フレーム、破線 = 持ち時間）、NVDEC 使用率。
-- 「表示（画面に出たフレーム）」: 表示間隔（画面に入った合図の間隔）・upload→表示・表示間隔のばらつき σ（持ち時間の 10% 超で橙、25% 超で赤）・
-  出なかったコマの累計（番号の飛び、うち表に入る前に上書きした枚数 / 表示した枚数。ファイルごと）と表示間隔の推移。
+- 映像の左下。表示は英語の用語（下の表）。段ごとの時間（直近 0.5 秒の avg・max ms）と Upload interval の推移（直近 300 フレーム、破線 = budget）、NVDEC 使用率。
+- Presented frames: Present interval（画面に入った合図の間隔）・Upload→present・Jitter (σ)（budget の 10% 超で橙、25% 超で赤）・
+  Skipped / shown（画面に出たコマの番号の飛びの累計 / 画面に出した枚数。ファイルごと）・└ overwritten（そのうち表に入る前に上書きした枚数）と Present interval の推移。
+  リフレッシュより速い再生では、デコーダが送らずに捨てたコマも番号の飛びに入る（意図どおりの間引き）。
   受け取り間隔が一定でも表示間隔がばらつけばカクついて見える。測り方は `RENDER_CORE.md` 8・9（CSV ログもそこ）。
 - 段と測り方は `IMG_PROCESS_CORE.md` 13 節。デコード = `decode_thread::decode_time_ms`（`get_decode_image` の実時間）。
   GPU の結果は 4 フレームのリングで待たずに回収。
 - `PlayerController::perf` は 0.5 秒ごと。持ち時間 = 1000 / (fps × 再生速度)。ON/OFF は ini `Info/perf_hud`。
   更新は安定して順方向に再生している間（`render_active_` かつ逆再生でない）だけ。シーク・コマ送り・一時停止・逆再生の間は直前の値のまま
-  （`frozen`、見出しに「停止中 ·」）。ファイルを閉じたら消す。
+  （`frozen`、見出しに「paused ·」）。ファイルを閉じたら消す。
 - デコードの時間は「待ち」（NVDEC は先読みで並行）なので限界は分からない。NVDEC の使用率と基数から上限 fps の目安を出す。
   マルチ GPU デコードの行（圧縮 / 転送 / 展開、デコード待ちの内訳、上限の計算）は `DECODE_CORE.md` の 8.9。内訳は普段は畳む（行クリックで ▸ / ▾）。
-- 列幅は TextMetrics でその環境の文字幅から決める（最小 320）。画面に収まらないときは縦スクロール。
+- 行の名前（用語）:
+
+  | 行 | 中身 |
+  |---|---|
+  | Decode (wait) | デコードスレッドが `get_decode_image` で待った時間（NVDEC は先読みで並行するので限界ではない）。内訳: Read / GPUn send・recv / Issue copies / Other |
+  | Convert (YUV→RGB) | NV12 / P010 / YUV → RGBA の CUDA カーネル（`interop_stream` の CUDA イベント） |
+  | Filters | 画像処理のシェーダ（全パス。GL タイムスタンプ） |
+  | Display tools | 表示専用パス（比較・チャンネル・ゼブラ・タイル境界。GL タイムスタンプ） |
+  | Histogram | ヒストグラムの集計と描画 |
+  | Upload (CPU) | `VideoEngine::upload` 全体の CPU 時間（GUI スレッド。GPU 待ちを含む） |
+  | Compress / Transfer / Decompress | マルチ GPU デコードの圧縮・転送・展開（内訳: Fetch / nvCOMP decompress / Delta decode + write） |
+  | Upload interval | 新しいコマを upload した間隔（画面に出た間隔ではない） |
+  | Present interval / Upload→present / Jitter (σ) | 画面に出たコマの間隔・upload から画面に入るまで・間隔の標準偏差 |
+  | Skipped / shown・└ overwritten | 画面に出たコマの番号の飛びの累計 / 画面に出した枚数。overwritten = 処理したのに出ずに上書きした枚数 |
+  | NVDEC / Decode limit (est.) | NVDEC の使用率と、そこから見たデコードの上限 fps（NVDEC-bound / transfer-bound） |
+
+- 列幅は TextMetrics でその環境の文字幅から決める（最小 320）。文字の行の値は桁が一番多いときの見本で幅を決め、それでも足りなければ省略（…）する（桁が増えてもはみ出さない）。画面に収まらないときは縦スクロール。
 - フレーム間隔の色は持ち時間の 5% 超えから（再生は fps に合わせて進むので、間隔 ≒ 持ち時間が正常）。
 - inline component（Stage）は外側の id を参照しないよう、持ち時間を `budget` で渡している。
 
@@ -350,6 +367,7 @@ flowchart LR
 
 ## 6. 操作・状態
 
+- 全画面（F11）でも、重ね表示（動画情報・ヒストグラム・性能 HUD）は表示トグルの状態どおりに出す（タイトルバーと操作パネルは隠す）。
 - ショートカット: Space（再生 / 一時停止）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
   context は既定の `Qt.WindowShortcut` にする（`Qt.ApplicationShortcut` は使わない）。QML の窓は見えない QQuickWindow（`QQuickRenderControl` で
   PresentHost に描く）で、Qt Quick Controls の判定は ApplicationShortcut を「その item の窓が見えているか」で決め、見える窓（`renderWindow`）に

@@ -279,13 +279,13 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 
 | 段 | 測る場所 | 方法 |
 |---|---|---|
-| 変換 | `upload` の変換カーネルの前後 | `interop_stream` の CUDA イベント |
-| 画像処理 | 処理パスの前後（`FilterBegin` / `FilterEnd`） | GL のタイムスタンプ（`glQueryCounter`） |
-| 表示ツール | 表示専用パスの前後（`DisplayBegin` / `DisplayEnd`） | 同上 |
-| ヒストグラム | 集計 ＋ 描画 | CPU の実時間 |
-| upload | `upload` 全体 | CPU の実時間 |
-| 受け取り間隔 | `upload` の先頭どうし（`PerfMeter::frameBegin`） | CPU の実時間 |
-| 表示間隔・upload→表示・出なかったコマ | 画面に出たフレーム（下記） | CPU の実時間（画面に入った合図の時刻） |
+| Convert | `upload` の変換カーネルの前後 | `interop_stream` の CUDA イベント |
+| Filters | 処理パスの前後（`FilterBegin` / `FilterEnd`） | GL のタイムスタンプ（`glQueryCounter`） |
+| Display tools | 表示専用パスの前後（`DisplayBegin` / `DisplayEnd`） | 同上 |
+| Histogram | 集計 ＋ 描画 | CPU の実時間 |
+| Upload (CPU) | `upload` 全体 | CPU の実時間 |
+| Upload interval | `upload` の先頭どうし（`PerfMeter::frameBegin`） | CPU の実時間 |
+| Present interval・Upload→present・Skipped frames | 画面に出たコマ（`RENDER_CORE.md` 8） | CPU の実時間（画面に入った合図の時刻） |
 
 HUD が OFF の間は各フックが即 return する（クエリもイベントも出さない）。値の意味は `QML_UI_CORE.md` の 4.4。
 

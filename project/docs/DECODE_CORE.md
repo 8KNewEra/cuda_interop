@@ -533,16 +533,16 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 
 | 行 | 意味 |
 |---|---|
-| デコード（待ち） | `get_decode_image` の実時間。内訳（▸）: 読み込み / GPU ごとの送る・受取 / 転送の発行 / その他（CPU 実時間）。待ちはほぼ「送る」に出る |
-| 圧縮 | 別 GPU の前処理＋圧縮（GPU ごとの最大） |
-| 転送 | 圧縮なし: D2H。圧縮あり: メインメモリへの書き出し（枠の空き待ちは除く） |
-| 展開 | 表示用 GPU の取り込み〜差分戻し（GPU ごとの合計）。内訳（▸）: 取り込み / nvCOMP 展開 / 差分戻し・書き込み |
-| 圧縮率 · 実効 GB/s | 元 ÷ 圧縮後、元の大きさ ÷ 圧縮と送出の遅い方 |
+| Decode (wait) | `get_decode_image` の実時間。内訳（▸）: Read / GPUn send・recv / Issue copies / Other（CPU 実時間）。待ちはほぼ send に出る |
+| Compress | 別 GPU の前処理＋圧縮（GPU ごとの最大） |
+| Transfer | 圧縮なし: D2H。圧縮あり: メインメモリへの書き出し（枠の空き待ちは除く） |
+| Decompress | 表示用 GPU の取り込み〜差分戻し（GPU ごとの合計）。内訳（▸）: Fetch / nvCOMP decompress / Delta decode + write |
+| ratio · effective GB/s | 元 ÷ 圧縮後、元の大きさ ÷ 圧縮と送出の遅い方 |
 | NVDEC | GPU ごとの使用率（NVML と PDH の VideoDecode の大きい方） |
-| デコード上限（目安） | GPU ごとに fps ÷ 動いている基の使用率 の最小。使用率は全基の平均なので、タイル数 < 基数の GPU は「使用率 × 基数 ÷ タイル数」に直す。基数は `cuvidGetDecoderCaps` の `nNumNVDECs`（取れなければ 1） |
+| Decode limit (est.) | GPU ごとに fps ÷ 動いている基の使用率 の最小。使用率は全基の平均なので、タイル数 < 基数の GPU は「使用率 × 基数 ÷ タイル数」に直す。基数は `cuvidGetDecoderCaps` の `nNumNVDECs`（取れなければ 1） |
 
 - GPU の時間はストリーム上の経過時間なので、並行して動く処理と SM を取り合った時間も含む（カーネルが速くなっても数字に出にくい）。
-- HUD は安定して順方向に再生している間だけ更新する（それ以外は直前の値で止めて「停止中 ·」）。
+- HUD は安定して順方向に再生している間だけ更新する（それ以外は直前の値で止めて「paused ·」）。
 - 内訳（▸）は既定で畳む。列幅は文字の実測（TextMetrics）、HUD が画面に収まらないときは縦にスクロールする。
 
 ### 8.10 設定・環境変数

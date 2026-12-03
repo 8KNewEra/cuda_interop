@@ -287,33 +287,39 @@ DisplayProbe::VsyncPolicy DisplayProbe::vsyncPolicy()
 {
     VsyncPolicy p;
 #ifdef _WIN32
+    // p.text は動画情報に出す短い表記（On / Off / Fast Sync ＋ G-SYNC）。どの設定から来たかはログにだけ出す
     NvU32 mode = 0; int where = 0;
     if (!drsSetting(VSYNCMODE_ID, VSYNCMODE_DEFAULT, mode, where)) {
-        p.text = QStringLiteral("オン（ドライバの設定を読めない → 既定）");
-        RENDER_LOG << "[display] vsync:" << p.text;
+        p.text = QStringLiteral("On");
+        RENDER_LOG << "[display] vsync: On（ドライバの設定を読めない → 既定）";
         return p;
     }
     const QString src = where == 1 ? QStringLiteral("このアプリの設定") : where == 2 ? QStringLiteral("全体の設定") : QStringLiteral("既定");
     NvU32 tear = 0; int tw = 0;
     drsSetting(VSYNCTEARCONTROL_ID, VSYNCTEARCONTROL_DEFAULT, tear, tw);
     const bool adaptive = tear == VSYNCTEARCONTROL_ENABLE;
+    QString how;   // ドライバの設定（ログ用）
     switch (mode) {
     case VSYNCMODE_FORCEOFF:
         p.swapInterval = 0; p.paced = false;
-        p.text = QStringLiteral("オフ（ドライバ: 強制オフ・%1）").arg(src);
+        p.text = QStringLiteral("Off");
+        how = QStringLiteral("強制オフ");
         break;
     case VSYNCMODE_VIRTUAL:
         p.swapInterval = 0; p.paced = false;
-        p.text = QStringLiteral("高速（ドライバ: Fast Sync・%1）").arg(src);
+        p.text = QStringLiteral("Fast Sync");
+        how = QStringLiteral("Fast Sync");
         break;
     case VSYNCMODE_FORCEON:
     case VSYNCMODE_FLIPINTERVAL2:
     case VSYNCMODE_FLIPINTERVAL3:
     case VSYNCMODE_FLIPINTERVAL4:
-        p.text = QStringLiteral("オン（ドライバ: 強制オン%1・%2）").arg(adaptive ? QStringLiteral("・アダプティブ") : QString(), src);
+        p.text = adaptive ? QStringLiteral("On (adaptive)") : QStringLiteral("On");
+        how = adaptive ? QStringLiteral("強制オン・アダプティブ") : QStringLiteral("強制オン");
         break;
     default:   // VSYNCMODE_PASSIVE（アプリに任せる）。このアプリの既定はオン
-        p.text = QStringLiteral("オン（ドライバ: アプリの設定を使用・%1）").arg(src);
+        p.text = QStringLiteral("On");
+        how = QStringLiteral("アプリの設定を使用");
         break;
     }
     // G-SYNC（表示だけ）
@@ -321,12 +327,10 @@ DisplayProbe::VsyncPolicy DisplayProbe::vsyncPolicy()
     drsSetting(VRR_MODE_ID, VRR_MODE_DEFAULT, vrr, vw);
     drsSetting(VRR_APP_OVERRIDE_ID, VRR_APP_OVERRIDE_DEFAULT, vrrApp, vaw);
     const bool vrrAllowed = vrrApp == VRR_APP_OVERRIDE_ALLOW;
-    const QString g = !vrrAllowed || vrr == VRR_MODE_DISABLED ? QString()
-                    : vrr == VRR_MODE_FULLSCREEN_AND_WINDOWED ? QStringLiteral(" · G-SYNC 設定: ウィンドウも")
-                                                              : QStringLiteral(" · G-SYNC 設定: 全画面のみ");
-    p.text += g;
-    RENDER_LOG << "[display] vsync:" << p.text << "swap interval" << p.swapInterval
-             << (p.paced ? "（vblank に合わせて出す）" : "（届いたらすぐ描く）");
+    if (vrrAllowed && vrr != VRR_MODE_DISABLED)
+        p.text += vrr == VRR_MODE_FULLSCREEN_AND_WINDOWED ? QStringLiteral(" · G-SYNC") : QStringLiteral(" · G-SYNC (fullscreen)");
+    RENDER_LOG << QString("[display] vsync: %1（ドライバ: %2・%3）swap interval %4 %5")
+                  .arg(p.text, how, src).arg(p.swapInterval).arg(p.paced ? "（vblank に合わせて出す）" : "（届いたらすぐ描く）");
 #endif
     return p;
 }

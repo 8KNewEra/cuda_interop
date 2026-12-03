@@ -217,9 +217,9 @@ QVariantMap PerfMeter::take()
     QVariantList ep;                                                                  // 展開の内訳
     if (fetch_.n > 0) {
         auto part = [&](const Acc& a, const char* label) { QVariantMap e = a.toMap(); e["label"] = QString::fromUtf8(label); ep << e; };
-        part(fetch_,  "取り込み");
-        part(decomp_, "nvCOMP 展開");
-        part(inv_,    "差分戻し・書き込み");
+        part(fetch_,  "Fetch");
+        part(decomp_, "nvCOMP decompress");
+        part(inv_,    "Delta decode + write");
     }
     m["expandParts"] = ep;
     fetch_.clear(); decomp_.clear(); inv_.clear();                                              // 表示用 GPU での取り込み・展開

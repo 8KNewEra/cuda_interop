@@ -374,7 +374,7 @@ Page {
 
                 InfoPanel {
                     z: 2      // 重なり順: タイル境界(1) < 各パネル(2) < 比較表示の境目(3)
-                    visible: player.infoVisible && player.fileOpen && !win.fullscreenVideo
+                    visible: player.infoVisible && player.fileOpen   // 全画面でも表示トグルどおりに出す
                     anchors.top: parent.top
                     anchors.left: parent.left
                     anchors.margins: 16
@@ -418,7 +418,7 @@ Page {
 
                 HistogramPanel {
                     z: 2      // 重なり順は上と同じ
-                    visible: player.histVisible && player.fileOpen && !win.fullscreenVideo
+                    visible: player.histVisible && player.fileOpen   // 全画面でも表示トグルどおりに出す
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.margins: 16

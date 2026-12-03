@@ -1464,19 +1464,19 @@ void nvgpudecode::emit_decode_breakdown(double totalMs)
     auto add = [&](const QString& key, const QString& label, double ms) {
         parts << QVariantMap{ {"key", key}, {"label", label}, {"ms", ms} };
     };
-    add("read", QStringLiteral("読み込み"), prof_.read);
+    add("read", QStringLiteral("Read"), prof_.read);
     std::vector<int> gpus{ g_openglDeviceID };
     for (const auto& [g, ms] : prof_.recv) if (g != g_openglDeviceID) gpus.push_back(g);
     for (int g : gpus) {
         const double s = prof_.send.count(g) ? prof_.send[g] : 0.0;
         const double r = prof_.recv.count(g) ? prof_.recv[g] : 0.0;
         if (!prof_.send.count(g) && !prof_.recv.count(g)) continue;
-        add(QString("send%1").arg(g), QString("GPU%1 送る").arg(g), s);
-        add(QString("recv%1").arg(g), QString("GPU%1 受取").arg(g), r);
+        add(QString("send%1").arg(g), QString("GPU%1 send").arg(g), s);
+        add(QString("recv%1").arg(g), QString("GPU%1 recv").arg(g), r);
         sum += s + r;
     }
-    add("xfer",  QStringLiteral("転送の発行"), prof_.xfer);
-    add("other", QStringLiteral("その他"), (std::max)(0.0, totalMs - sum));
+    add("xfer",  QStringLiteral("Issue copies"), prof_.xfer);
+    add("other", QStringLiteral("Other"), (std::max)(0.0, totalMs - sum));
     emit decode_breakdown(parts);
 }
 

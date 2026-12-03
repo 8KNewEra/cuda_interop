@@ -7,10 +7,10 @@ import QtQuick.Layouts
 //   値は PlayerController::perf（0.5 秒ごと。中身は PerfMeter::take、perfmeter.h）
 //     段: decode / convert / filter / display / hist / cpu（各 {avg, max, n}。n = 0 は「—」）
 //     マルチ GPU デコード: compress / transfer / expand と内訳 decodeParts / expandParts、nvdecs、frozen
-//     （意味は docs/DECODE_CORE.md の 8.9）
+//     （行の名前と意味は docs/QML_UI_CORE.md 4.4、マルチ GPU の行は DECODE_CORE.md 8.9）
 //     interval（フレーム間隔の {avg, max}）、intervals（フレーム間隔の列）、budget（1 フレームの持ち時間 ms）
 //   バーの長さは「持ち時間」に対する割合。持ち時間を超えると赤。使っていない段（表示ツール・ヒストグラムが OFF）は
-//   「—」（行は消さない。消すと高さが変わってちらつく）。再生中以外は直前の値で止める（frozen、「停止中 ·」）
+//   「—」（行は消さない。消すと高さが変わってちらつく）。再生中以外は直前の値で止める（frozen、「paused ·」）
 //   画面に収まらない高さなら縦スクロール
 Rectangle {
     id: root
@@ -22,13 +22,19 @@ Rectangle {
     readonly property var  iv: perf.interval || ({})
 
     // 幅は文字の大きさ（環境のフォント・拡大率）に合わせて広げる。最小 320
-    implicitWidth: Math.max(320, labelW + 2 * valW + 3 * 8 + 90 + 28)
+    implicitWidth: Math.max(320, labelW + 2 * valW + 3 * 8 + 90 + 28, Math.ceil(rowW) + 28)
+    // 文字の行（ラベル ＋ 値）で一番長いもの。値は桁が一番多いときの見本で測る（桁が増えても幅が変わらない）
+    readonly property real rowW: Math.max(tmHead.width + tmHeadVal.width, tmRow.width + tmRowVal.width) + 16
     // 段の列幅: ラベル列と数値列（一番長い文字が収まる幅。Stage に渡す）
     readonly property real labelW: Math.max(96, Math.ceil(Math.max(tmLabel.width, tmSub.width)) + 4)
     readonly property real valW:   Math.max(44, Math.ceil(tmVal.width) + 4)
-    TextMetrics { id: tmLabel; font.family: Theme.font; font.pixelSize: 12; text: "▾ デコード（待ち）" }
-    TextMetrics { id: tmSub;   font.family: Theme.font; font.pixelSize: 12; text: "  └ 差分戻し・書き込み" }
+    TextMetrics { id: tmLabel; font.family: Theme.font; font.pixelSize: 12; text: "▾ Convert (YUV→RGB)" }
+    TextMetrics { id: tmSub;   font.family: Theme.font; font.pixelSize: 12; text: "  └ Delta decode + write" }
     TextMetrics { id: tmVal;   font.family: Theme.mono; font.pixelSize: 12; text: "000.00" }
+    TextMetrics { id: tmHead;    font.family: Theme.font; font.pixelSize: 13; font.bold: true; text: "Performance" }
+    TextMetrics { id: tmHeadVal; font.family: Theme.mono; font.pixelSize: 12; text: "paused · 000.0 fps  / target 000.00" }
+    TextMetrics { id: tmRow;     font.family: Theme.font; font.pixelSize: 12; text: "Decode limit (est.)" }
+    TextMetrics { id: tmRowVal;  font.family: Theme.mono; font.pixelSize: 12; text: "~0000 fps (transfer-bound)" }
 
     // デコード（待ち）の内訳を開いているか（普段は畳む。行をクリックで開閉）
     property bool showDecodeParts: false
@@ -110,13 +116,13 @@ Rectangle {
         const slow = Math.max(t.avg, (c && c.n > 0 && c.avg > 0) ? c.avg : 0, (e && e.n > 0 && e.avg > 0) ? e.avg : 0)
         return 1000 / slow
     }
-    // 上限の目安 = 小さい方。どちらで決まっているかも出す（limitBy: "NVDEC" / "転送"）
+    // 上限の目安 = 小さい方。どちらで決まっているかも出す（limitBy: "NVDEC" / "transfer"）
     readonly property real decodeLimitFps: {
         const a = nvdecLimitFps, b = transferLimitFps
         if (a > 0 && b > 0) return Math.min(a, b)
         return a > 0 ? a : b
     }
-    readonly property string limitBy: transferLimitFps > 0 && (nvdecLimitFps <= 0 || transferLimitFps < nvdecLimitFps) ? "転送" : "NVDEC"
+    readonly property string limitBy: transferLimitFps > 0 && (nvdecLimitFps <= 0 || transferLimitFps < nvdecLimitFps) ? "transfer" : "NVDEC"
 
     // 段の 1 行: ラベル | バー（平均 / 持ち時間）| 平均 ms | 最大 ms
     //   inline component から外側の id（root）は参照しない（Qt 6.9 で解決できないことがある）ので、
@@ -184,14 +190,14 @@ Rectangle {
             width: flick.width - 28 - (flick.interactive ? 8 : 0)   // スクロールバーと数字が重ならないように
             spacing: 6
 
-            // 見出し: 性能 / 描画 fps（目標）
+            // 見出し: Performance / 画面に出た fps（目標）
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "性能"; color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.bold: true }
-                Item { Layout.fillWidth: true }
+                Text { text: "Performance"; color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.bold: true; Layout.minimumWidth: implicitWidth }
                 Text {
-                    text: (perf.frozen ? "停止中 · " : "") + (perf.fps !== undefined ? Number(perf.fps).toFixed(1) : "—") + " fps"
-                          + (perf.videoFps > 0 ? "  / 目標 " + Number(perf.videoFps).toFixed(2) : "")
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight   // 長くなってもはみ出さない
+                    text: (perf.frozen ? "paused · " : "") + (perf.fps !== undefined ? Number(perf.fps).toFixed(1) : "—") + " fps"
+                          + (perf.videoFps > 0 ? "  / target " + Number(perf.videoFps).toFixed(2) : "")
                     color: Theme.text2; font.family: Theme.mono; font.pixelSize: 12
                 }
             }
@@ -200,20 +206,20 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Text { text: "ms / フレーム"; color: Theme.faint; font.family: Theme.font; font.pixelSize: 11; Layout.preferredWidth: root.labelW }
+                Text { text: "ms / frame"; color: Theme.faint; font.family: Theme.font; font.pixelSize: 11; Layout.preferredWidth: root.labelW }
                 Text {
                     Layout.fillWidth: true
-                    text: root.budget > 0 ? "持ち時間 " + root.ms(root.budget) + " ms" : ""
+                    text: root.budget > 0 ? "budget " + root.ms(root.budget) + " ms" : ""
                     color: Theme.faint; font.family: Theme.font; font.pixelSize: 11
                 }
-                Text { text: "平均"; color: Theme.faint; font.family: Theme.font; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: root.valW }
-                Text { text: "最大"; color: Theme.faint; font.family: Theme.font; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: root.valW }
+                Text { text: "avg"; color: Theme.faint; font.family: Theme.font; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: root.valW }
+                Text { text: "max"; color: Theme.faint; font.family: Theme.font; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: root.valW }
             }
 
             // デコードはスレッドが待った時間（NVDEC の忙しさは下の使用率と上限 fps で見る）
             //   内訳があるときはクリックで開閉（▸ / ▾）
             Stage {
-                label: (root.hasDecodeParts ? (root.showDecodeParts ? "▾ " : "▸ ") : "") + "デコード（待ち）"
+                label: (root.hasDecodeParts ? (root.showDecodeParts ? "▾ " : "▸ ") : "") + "Decode (wait)"
                 v: root.perf.decode; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW
                 TapHandler { enabled: root.hasDecodeParts; onTapped: root.showDecodeParts = !root.showDecodeParts }
                 HoverHandler { enabled: root.hasDecodeParts; cursorShape: Qt.PointingHandCursor }
@@ -230,19 +236,19 @@ Rectangle {
                     opacity: 0.85
                 }
             }
-            Stage { label: "変換";         v: root.perf.convert; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
-            Stage { label: "画像処理";     v: root.perf.filter;  budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
-            Stage { label: "表示ツール";   v: root.perf.display; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
-            Stage { label: "ヒストグラム"; v: root.perf.hist;    budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
-            Stage { label: "描画スレッド"; v: root.perf.cpu;     budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Convert (YUV→RGB)"; v: root.perf.convert; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Filters";      v: root.perf.filter;  budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Display tools"; v: root.perf.display; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Histogram";    v: root.perf.hist;    budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Upload (CPU)"; v: root.perf.cpu;     budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             // 圧縮転送（nvCOMP）のときだけ: 別 GPU での差分の前処理と圧縮
-            Stage { label: "圧縮"; v: root.perf.compress; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW; visible: root.nvdecs.length > 1 && (root.perf.xferRatio || -1) > 0 }
+            Stage { label: "Compress"; v: root.perf.compress; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW; visible: root.nvdecs.length > 1 && (root.perf.xferRatio || -1) > 0 }
             // マルチ GPU デコードのときだけ: 別 GPU → メインメモリの転送（その GPU の時間。圧縮転送なら圧縮後のデータを送る時間）
-            Stage { label: "転送"; v: root.perf.transfer; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW; visible: root.nvdecs.length > 1 }
+            Stage { label: "Transfer"; v: root.perf.transfer; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW; visible: root.nvdecs.length > 1 }
             // 圧縮転送（nvCOMP）のときだけ: 表示用 GPU での取り込み・展開
             //   内訳（取り込み / nvCOMP の展開 / 差分戻し）はクリックで開閉
             Stage {
-                label: (root.hasExpandParts ? (root.showExpandParts ? "▾ " : "▸ ") : "") + "展開"
+                label: (root.hasExpandParts ? (root.showExpandParts ? "▾ " : "▸ ") : "") + "Decompress"
                 v: root.perf.expand; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW
                 visible: root.nvdecs.length > 1 && (root.perf.xferRatio || -1) > 0
                 TapHandler { enabled: root.hasExpandParts; onTapped: root.showExpandParts = !root.showExpandParts }
@@ -265,7 +271,7 @@ Rectangle {
                 horizontalAlignment: Text.AlignRight
                 wrapMode: Text.Wrap
                 // 圧縮転送のときの速度は「元の大きさ ÷ 圧縮と転送の遅い方の時間」（圧縮で見かけの帯域が増えた分を含む）
-                text: ((root.perf.xferRatio || -1) > 0 ? "圧縮率 " + Number(root.perf.xferRatio).toFixed(2) + " · 実効 " : "転送速度 ")
+                text: ((root.perf.xferRatio || -1) > 0 ? "ratio " + Number(root.perf.xferRatio).toFixed(2) + " · effective " : "throughput ")
                       + Number(root.perf.transferGbps).toFixed(2) + " GB/s"
                 color: Theme.faint; font.family: Theme.mono; font.pixelSize: 11
             }
@@ -275,10 +281,10 @@ Rectangle {
             // 受け取り間隔（新しいフレームを upload した間隔。画面に出た間隔は下の「表示」）と推移。破線 = 持ち時間
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "受け取り間隔（upload）"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12 }
-                Item { Layout.fillWidth: true }
+                Text { text: "Upload interval"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12; Layout.minimumWidth: implicitWidth }
                 Text {
-                    text: root.ms(iv.n > 0 ? iv.avg : -1) + " ms  最大 " + root.ms(iv.n > 0 ? iv.max : -1)
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight   // 長くなってもはみ出さない
+                    text: root.ms(iv.n > 0 ? iv.avg : -1) + " ms  max " + root.ms(iv.n > 0 ? iv.max : -1)
                     // 平均が持ち時間を超えている = 目標の fps が出ていない（赤）、最大だけ超えた = 時々カクつく（橙）
                     color: root.overIv(iv.n > 0 ? iv.avg : -1) ? "#FF7A7A"
                          : root.overIv(iv.n > 0 ? iv.max : -1) ? Theme.marker : Theme.text2
@@ -297,16 +303,16 @@ Rectangle {
 
             Rectangle { Layout.fillWidth: true; Layout.topMargin: 2; height: 1; color: Theme.borderSoft }
 
-            // 表示（画面に出たフレーム。frameSwapped の時刻）。upload しても swap の前に上書きされると出ない
+            // 画面に出たコマ（画面に入った合図の時刻）。upload しても表に入る前に上書きされると出ない
             //   表示間隔のばらつき（σ）が大きい = 間隔が一定でない（カクついて見える）
-            Text { text: "表示（画面に出たフレーム）"; color: Theme.text2; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.Medium }
-            Stage { label: "表示間隔";    v: root.pv;           budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
-            Stage { label: "upload→表示"; v: root.perf.latency; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Text { text: "Presented frames"; color: Theme.text2; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.Medium }
+            Stage { label: "Present interval"; v: root.pv;           budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Upload→present"; v: root.perf.latency; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "ばらつき σ"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12 }
-                Item { Layout.fillWidth: true }
+                Text { text: "Jitter (σ)"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12; Layout.minimumWidth: implicitWidth }
                 Text {
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight   // 長くなってもはみ出さない
                     // σ が持ち時間の 10% を超えたら橙、25% を超えたら赤
                     readonly property real sd: root.pv.sd !== undefined ? root.pv.sd : -1
                     text: root.ms(sd) + " ms"
@@ -316,14 +322,25 @@ Rectangle {
                     font.family: Theme.mono; font.pixelSize: 12
                 }
             }
+            // 画面に出たコマの番号の飛び（累計。リフレッシュより速い再生でデコーダが捨てたコマも入る）/ 画面に出した枚数
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "出なかったコマ（累計）"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12 }
-                Item { Layout.fillWidth: true }
+                Text { text: "Skipped / shown"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12; Layout.minimumWidth: implicitWidth }
                 Text {
-                    // 番号の飛び（うち、描いたのに swap 前に上書きした枚数）/ 表示した枚数
-                    text: root.skipTotal + "（上書き " + root.overTotal + "）/ " + root.shownTotal
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
+                    text: root.skipTotal + " / " + root.shownTotal
                     color: root.skipTotal > 0 ? Theme.marker : Theme.text2
+                    font.family: Theme.mono; font.pixelSize: 12
+                }
+            }
+            // そのうち、処理したのに表に入る前に次のコマで上書きした枚数
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "  └ overwritten"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12; Layout.minimumWidth: implicitWidth; opacity: 0.85 }
+                Text {
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
+                    text: root.overTotal
+                    color: Theme.text2
                     font.family: Theme.mono; font.pixelSize: 12
                 }
             }
@@ -344,7 +361,7 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: root.nvdec >= 0
                 Text {
-                    text: root.nvdecs.length > 1 ? "NVDEC" : "NVDEC（表示 GPU）"
+                    text: root.nvdecs.length > 1 ? "NVDEC" : "NVDEC (display GPU)"
                     color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12
                 }
                 Text {
@@ -363,24 +380,24 @@ Rectangle {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignRight
-                // 例「NVDEC 1/2 基のみ使用: GPU3・0・1・2」（使っている基 / 全基 が同じ GPU をまとめる）
+                // 例「NVDEC 1/2 engines in use: GPU3, 0, 1, 2」（使っている基 / 全基 が同じ GPU をまとめる）
                 text: {
                     const g = {}
                     for (const d of root.idleNvdec) {
                         const k = d.tiles + "/" + d.engines
                         ;(g[k] = g[k] || []).push(d.id)
                     }
-                    return Object.keys(g).map(k => "NVDEC " + k + " 基のみ使用: GPU" + g[k].join("・")).join("  ")
+                    return Object.keys(g).map(k => "NVDEC " + k + " engines in use: GPU" + g[k].join(", ")).join("  ")
                 }
                 color: Theme.marker; font.family: Theme.font; font.pixelSize: 11
             }
             RowLayout {
                 Layout.fillWidth: true
                 visible: root.decodeLimitFps > 0
-                Text { text: "デコード上限（目安）"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12 }
-                Item { Layout.fillWidth: true }
+                Text { text: "Decode limit (est.)"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12; Layout.minimumWidth: implicitWidth }
                 Text {
-                    text: "約 " + Math.round(root.decodeLimitFps) + " fps" + (root.nvdecs.length > 1 ? "（" + root.limitBy + "）" : "")
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight   // 長くなってもはみ出さない
+                    text: "~" + Math.round(root.decodeLimitFps) + " fps" + (root.nvdecs.length > 1 ? " (" + root.limitBy + "-bound)" : "")
                     color: root.perf.videoFps > 0 && root.decodeLimitFps < root.perf.videoFps * 1.1 ? Theme.marker : Theme.text2
                     font.family: Theme.mono; font.pixelSize: 12
                 }
