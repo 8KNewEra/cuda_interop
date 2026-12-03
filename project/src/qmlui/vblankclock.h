@@ -3,21 +3,9 @@
 
 // ==============================================================
 // VblankClock（ウィンドウがあるモニターの vblank の時計）
-//
-//   表示のペース（PlayerController。docs/DECODE_CORE.md 3.6）は「直近の vblank の時刻」と「周期」から
-//   コマを出す vblank を選ぶ。以前は DWM（DwmGetCompositionTimingInfo）の値を使っていたが、Windows 8.1 以降は
-//   hwnd を指定できず画面合成全体（メインのモニター）の値しか返さない。メインが 120Hz でウィンドウが 60Hz のモニターに
-//   あると、120Hz の格子で出す時刻を決めてしまい、60Hz の vblank とずれて swap が毎回止まり、
-//   目標がリフレッシュを超える再生で 55fps 前後に落ちていた。
-//
-//   ここでは専用のスレッドが、ウィンドウがあるモニターの DXGI 出力で IDXGIOutput::WaitForVBlank を回し、
-//   vblank のたびに時刻（mono_now_ns。__global__.h）を記録する。周期は vblank の間隔の移動平均。
-//   ウィンドウが別のモニターへ移ったら（MonitorFromWindow が変わったら）出力を取り直す。
-//   出力が見つからない・測れていない間は grid() が false を返し、呼び出し側は DWM の値に戻る
-//
-//   拍（setTick）: vblank のたびに、受け手のスレッド（GUI）へ「vblank の時刻と、前の拍から何 vblank 進んだか」を届ける。
-//   自前の表示（PresentHost）は、これを表示のペースの時計にする（VideoEngine::onVblankTick）。Present の合図（描いたときだけ来る）と
-//   違い、描かない vblank も数えられるので、同じ絵を毎 vblank 描き直さなくてよい
+//   専用のスレッドがそのモニターの DXGI 出力で WaitForVBlank を回し、時刻と周期（間隔の移動平均）を記録する。
+//   ウィンドウが別のモニターへ移ったら取り直す。測れない間は grid() が false（呼び出し側は DWM に戻る）。
+//   拍（setTick）: vblank のたびに受け手（GUI）へ時刻と進んだ vblank の数を届ける（docs/RENDER_CORE.md 1.2・2.1）
 // ==============================================================
 
 #include <QtGlobal>

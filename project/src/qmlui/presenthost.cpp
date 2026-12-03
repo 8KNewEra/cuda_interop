@@ -192,11 +192,8 @@ void PresentHost::setRootItem(QQuickItem* item)
 // いつ描くか
 // ==============================================================
 
-// UI の変更（Qt Quick の renderRequested / sceneChanged、窓の大きさ・露出）: 次に描ける時に 1 枚。
-//   engine の拍の最中（表示のペース）は自分では描かず、engine に印を付けてもらう（holdUiRender）。拍が次にコマを出す vblank で
-//   一緒に描く。以前はここで次の合図（= 次の vblank）に描いていたので、コマ番号・HUD などがコマごとに変わるたびに
-//   コマとは別の vblank でもう 1 枚描き、2 vblank ごとに出すときも Present が約 220 枚/秒（CSV の swaps がほぼ 2）になって、
-//   その描画が次のコマの処理と表示用 GPU を取り合っていた
+// UI の変更（renderRequested / sceneChanged・窓の大きさ）: 次に描ける時に 1 枚。
+//   拍の最中は自分では描かず、engine に印を付けてもらい次にコマを出す vblank で一緒に描く（docs/RENDER_CORE.md 1.2）
 void PresentHost::requestFrame()
 {
     dirty_ = true;
@@ -370,9 +367,8 @@ bool PresentHost::syncTargetSize()
     return true;
 }
 
-// 見えない QQuickWindow は OS の窓を持たないので、大きさを変えても resizeEvent が来ず、中身（contentItem）の大きさが
-//   追従しない。contentItem はポップアップを重ねる層（Overlay）の基準で、これが 0 のままだと Overlay が窓の中央に置かれ、
-//   メニューがボタンの下ではなく窓の中央に出ていた。窓・contentItem・ルートを明示して合わせる
+// 見えない QQuickWindow は大きさを変えても resizeEvent が来ないので、窓・contentItem・ルートを明示して合わせる
+//   （合わせないと Overlay が窓の中央に置かれ、メニューが中央に出る）
 void PresentHost::resizeScene()
 {
     if (!qw_) return;

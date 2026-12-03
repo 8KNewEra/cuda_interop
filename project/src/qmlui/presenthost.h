@@ -2,27 +2,13 @@
 #define PRESENTHOST_H
 
 // ==============================================================
-// PresentHost（Qt Quick 版 UI の表示の窓。Windows のみ。既定の経路）
-//
-//   責任: 見える窓を持ち、Qt Quick の UI（映像を含む）を 1 枚ずつ描いて自前のスワップチェーンで出す「いつ描くか」を決めること。
-//   部品（それぞれの責任はヘッダーの冒頭）:
-//     ・DxgiSwapChain      … D3D11 とスワップチェーン（待ち行列 1 枚・待機ハンドル）、描く先の canvas、Present
-//     ・GlDxInterop        … canvas を GL のテクスチャとして使う（WGL_NV_DX_interop2）
-//     ・DrawOrderFence     … 描画の後に合図を積み、次のコマの CUDA の仕事にそれを GPU で待たせる（描画と処理の順番）
-//     ・QuickInputForwarder… 見える窓の入力を見えない QQuickWindow へ渡す
-//     ・QQuickRenderControl… 見えない QQuickWindow を GL で canvas へ描く
-//     ・PresentTimeline    … どの present がどの vblank に出たか（表示の統計）。映像のコマが予定の vblank に出たかを engine が判定する
-//     ・PresentTrace       … 診断（RENDER_DEBUG=1）。Present ごとに、遅れたならどこで vblank を越えたか
-//
-//   なぜ: NVIDIA の OpenGL のウィンドウ表示（10bit）は、ドライバ内部の DXGI の待ち行列（3〜4 枚・アプリから制御できない）を
-//   通って出ていて、重い処理で表示の間隔が乱れ、UI の上に映像が出るちらつきもあった（docs/IMG_PROCESS_CORE.md 3.1）
-//
-//   1 枚の流れ（GUI スレッド。描画スレッドは無い）:
-//     待機ハンドルの合図（前の絵が画面に入った）→ polish → lock → beginFrame → sync → render → endFrame → unlock → Present
-//   描くのは描くものがあるときだけ（UI の変更・engine の拍）。合図がまだなら合図が来てから描く。
-//   GUI スレッドは待たない（合図は QWinEventNotifier で受ける）
-//
-//   初期化に失敗したら、呼ぶ側（qmlapp.cpp）が理由を出して終わる（以前あった Qt の窓の経路は削除した）
+// PresentHost（Qt Quick 版 UI の表示の窓。Windows のみ）
+//   見える窓を持ち、Qt Quick の UI（映像を含む）を 1 枚ずつ描いて自前のスワップチェーンで出す。いつ描くかを決める。
+//   部品: DxgiSwapChain（D3D11・待ち行列 1 枚・待機ハンドル）、GlDxInterop（canvas を GL で使う）、
+//   DrawOrderFence（描画と処理の順番）、QuickInputForwarder（入力）、QQuickRenderControl（見えない窓を描く）、
+//   PresentTimeline（表示の統計）、PresentTrace（診断）。
+//   1 枚の流れ（GUI スレッド）: 合図 → polish → beginFrame → sync → render → endFrame → Present。GUI スレッドは待たない。
+//   理由・経緯は docs/RENDER_CORE.md 1.1
 // ==============================================================
 
 #include "src/qmlui/dxgiswapchain.h"

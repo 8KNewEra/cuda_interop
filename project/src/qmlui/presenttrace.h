@@ -2,22 +2,10 @@
 #define PRESENTTRACE_H
 
 // ==============================================================
-// PresentTrace（診断。RENDER_DEBUG=1 のときだけ render_present.csv に書く。PresentHost が GUI スレッドで使う）
-//
-//   責任: Present 1 回ごとに「狙った vblank に出たか」と、遅れたなら「どこで vblank を越えたか」を、
-//   時刻の実測で 1 行ずつ CSV に書き、5 秒ごとに遅れた映像のコマの内訳を返す（PresentHost::logStats が出す）。
-//
-//   時刻はすべて「その描画を起こした vblank」から測る。締め切り = その次の vblank（ここまでに GPU の描画が終わっていれば、
-//   その vblank で画面合成に拾われる）。画面に出るのは画面合成の分だけ後（ウィンドウ表示では締め切りの 1 vblank 後）なので、
-//   遅れの基準（base_vb）は直近の映像のコマで一番多かった遅れとし、それより後に出たコマを「遅れた」とする
-//   （一番早いものにすると、1 vblank ごとを試した短い間に画面合成を通らずに出たコマに引きずられた）:
-//     実際の vblank の時刻と番号は DXGI の表示の統計（SyncQPCTime・SyncRefreshCount）から取る（VblankClock の時刻は
-//     WaitForVBlank から戻った時刻なので、起きるまでの遅れ（tick_wake）として別に出す）
-//   遅れた映像のコマを、締め切り（狙った vblank）を最初に越えた段で分ける:
-//     A 描き始めが遅い: CPU が Present を返したのが締め切りの後（拍が GUI に届くまで・描く CPU の時間・前の Present の空き待ち）
-//     B GPU の描画が遅い: Present は間に合ったが、描画が GPU で終わったのが締め切りの後（処理の後ろに並んだ等）
-//     C 画面に入るまでが遅い: 描画も締め切り前に終わったのに、その vblank に出なかった（Present から画面に入るまで）
-//   決め打ちの余裕は置かない（締め切りより前か後かだけで分ける）
+// PresentTrace（診断。RENDER_DEBUG=1 のときだけ render_present.csv に書く。GUI スレッド）
+//   Present 1 回ごとに狙った vblank に出たかと、遅れたならどの段で越えたか（A 描き始め / B GPU の描画 / C 画面に入るまで）を書き、
+//   5 秒ごとに内訳を返す。時刻は描画を起こした vblank から測り、締め切りはその次の vblank。基準（base_vb）は直近の最頻値。
+//   列と分け方は docs/RENDER_CORE.md 9.1
 // ==============================================================
 
 #include "src/qmlui/dxgiswapchain.h"
@@ -40,9 +28,8 @@ public:
 
     bool enabled() const { return enabled_; }
 
-    // 描く前（GL の文脈がカレント）。tickVbNs = この描画を起こした拍の時刻（VblankClock）、tickRecvNs = GUI がその拍を受けた時刻、
-    //   tickPostNs = VblankClock がその拍を送った時刻、gui = 送ってから受けるまで GUI スレッドを塞いでいた処理（GuiActivity）、
-    //   waitedSlot = 拍のときに前の Present がまだ画面に入っておらず、空くまで待ってから描いた
+    // 描く前（GL の文脈がカレント）。tickVbNs = 拍の時刻、tickRecvNs = GUI が受けた時刻、tickPostNs = 送った時刻、
+    //   gui = その間 GUI スレッドを塞いでいた処理、waitedSlot = 前の Present が画面に入るのを待ってから描いた
     void beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, qint64 tickPostNs,
                    const GuiActivity::Blame& gui, bool waitedSlot);
     // Qt Quick の sync（QML の変更をシーングラフへ写す）が終わった（描く CPU の時間のうち、どこが長いかを分ける）
@@ -85,7 +72,6 @@ private:
     bool enabled_ = false;
     std::unique_ptr<QFile>       file_;
     std::unique_ptr<QTextStream> out_;
-    qint64 t0Ns_ = 0;
     int    lines_ = 0;
 
     void*  pfnQueryCounter_ = nullptr;

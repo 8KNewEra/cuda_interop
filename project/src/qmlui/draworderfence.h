@@ -3,19 +3,9 @@
 
 // ==============================================================
 // DrawOrderFence（Windows のみ。PresentHost が持つ）
-//
-//   責任: 表示の描画（PresentHost の GL）と次のコマの処理（engine の CUDA）の順番を、GPU の上で決めること。
-//     描画を積んだ直後に、同じ GL の文脈でフェンスの値を進める合図（glSignalSemaphoreEXT）を積む。
-//     engine は次のコマの CUDA の仕事の前に、その値を GPU で待つ（cudaWaitExternalSemaphoresAsync。VideoEngine::upload）。
-//     CPU は描画の終わりを待たずに次のコマを積める。順番は GPU が守るので、知らせの遅れ・ドライバの文脈の切り替え方に左右されない。
-//
-//   以前は CPU が描画の終わりのフェンスを待ってから次のコマを積んでいた（DrawDoneWaiter。それより前は 1ms ごとのタイマー）。
-//   別々の文脈の仕事を GPU がどの順に動かすかはドライバ任せで、CPU が順番を守るには描画の終わりまで待つしかなく、
-//   その待ちと知らせの遅れが upload を遅らせていた（docs/IMG_PROCESS_CORE.md）。
-//
-//   フェンスは D3D12 のフェンス（共有）。GL（GL_EXT_semaphore_win32）と CUDA（外部セマフォ）が同じものを読み込める。
-//   D3D12 のデバイスはフェンスを作るためだけに、GL と同じ GPU（LUID）で作る。
-//   使えない環境（拡張が無い等）では valid() が false になり、engine は CPU で待つ（理由はログに出る）
+//   描画（PresentHost の GL）と次のコマの処理（engine の CUDA）の順番を GPU で決める: 描画の直後に共有フェンスの値を進め
+//   （glSignalSemaphoreEXT）、engine は次のコマの CUDA の仕事の前にその値を GPU で待つ。CPU は描画の終わりを待たない。
+//   フェンスは D3D12 の共有フェンス（GL と同じ GPU で作る）。使えなければ valid() が false（docs/RENDER_CORE.md 1.3）
 // ==============================================================
 
 #include <QtGlobal>

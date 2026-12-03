@@ -3,15 +3,10 @@
 
 // ==============================================================
 // PlayerController（QML 版の中心。context property "player"）
-//
-//   Widgets 版 MainWindow の「UI 以外の部分」を QML から使える形にしたもの。
-//   デコード／fps／info スレッドの管理、再生操作、範囲、ジャンプ、
-//   フィルタ、エンコードの段取りは MainWindow と同じ手順。
-//
-//   映像そのものは VideoEngine → VideoItem が直接やり取りするので、
-//   ここを通るのはフレーム番号や時刻などの軽い値だけ。
-//   画像処理の設定は g_AppSettings に直接持つ（終了時に logfile_control が ini 保存）。
-//   変更したら engine の filter_change_flag を立てて再描画する。
+//   Widgets 版 MainWindow の UI 以外の部分を QML から使える形にしたもの（デコード・刻み・情報のスレッド、再生操作、範囲、
+//   フィルタ、エンコードの段取り）。映像は VideoEngine → VideoItem が直接やり取りし、ここを通るのは軽い値だけ。
+//   画像処理の設定は g_AppSettings に持ち、変えたら engine の filter_change_flag を立てる。
+//   表示のペース・表示の間隔・デコードの上限・UI の通知は docs/RENDER_CORE.md 2〜5
 // ==============================================================
 
 #include <QObject>
@@ -103,9 +98,9 @@ class PlayerController : public QObject
     Q_PROPERTY(double speed     READ speed     WRITE setSpeed     NOTIFY speedChanged)
     Q_PROPERTY(int    volume    READ volume    WRITE setVolume    NOTIFY volumeChanged)
 
-    // ---- 情報表示（infoChanged は動画情報の表示中・エンコード中以外に 500ms ごと）----
-    //   videoInfo: ファイル・コーデック・解像度・pixel（ビット深度など）・audio（コーデック等）・fps など
-    //   gpus: [{id, name, sm, usage, g3d, cuda, dec, memUsed, memMax, primary}]（g3d / cuda は取れない環境で -1）
+    // ---- 情報表示（infoChanged は 500ms ごと）----
+    //   videoInfo: ファイル・コーデック・解像度・pixel・audio・fps など
+    //   gpus: [{id, name, sm, usage, g3d, cuda, dec, memUsed, memMax, primary}]（g3d / cuda は取れなければ -1）
     Q_PROPERTY(QVariantMap  videoInfo READ videoInfo NOTIFY infoChanged)
     Q_PROPERTY(QVariantList gpus      READ gpus      NOTIFY infoChanged)
     Q_PROPERTY(QVariantMap  histogram READ histogram NOTIFY histogramChanged)
@@ -238,7 +233,6 @@ public:
     // 範囲つまみを離したとき。つまみに押された再生位置を高精度シークで確定する
     Q_INVOKABLE void rangeDragFinished();
 
-    Q_INVOKABLE void allFiltersOff();
     Q_INVOKABLE void screenshot();
     Q_INVOKABLE void openScreenshotSettings();
     Q_INVOKABLE void openDecodeSettings();   // ファイル → デコード設定…
@@ -284,8 +278,7 @@ private:
     bool canUseGpuDecode(const QString& filename);
 
     // ---- 止めたデコーダの片付け（GUI スレッドは待たない。docs/DECODE_CORE.md 3.7）----
-    //   片付け（NVDEC・FFmpeg・音声の解放、GPU の同期）はデコードスレッドの上で行い、終わったら destroyed で知らせる。
-    //   次のファイルは片付けが終わってから開く（デコーダは VideoInfo などの共有の状態を書くので、前の片付けと重ねない）
+    //   片付けはデコードスレッドで行い destroyed で知らせる。次のファイルは片付けが終わってから開く
     QList<QThread*> retiringThreads_;            // 止めたスレッド（終わったものから消す。アプリの終了時だけ待つ）
     int     retiringDecoders_ = 0;               // 片付けが終わっていないデコーダの数
     QString pendingOpenPath_;                    // 片付けが終わったら開くファイル（空 = なし）
@@ -297,9 +290,8 @@ private:
     qint64  retireStartNs_ = 0;                  // 止めた時刻（ログ用）
     void onDecoderRetired();
 
-    // ---- 開いた直後の準備（準備がそろってから再生を始める。docs/DECODE_CORE.md 3.8）----
-    //   デコーダの準備ができたら最初のコマを 1 枚だけデコードして止めたまま出し、表示側の組がそろうのを待つ。
-    //   そろったら拍（fps_thread）・再生・音声・表示のペースの計測をそろって始める
+    // ---- 開いた直後の準備（docs/DECODE_CORE.md 3.8）----
+    //   最初のコマを 1 枚だけデコードして止めたまま出し、組がそろったら刻み・再生・音声をそろって始める
     bool    preparing_ = false;
     bool    prepFirstFrame_ = false;      // 最初のコマが届いた
     bool    prepRing_ = false;            // 表示側の組がそろった（VideoEngine::ringCompleted）
@@ -314,18 +306,16 @@ private:
     void decode_view(VideoFrame Frame, bool pause, bool reverse);
     void showFrame(const VideoFrame& f);   // 表示するコマの番号・時刻を画面へ（frameChanged）
 
-    // ---- 表示のペース（vblank に合わせて出す。docs/DECODE_CORE.md 3.6）----
-    //   安定した順方向の通常再生だけ、届いたコマをすぐ upload せず待ち行列に置き、実際の vblank（DWM）の格子に
-    //   合わせた時刻に 1 枚ずつ出す。受け取りの返事（receve_decode_flag）は出したときに 1 枚ずつ返す
-    //   （待ち行列のコマは「GUI の未受け取り ≦ 2」の枠の中。リング 6 段の勘定は変わらない）
+    // ---- 表示のペース（vblank に合わせて出す。docs/RENDER_CORE.md 2）----
+    //   安定した順方向の通常再生だけ、届いたコマを待ち行列に置き、出す sync を決めて 1 枚ずつ出す。
+    //   受け取りの返事は出したときに 1 枚ずつ返す（待ち行列は「GUI の未受け取り ≦ 2」の枠の中）
     std::deque<VideoFrame> presentQueue_;
     QTimer  presentTimer_;              // 裏が空かないまま 100ms 経ったら上書きして進める（描画が止まっているときの保険）
     qint64  nextIdealNs_ = 0;           // 次のコマの理想の表示時刻（0 = 起点を取り直す）
     qint64  pacedFrameDurNs_ = 0;       // 1 コマの長さ（fps × 再生速度から）
     int     pacingEnv_ = -1;            // CUDA_VIEWER_PACING（0 で切る）。-1 = 未読
-    qint64  lastPresentedVNs_ = 0;      // 最後に裏に描いたコマを出す vblank（同じ vblank に 2 枚出さない）
     quint64 lastTargetGen_ = 0;         // 最後に裏に描いたコマを入れる sync の回数（VideoEngine::setNextReleaseGen）
-    // 何 vblank ごとに出すか（1 コマに要る時間が 1 周期に収まらないとき 2 以上。docs/IMG_PROCESS_CORE.md）
+    // 何 vblank ごとに出すか（1 コマに要る時間が 1 周期に収まらないとき 2 以上。docs/RENDER_CORE.md 3）
     int     presentEveryN_ = 1;
     void    resetDecodeCap();           // デコードの上限を忘れて取り直す（前提が変わった: 再生速度・1 コマの GPU の仕事）
     qint64  presentLowerSinceNs_ = 0;   // 下げてよい状態が続いている起点（下げるのは presentLowerWaitNs_ 続いてから）
@@ -346,7 +336,7 @@ private:
     // 表示に回らないコマをデコーダが送らずに捨ててよいか（g_display_queue_busy）を今の状態に合わせる
     //   vsync オンのリフレッシュより速い再生で、待ち行列にまだ出していないコマがあるとき true
     void    syncDecodeSkip();
-    // リフレッシュより速い再生: データが表示用 GPU に揃ったコマだけを出す候補にする（docs/DECODE_CORE.md 3.6）
+    // リフレッシュより速い再生: データが表示用 GPU に揃ったコマだけを出す候補にする（docs/RENDER_CORE.md 2.3）
     static bool frameDataReady(const VideoFrame& f);   // decode_ready を待たずに調べる（無ければ揃っている）
     void    pruneOverRefreshQueue();                   // 揃った一番新しいコマより古いコマを捨てる（新しい未着のコマは残す）
     QTimer  readyPollTimer_;                           // 揃っていないコマしか無いとき 1ms おきに見直す
@@ -379,9 +369,8 @@ private:
     bool    updatePacingInner(const char*& why);
     void    applyDecodeCap();
 
-    // ---- UI の定期更新を表示のペースの空き時間に寄せる（docs/DECODE_CORE.md 3.6）----
-    //   性能 HUD（250ms）・動画情報（500ms）・推移の記録（1 秒）の通知は QML の評価と追加の描画を起こす。
-    //   表示のペースの最中は印だけ付け、この拍の描画を積んだ直後（VideoEngine::drawIssued）にまとめて出す
+    // ---- UI の通知を描画を積んだ直後へ寄せる（docs/RENDER_CORE.md 5）----
+    //   性能 HUD・動画情報・推移の記録の通知は、表示のペースの最中は印だけ付け、drawIssued の後にまとめて出す
     enum UiTick { UiPerf = 1, UiInfo = 2 };
     int     pendingUi_ = 0;
     int     infoTicks_ = 0;
@@ -455,9 +444,7 @@ private:
     bool render_active_ = false;
     static const int kSteadyPlayFrames = 5;
 
-    // ユーザーが再生（順・逆）を指示している間だけ true
-    //   シークやコマ送りでも pause=false のフレームが流れるので、
-    //   描画 fps の表示はフレームの状態ではなくこちらを条件にする
+    // ユーザーが再生（順・逆）を指示している間だけ true（シークやコマ送りでも pause=false のコマが流れるため）
     bool play_intent_ = false;
     // エンコード設定を開いた時点の位置と再生状態（閉じたらここへ戻す）
     int  resume_frame_   = -1;
@@ -478,7 +465,6 @@ private:
     bool range_pushed_play_ = false;
     int  pushed_frame_ = 0;
     void pushPlayIntoRange();
-    QString play_time_ = "00:00";
     // 開いたファイルの映像・音声の概要（動画情報に出す。canUseGpuDecode で読む）
     QString srcPixel_;          // "10bit 4:2:0 · PQ" など
     int     displayBits_ = 0;   // ウィンドウの色バッファの深さ（setDisplayBits。0 = まだ分からない）

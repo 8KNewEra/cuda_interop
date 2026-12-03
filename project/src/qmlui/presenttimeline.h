@@ -2,23 +2,10 @@
 #define PRESENTTIMELINE_H
 
 // ==============================================================
-// PresentTimeline（自前の表示 PresentHost の、表示の実績。GUI スレッドだけで使う）
-//
-//   責任: 映像のコマが「予定どおりの vblank に出たか」を、DXGI の表示の統計（実際に画面に出た present と vblank の番号）で
-//   判定すること。時計からの推測（swap の間隔・vblank の時計）は使わない。
-//     ・noteStats: 表示の統計を受け取り、「present の番号 → 画面に出た vblank の番号」を控える（PresentHost が合図ごと・Present の前に呼ぶ）
-//     ・addFrame: 新しい映像のコマを初めて運んだ present と、そのコマが実際に表に入った sync の回数を登録する（VideoEngine）
-//     ・resolve: 画面に出たと分かったコマについて、前のコマとの「実際の vblank の差」と「表に入った sync の差」を比べる。
-//       実際の方が大きい = 表に入ってから画面に出るまでの間に vblank を取りこぼした（表示側の遅れ: その vblank に Present が
-//       間に合わなかった、または描かなかった）。
-//       処理が sync に間に合わず表に入るのが遅れた分（処理側の遅れ）はここでは数えない（VideoEngine が sync の回数で直接分かる）
-//
-//   sync の差は vblank の差と同じ数え方（自前の表示では sync の回数を vblank の拍で数える。VideoEngine::onVblankTick）。
-//   一時停止・シークなどで予定の数え方が続かない所は resetChain で切る
-//
-//   診断: 表示側で vblank に遅れたコマの数（takeLateCount。PresentHost の 5 秒ごとのログ）
-//
-//   統計が取れない（画面合成の都合など）present はどの vblank に出たか分からないので、その前後は比べない（遅れとも数えない）
+// PresentTimeline（表示の実績。GUI スレッド）
+//   映像のコマが予定の vblank に出たかを、DXGI の表示の統計（present の番号 → 画面に出た vblank の番号）で判定する。
+//   noteStats: 統計を控える、addFrame: コマを初めて運んだ present と表に入った sync を登録、
+//   resolve: 前のコマとの「vblank の差」と「sync の差」を比べ、大きければ表示側の遅れ。resetChain で比べる鎖を切る
 // ==============================================================
 
 #include "src/qmlui/dxgiswapchain.h"

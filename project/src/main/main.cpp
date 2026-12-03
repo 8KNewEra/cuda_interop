@@ -16,7 +16,7 @@
 
 // ---- 診断: ログをファイルへ（CUDA_VIEWER_LOG_FILE=<パス>）----
 //   Qt Creator の出力は長いと省略されるので、Qt のログ（QT_LOGGING_RULES の qt.scenegraph.renderloop など）を丸ごと残すため。
-//   各行の先頭は mono_now_ns の ms（CSV の t_ms の起点は「表示のログ」の行に出る t0）とスレッド。コンソールへも従来どおり出す
+//   各行の先頭は mono_now_ns の ms（RENDER_DEBUG の CSV の時刻と同じ値）とスレッド。コンソールへも従来どおり出す
 namespace {
 QFile*           g_logFile = nullptr;
 QMutex           g_logMutex;

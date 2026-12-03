@@ -31,9 +31,8 @@ PresentTrace::PresentTrace()
     *out_ << "present_id,t_ms,new_frame,waited_slot,period_ms,tick_wake_ms,tick_recv_ms,draw_begin_ms,draw_submit_ms,"
              "present_ret_ms,gpu_start_ms,gpu_end_ms,shown_ms,late_vb,base_vb,cause,"
              "tick_post_ms,gui_busy,gui_busy_ms,gui_child,gui_child_ms,gui_other_ms,draw_sync_ms,ui_flushed\n";
-    t0Ns_ = mono_now_ns();
     enabled_ = true;
-    qDebug().noquote() << QString("[RenderDebug] Present ごとの記録: %1（t_ms の起点 %2 ms）").arg(path).arg(t0Ns_ / 1e6, 0, 'f', 3);
+    qDebug().noquote() << "[RenderDebug] Present ごとの記録:" << path;
 }
 
 PresentTrace::~PresentTrace()
@@ -229,7 +228,7 @@ void PresentTrace::write(const Rec& r)
     }
     if (!out_) return;
     auto num = [](double v) { return QString::number(v, 'f', 3); };
-    *out_ << r.presentId << ',' << num(byTick ? (vb0 - t0Ns_) / 1e6 : (r.beginNs - t0Ns_) / 1e6) << ','
+    *out_ << r.presentId << ',' << num((byTick ? vb0 : r.beginNs) / 1e6) << ','
           << (r.newFrame ? 1 : 0) << ',' << (r.waitedSlot ? 1 : 0) << ',' << num(per > 0 ? per / 1e6 : -1.0) << ','
           << num(rel(r.tickVbNs)) << ',' << num(rel(r.tickRecvNs)) << ',' << num(rel(r.beginNs)) << ','
           << num(rel(r.submitNs)) << ',' << num(rel(r.retNs)) << ','
