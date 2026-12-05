@@ -6,6 +6,7 @@
 //   カーネル本体は cuda_kernels/ の
 //     8bit 経路（RGBA8 テクスチャ） : decode_8bit / encode_8bit / histogram_8bit
 //     10bit 経路（RGBA16 テクスチャ）: decode_10bit / encode_10bit / histogram_10bit
+//     処理パス（両方の経路）        : proc_filters（パスの並び・バッファは cuda_imageprocess_filters.cpp）
 //   どちらを使うかは VideoEngine が素材のビット深度で決める（Widgets 版は常に 8bit 経路）。
 //   カーネルを足すときは .cu に extern "C" で書き、下の extern 宣言とメソッドを足す。
 
@@ -120,6 +121,24 @@ extern "C"{
     __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height);
     __global__ void histgram10_status_kernel(const HistData10* Histdata, HistStats* out_stats);
     __global__ void histgram10_normalize_kernel(float* vbo, const HistData10* Histdata, const HistStats* input_stats);
+
+    // ---- proc_filters.cu: 処理パス（rgba8 = 8bit 経路、rgba16 = 10bit 経路。convolve は r1..r4 = 3×3..9×9）----
+    __global__ void proc_color_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ColorArgs a);
+    __global__ void proc_color_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ColorArgs a);
+    __global__ void proc_convolve_r1_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r2_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r3_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r4_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r1_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r2_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r3_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r4_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_sobel_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_sobel_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_copy_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h);
+    __global__ void proc_copy_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h);
+    __global__ void proc_diff_rgba8_kernel (procgpu::Image a, procgpu::Image b, int w, int h, procgpu::DiffStats* out);
+    __global__ void proc_diff_rgba16_kernel(procgpu::Image a, procgpu::Image b, int w, int h, procgpu::DiffStats* out);
 }
 
 // --------------------------------------------------------------
@@ -141,6 +160,8 @@ CUDA_ImageProcess::CUDA_ImageProcess(){
 }
 
 CUDA_ImageProcess::~CUDA_ImageProcess(){
+    proc_release();        // 処理パスのバッファ（cudaFree は GPU の仕事が終わるのを待ってから放す）
+    proc_free_compare();
     qDebug() << "CUDA_ImageProces: Destructor called";
 }
 
@@ -641,4 +662,81 @@ bool CUDA_ImageProcess::histgram_normalize10(float* vbo, HistData10* Histdata, H
     dim3 grid((HIST10_BINS + block.x - 1) / block.x);
     cudaError_t err = cudaLaunchKernel((void*)histgram10_normalize_kernel, grid, block, args, 0, stream);
     return launch_check(err, "histgram10_normalize_kernel");
+}
+
+
+// ##############################################################
+// 処理パス（両方の経路。proc_filters.cu）。パスの並び・バッファは cuda_imageprocess_filters.cpp
+// ##############################################################
+
+// color / copy: 32×8 のブロックで 1 画素ずつ
+static dim3 proc_pixel_grid(int w, int h) { return dim3((w + 31) / 32, (h + 7) / 8); }
+// convolve / sobel: kTileBX×kTileBY スレッドで kTileBX×（kTileBY×kTileRows）画素
+static dim3 proc_tile_grid(int w, int h)
+{
+    using namespace procgpu;
+    return dim3((w + kTileBX - 1) / kTileBX, (h + kTileBY * kTileRows - 1) / (kTileBY * kTileRows));
+}
+
+bool CUDA_ImageProcess::proc_color(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+                                   const procgpu::ColorArgs& a, cudaStream_t stream)
+{
+    procgpu::Image in = src, out = dst;
+    procgpu::ColorArgs ca = a;
+    void* args[] = { &in, &out, &w, &h, &ca };
+    const void* k = rgba16 ? (const void*)proc_color_rgba16_kernel : (const void*)proc_color_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_color");
+}
+
+bool CUDA_ImageProcess::proc_convolve(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+                                      const procgpu::ConvArgs& a, const procgpu::ColorArgs* pre, cudaStream_t stream)
+{
+    static const void* const k8[4]  = { (const void*)proc_convolve_r1_rgba8_kernel,  (const void*)proc_convolve_r2_rgba8_kernel,
+                                        (const void*)proc_convolve_r3_rgba8_kernel,  (const void*)proc_convolve_r4_rgba8_kernel };
+    static const void* const k16[4] = { (const void*)proc_convolve_r1_rgba16_kernel, (const void*)proc_convolve_r2_rgba16_kernel,
+                                        (const void*)proc_convolve_r3_rgba16_kernel, (const void*)proc_convolve_r4_rgba16_kernel };
+    if (a.radius < 1 || a.radius > 4) {   // 係数は 3×3〜9×9（proc_into が 1〜4 に収める）
+        qWarning() << "[CUDA] proc_convolve: radius out of range:" << a.radius;
+        return false;
+    }
+    procgpu::Image in = src, out = dst;
+    procgpu::ConvArgs ca = a;
+    int usePre = pre ? 1 : 0;
+    procgpu::ColorArgs p = pre ? *pre : procgpu::ColorArgs{};
+    void* args[] = { &in, &out, &w, &h, &ca, &usePre, &p };
+    const void* k = (rgba16 ? k16 : k8)[a.radius - 1];
+    return launch_check(cudaLaunchKernel(k, proc_tile_grid(w, h), dim3(procgpu::kTileBX, procgpu::kTileBY), args, 0, stream),
+                        "proc_convolve");
+}
+
+bool CUDA_ImageProcess::proc_sobel(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+                                   const procgpu::SobelArgs& a, const procgpu::ColorArgs* pre, cudaStream_t stream)
+{
+    procgpu::Image in = src, out = dst;
+    procgpu::SobelArgs sa = a;
+    int usePre = pre ? 1 : 0;
+    procgpu::ColorArgs p = pre ? *pre : procgpu::ColorArgs{};
+    void* args[] = { &in, &out, &w, &h, &sa, &usePre, &p };
+    const void* k = rgba16 ? (const void*)proc_sobel_rgba16_kernel : (const void*)proc_sobel_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, proc_tile_grid(w, h), dim3(procgpu::kTileBX, procgpu::kTileBY), args, 0, stream),
+                        "proc_sobel");
+}
+
+bool CUDA_ImageProcess::proc_copy(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+                                  cudaStream_t stream)
+{
+    procgpu::Image in = src, out = dst;
+    void* args[] = { &in, &out, &w, &h };
+    const void* k = rgba16 ? (const void*)proc_copy_rgba16_kernel : (const void*)proc_copy_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_copy");
+}
+
+// 差の集計は grid-stride（1024 ブロック × 256 スレッド。ブロックで足してから全体へ）
+bool CUDA_ImageProcess::proc_diff(const procgpu::Image& a, const procgpu::Image& b, int w, int h, bool rgba16,
+                                  procgpu::DiffStats* out, cudaStream_t stream)
+{
+    procgpu::Image ia = a, ib = b;
+    void* args[] = { &ia, &ib, &w, &h, &out };
+    const void* k = rgba16 ? (const void*)proc_diff_rgba16_kernel : (const void*)proc_diff_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, dim3(1024), dim3(256), args, 0, stream), "proc_diff");
 }

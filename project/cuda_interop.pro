@@ -69,6 +69,8 @@ SOURCES += \
     $$PWD/src/info/info_thread.cpp \
     $$PWD/src/info/logfile_control.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess.cpp \
+    $$PWD/src/imageprocess/procparams.cpp \
+    $$PWD/src/imageprocess/cuda_imageprocess_filters.cpp \
     $$PWD/src/main/fps_thread.cpp \
     $$PWD/src/main/gpuworklog.cpp \
     $$PWD/src/main/renderdebug.cpp \
@@ -123,6 +125,7 @@ HEADERS += \
     $$PWD/src/info/info_thread.h \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
+    $$PWD/src/imageprocess/procparams.h \
     $$PWD/src/main/fps_thread.h \
     $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/renderdebug.h \
@@ -218,6 +221,9 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       decode_rows.cuh    : NVDEC のタイル → RGBA の行ごとの共通部（decode_8bit / decode_10bit。デコードの本線）
 #       encode_rows.cuh    : RGBA → NV12 / P010 のタイルの行ごとの共通部（encode_8bit / encode_10bit。エンコードの本線）
 #       xfer_compress.cu   : マルチ GPU の圧縮転送（差分・詰め直し・圧縮チャンクの受け渡し。xfer_codec.cpp から）
+#       proc_filters.cu    : 処理パス（補正・ガウシアン・ソーベル・平均化と GL 版との比べ）。8bit / 10bit 両方
+#                            （rgba8 / rgba16 のカーネルを並べる。引数の構造体は proc_filters.h。パスの並びは
+#                            src/imageprocess/cuda_imageprocess_filters.cpp）
 #     起動口は src/imageprocess/cuda_imageprocess.cpp
 #   ・.cu を変更しただけなら通常のビルドで、変わったものだけ再コンパイルされる
 #   ・cuda_kernels/ の .cuh / .h を変えると、全カーネルを再コンパイルする
@@ -231,7 +237,8 @@ CUDA_SOURCES = \
     $$PWD/cuda_kernels/decode_10bit.cu \
     $$PWD/cuda_kernels/encode_10bit.cu \
     $$PWD/cuda_kernels/histogram_10bit.cu \
-    $$PWD/cuda_kernels/xfer_compress.cu
+    $$PWD/cuda_kernels/xfer_compress.cu \
+    $$PWD/cuda_kernels/proc_filters.cu
 CUDA_HEADERS = $$files($$PWD/cuda_kernels/*.cuh) $$files($$PWD/cuda_kernels/*.h)
 CUDA_ARCHS   = 75 86 89 90 120
 

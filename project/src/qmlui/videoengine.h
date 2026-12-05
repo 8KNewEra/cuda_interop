@@ -11,6 +11,7 @@
 #include "src/qmlui/slotmaker.h"
 #include "src/videoprocess/save_encode.h"
 #include "src/imageprocess/cuda_imageprocess.h"
+#include "src/imageprocess/procparams.h"   // 処理パスの値（GL・CUDA 共用）
 #include "src/main/__global__.h"
 #include "src/main/glwidget.h"          // CudaObjRetireRing を共用する
 #include "src/qmlui/perfmeter.h"       // 性能 HUD の計測
@@ -238,9 +239,19 @@ private:
     void setShaderUniformEnable();
     void uploadKernels();                 // 係数をシェーダの uniform へ
 
-    struct KernelData { int size = 0; float k[81] = {}; };
-    KernelData gaussKernel_, avgKernel_;
+    FilterTaps gaussKernel_, avgKernel_;  // ガウシアン / 平均化の係数（FilterKernel から）
     bool kernel_change_flag = false;
+
+    // ---- 処理パス（入力テクスチャ → fbo）を GL / CUDA のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）----
+    //   CUDA_VIEWER_PROC = cuda（既定）/ gl / compare（GL でかけて表示し、CUDA 版との差をログへ）
+    enum class ProcBackend { Gl, Cuda, Compare };
+    static ProcBackend procBackendFromEnv();
+    ProcBackend procBackend_ = ProcBackend::Cuda;
+    ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
+    void processGl();                     // シェーダでかける（fbo / tempfbo を交互に使う）
+    bool processCuda(bool compareOnly);   // CUDA でかける（compareOnly: fbo は変えず、GL 版の結果と比べる）
+    bool mapGlPair(cudaGraphicsResource* a, cudaGraphicsResource* b);     // GL の資源 2 つを 1 つずつ map（interop_stream）
+    bool unmapGlPair(cudaGraphicsResource* a, cudaGraphicsResource* b);
     void setShaderUniform(int width, int height);
 
     void initCudaTexture(int width, int height);
@@ -385,7 +396,7 @@ private:
 
     // ---- CUDA interop ----
     cudaGraphicsResource* cudaResource1 = nullptr;   // 入力テクスチャ
-    cudaGraphicsResource* cudaResource2 = nullptr;   // FBO（NVENC / ヒストグラム）
+    cudaGraphicsResource* cudaResource2 = nullptr;   // 裏の fbo（CUDA 版の処理パス / NVENC / スポイト。SurfaceLoadStore で登録）
     cudaGraphicsResource_t cudaResource_screenshot = nullptr;
     CUDA_ImageProcess* CUDA_IMG_Proc = nullptr;
     cudaStream_t interop_stream = nullptr;
@@ -393,6 +404,8 @@ private:
 
     CudaObjRetireRing inputSurfRetire;
     CudaObjRetireRing fboTexRetire;
+    CudaObjRetireRing procInRetire_;      // CUDA 版の処理パス: 入力テクスチャの surface
+    CudaObjRetireRing procOutRetire_;     //                    fbo の surface
 
     // in-flight クランプ（GLWidget と同じ理由で 2）
     static const int kMaxFramesInFlight = 2;
@@ -446,7 +459,7 @@ private:
     struct Slot {
         bool   valid = false;                      // 表: 出すコマがある
         GLuint fbo = 0, fboTex = 0, tempfbo = 0, tempTex = 0;
-        cudaGraphicsResource* res = nullptr;       // fboTex の登録（NVENC / ヒストグラム / スポイト）
+        cudaGraphicsResource* res = nullptr;       // fboTex の登録（CUDA 版の処理パスの書き込み / NVENC / スポイト）
         cudaGraphicsResource* resShot = nullptr;   // fboTex の登録（画像保存）
         int    w = 0, h = 0; bool rgba16 = false;  // fbo / tempfbo を作ったときの大きさ・形式
         GLuint dispTex = 0;                        // 表示するテクスチャ（fboTex か tempTex）

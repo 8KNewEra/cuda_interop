@@ -180,7 +180,7 @@ void VideoEngine::noteRingProgress()
     emit ringCompleted();
 }
 
-// fbo / tempfbo と、fbo の CUDA の登録 2 つ（NVENC・ヒストグラム・スポイト用と画像保存用）を作る
+// fbo / tempfbo と、fbo の CUDA の登録 2 つ（CUDA 版の処理パス・NVENC・スポイト用と画像保存用）を作る
 bool VideoEngine::createSlot(Slot& s, int width, int height)
 {
     s = Slot{};
@@ -195,6 +195,9 @@ bool VideoEngine::createSlot(Slot& s, int width, int height)
                      rgba16_ ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        // 端の外は端の画素を伸ばす（畳み込みのパスが反対側の端を混ぜない。CUDA 版と同じ扱い）
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glBindTexture(GL_TEXTURE_2D, 0);
@@ -209,7 +212,8 @@ bool VideoEngine::createSlot(Slot& s, int width, int height)
         destroySlot(s);
         return false;
     }
-    cudaError_t err = cudaGraphicsGLRegisterImage(&s.res, s.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly);
+    // CUDA 版の処理パスが surface で書くので SurfaceLoadStore（NVENC・スポイトの読み出しもこの登録）
+    cudaError_t err = cudaGraphicsGLRegisterImage(&s.res, s.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsSurfaceLoadStore);
     if (err != cudaSuccess) {
         qWarning() << "cudaGraphicsGLRegisterImage (fbo) error:" << cudaGetErrorString(err);
         s.res = nullptr;

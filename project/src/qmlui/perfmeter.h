@@ -3,7 +3,8 @@
 
 // ==============================================================
 // PerfMeter（性能 HUD の計測。HUD が ON のときだけ動く。OFF の間は各フックが即 return する）
-//   段: decode / convert（CUDA イベント）/ process・display tools（GL タイムスタンプ）/ histogram・upload（CPU）/
+//   段: decode / convert（CUDA イベント）/ process（GL タイムスタンプか、CUDA 版は CUDA イベント）・display tools（GL）/
+//   histogram・upload（CPU）/
 //   compress・transfer・expand（マルチ GPU）、受け取り間隔・表示間隔・upload→表示・飛ばしたコマ（画面に出たコマ）。
 //   GPU の結果は後から届くのでリングで受ける。take() までの区間の平均と最大を返す
 // ==============================================================
@@ -28,6 +29,8 @@ public:
     void frameBegin(QOpenGLFunctions_4_5_Core* gl);                 // upload の先頭
     void convertBegin(cudaStream_t s);                              // 変換カーネルの前後
     void convertEnd(cudaStream_t s);
+    void filterCudaBegin(cudaStream_t s);                           // 処理パスの前後（CUDA 版。GL 版は glMark）
+    void filterCudaEnd(cudaStream_t s);
     void glMark(QOpenGLFunctions_4_5_Core* gl, GlMark m);           // シェーダの前後
     void addHistogram(double ms);                                   // ヒストグラム（CPU）
     void frameEnd();                                                // upload の最後
@@ -66,8 +69,9 @@ private:
         bool        used     = false;   // 発行済みで結果待ち
         bool        mark[kGlMarks] = {};
         unsigned    query[kGlMarks] = {};
-        bool        cuda     = false;
-        cudaEvent_t ev[2]    = {};
+        bool        cuda     = false;   // 変換を測った（ev[0]・ev[1]）
+        bool        cudaFilter = false; // 処理パス（CUDA 版）を測った（ev[2]・ev[3]）
+        cudaEvent_t ev[4]    = {};
     };
 
     bool on_ = false;

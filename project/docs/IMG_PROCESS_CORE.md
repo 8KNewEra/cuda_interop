@@ -51,7 +51,10 @@ flowchart LR
 | `src/qmlui/playercontroller.*` | QML からの設定変更（`setFilterParam` ほか）→ `g_AppSettings` → `filter_change_flag` |
 | `src/qmlui/videoitem.*` | `VideoItem` / `HistogramItem`（テクスチャをシーングラフへ） |
 | `src/qmlui/perfmeter.*` | 段ごとの時間（性能 HUD） |
-| `src/imageprocess/cuda_imageprocess.*` | CUDA カーネルの起動口（ヒストグラム・画像保存の変換など） |
+| `src/imageprocess/cuda_imageprocess.*` | CUDA カーネルの起動口（変換・ヒストグラム・画像保存・エンコード・処理パス `proc_*`）。CUDA のカーネルはすべてここから起動する |
+| `src/imageprocess/procparams.*` | 処理パスの値（設定・係数 → uniform / カーネルの引数）。GL 版と CUDA 版が共用（5.5） |
+| `src/imageprocess/cuda_imageprocess_filters.cpp` | `CUDA_ImageProcess` の処理パス（パスの並び・間のバッファ・トーンカーブの表・GL 版との比べ。5.5） |
+| `cuda_kernels/proc_filters.*` | 処理パスの CUDA カーネル（colorcorrect / 畳み込み / sobel / 素通し / 差の集計。rgba8 / rgba16 の extern "C" カーネル）と引数の構造体 |
 | `cuda_kernels/histogram_8bit.cu` / `histogram_10bit.cu` | ヒストグラムの集計・統計・正規化（CUDA 版。QML 版は GL のコンピュートシェーダで集計し、これは使わない） |
 | `cuda_kernels/encode_10bit.cu` | `rgba16_to_rgba8_tex`（10bit 経路の画像保存を 8bit にする） |
 | `src/main/__global__.h` | `AppSettings`（画像処理・表示ツールの設定はすべてここ。ini の `[Filter]`） |
@@ -74,7 +77,7 @@ flowchart LR
 | 資源 | 形式 | CUDA の登録 | 用途 |
 |---|---|---|---|
 | `inputTextureID` | RGBA8 / RGBA16 | `cudaResource1`（SurfaceLoadStore） | 変換カーネルが surface で書く。比較表示・スポイトの「補正前」 |
-| `fbo` / `fboTextureID` | 同じ | `cudaResource2`（ReadOnly）、`cudaResource_screenshot`（ReadOnly） | 処理結果。ヒストグラム・画像保存・エンコード・スポイト「補正後」（2 組。3.3） |
+| `fbo` / `fboTextureID` | 同じ | `cudaResource2`（SurfaceLoadStore）、`cudaResource_screenshot`（ReadOnly） | 処理結果。CUDA 版の処理パスの書き先（5.5）。ヒストグラム・画像保存・エンコード・スポイト「補正後」（2 組。3.3） |
 | `tempfbo` / `tempTextureID` | 同じ | — | 処理パスのピンポン、表示専用パスの出力（2 組。3.3） |
 | `curveTexID` | 1D、RGB32F × 256 | — | トーンカーブの表（ユニット 2） |
 | `vbo_hist` | 頂点バッファ | — | ヒストグラムの線（コンピュートシェーダが SSBO として書く） |
@@ -147,6 +150,8 @@ sequenceDiagram
 - 順番は固定: `colorcorrect` → `gaussian` → `sobel` → `averaging`（ON のものだけ）。全部 OFF なら `averaging` を `u_filterEnabled = 0` で 1 回（素通し）。
   色の補正を先にするのは、補正後の画でエッジ・ぼかしを見るため。
 - `fbo` と `tempfbo` を交互に使い、**最後のパスが必ず `fbo` に着地する**よう、パス数の偶奇で開始側を決める。
+- **画像の端の外は端の画素を伸ばす**（入力テクスチャ・`fbo`・`tempfbo` は `GL_CLAMP_TO_EDGE`）。以前は既定の REPEAT で、
+  畳み込みのパスが端の数画素に反対側の端の画素を混ぜていた（CUDA 版を入れるときに直した）。
 - **上下反転は 1 パス目だけ**（`vao`。CUDA が書いた入力は上下逆）。2 パス目以降は `vaoNoFlip` で、`texelSize.y` の符号を反転して
   「カーネルの上の行」が常に画像の上を指すようにする。全パスで反転するとパス数が偶数のとき逆さまになる。
 - 値は 0..1 の float。各パスの最後で 0..1 に収める。
@@ -181,6 +186,47 @@ sequenceDiagram
 ### 5.4 averaging.frag（平均化）
 
 - gaussian と同じ係数の仕組み（`FilterKernel` の Box）。全部 OFF のときの素通しもこのシェーダ。
+
+### 5.5 CUDA 版（移行の 1 段階）
+
+処理パスを CUDA でもかけられる（NVDEC → CUDA → D3D11 へ移す途中。表示は今の GL の経路のまま）。どちらでかけるかは
+環境変数 `CUDA_VIEWER_PROC`（起動時に読む。起動ログ `[VideoEngine] 処理パス:`）。
+
+| 値 | 処理パス | 表示 | 用途 |
+|---|---|---|---|
+| `cuda`（既定・未設定） | CUDA（`CUDA_ImageProcess::proc_run`） | CUDA の結果 | 通常。失敗したコマは GL でかける（警告を出す） |
+| `gl` | GL（シェーダ） | GL の結果 | 以前の経路（比べる・切り分ける用。2 段階で無くなる） |
+| `compare` | GL ＋ CUDA | GL の結果 | 毎コマ両方かけて差を数え、1 秒ごとに `[proc-compare]` をログへ |
+
+- **値は共用**: 設定・係数 → uniform / 引数の変換は `ProcParams`（`procparams.cpp`）だけで行う。`setShaderUniformEnable` も
+  これを読む。トーンカーブの表もここで作る（文字列が変わったときだけ）。
+- **並び・式は同じ**: `proc_filters.cu` はシェーダと同じ順番で足し、パスごとに同じ形式（RGBA8 / RGBA16）へ四捨五入して書く
+  （パスの間の丸めも GL の FBO とそろう）。端は端の画素を伸ばす（5 節）。差は `pow` などの精度の違いだけになる見込み。
+- **受け渡し**: `FBO_Rendering` が `waitBackFree` の後に、入力テクスチャ（`cudaResource1`）と裏の `fbo`（`cudaResource2`）を
+  `interop_stream` で map し、surface で読んで書く。入力は上の行が 0 行目、`fbo` は GL の向き（`flipY = 1`）。
+  パスの間は `CUDA_ImageProcess` の線形バッファ（`cudaMallocPitch`、最大 2 枚。16K RGBA8 で 1 枚 約 530MB）を交互に使い、
+  最後のパスが `fbo` へ書く。順番は map / unmap の約束で決まる（map 後の CUDA は前の GL の後、unmap 後の GL ＝ ヒストグラム・
+  表示専用パス・`frameFence` は CUDA の後）。surface は `procInRetire_` / `procOutRetire_` でストリームの完了後に消す。
+- **比べ（compare）**: GL 版が書いた `fbo` を読み、CUDA 版の結果（`CUDA_ImageProcess` の 3 枚目のバッファ）との差をチャンネルごとに
+  数える（最大・1 段以上 / 2 段以上 / 3 段以上の画素数・一番大きい差の場所。場所は画像の上から数えた行）。
+  結果はピン留めメモリへ非同期で読み、イベントで届いたものだけ集計する（CPU は待たない。読み出し待ちが 3 コマぶんたまれば
+  そのコマは比べない = `skipped`）。1 段は 8bit 経路で 1/255、10bit 経路（RGBA16）で 1/65535。
+  例: `[proc-compare] 60 frames 3840x2160 8bit [color gaussian] max R1 G1 B1 A0 | >=1 R 0.01% G 0.008% B 0.004% A 0% | >=2 0 px | >=3 0 px | worst 1 (R) at 120,40`
+- **確かめた結果**（16K、8bit / 10bit）: パス単体の差は 1 段以内（素通しは 0）。差は `pow` の精度・丸めの違い。
+  例外は 2 つで、どちらも CUDA 版の誤りではない: ピーキングはしきい値ぎりぎりの画素で「超える / 超えない」が入れ替わって
+  1 コマ数画素が数十段跳ぶ。10bit のトーンカーブは GL の 1D テクスチャの線形補間が端数を 1/256 に丸めるため、急なカーブで
+  GL 側が数十段（1/65535 単位）ずれる（CUDA は float のまま補間）。
+- **畳み込み（ガウシアン・平均化）の速さ**: ブロック（32×8 スレッド、出力 32×32 画素）ごとに周り R 画素を足した範囲を 1 回だけ読み、
+  float にして共有メモリへ置いてから畳み込む（係数の大きさ R = 1..4 ごとにカーネルを分けて展開）。1 画素ごとに周りを
+  読み直す作りでは、16K 8bit の 9×9 で 15 ms（GL 9.5 ms）かかっていた。今は 3.3 ms。足す順番はシェーダと同じに保っている。
+  ソーベルも同じ窓（周り 1 画素）を使い、輝度は窓に置くときに 1 回だけ求める。
+- **補正のパスをまとめる**: 補正（color）は 1 画素ごとの計算なので、後に畳み込み・ソーベルが続くときは、そのパスが窓へ読むときに
+  補正をかけ、パスの間と同じ形式（RGBA8 / RGBA16）へ丸めてから使う（GL 版がパスごとに FBO へ書いて読み直すのと同じ値）。
+  補正だけのパスで全解像度を 1 回読んで書く分（16K 8bit で約 2.3 ms）と、一時バッファ 1 枚の受け渡しが要らない。
+- **計測**: 性能 HUD の Filters は、CUDA 版のとき `interop_stream` の CUDA イベントで測る（`PerfMeter::filterCudaBegin/End`）。
+  map の待ちは Upload (CPU) に入る。
+- **この段階で CUDA にしないもの**: 表示専用パス（`zebra.frag`）・ヒストグラム（GL のコンピュートシェーダ）。
+  どちらも D3D11 の表示へ移す 2 段階で、画面の大きさに縮小した画に対してかける形にする。
 
 ## 6. 設定と uniform の対応
 

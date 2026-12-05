@@ -26,7 +26,7 @@ class SlotMaker : public QObject
 public:
     struct Made {
         unsigned fboTex = 0, tempTex = 0;
-        cudaGraphicsResource* res = nullptr;       // fboTex の登録（NVENC / ヒストグラム / スポイト）
+        cudaGraphicsResource* res = nullptr;       // fboTex の登録（CUDA 版の処理パス / NVENC / スポイト）
         cudaGraphicsResource* resShot = nullptr;   // fboTex の登録（画像保存）
         int    w = 0, h = 0;
         bool   rgba16 = false;

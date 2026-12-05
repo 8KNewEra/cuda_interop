@@ -1,5 +1,4 @@
 #include "src/qmlui/videoengine.h"
-#include "src/qmlui/tonecurve.h"
 
 #include <QStringList>
 #include <QDebug>
@@ -67,6 +66,8 @@ VideoEngine::~VideoEngine()
     // surface / texture object は unregister より先に破棄する
     inputSurfRetire.destroy();
     fboTexRetire.destroy();
+    procInRetire_.destroy();
+    procOutRetire_.destroy();
 
     if (cudaResource1)           { cudaGraphicsUnregisterResource(cudaResource1);           cudaResource1 = nullptr; }
     if (cudaResource2)           { cudaGraphicsUnregisterResource(cudaResource2);           cudaResource2 = nullptr; }
@@ -344,6 +345,11 @@ bool VideoEngine::initialize()
 
     inputSurfRetire.init(CudaObjRetireRing::SURFACE);
     fboTexRetire.init(CudaObjRetireRing::TEXTURE);
+    procInRetire_.init(CudaObjRetireRing::SURFACE);
+    procOutRetire_.init(CudaObjRetireRing::SURFACE);
+
+    // 処理パスを GL / CUDA のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）
+    procBackend_ = procBackendFromEnv();
 
     for (int i = 0; i < kMaxFramesInFlight; i++) {
         if (!CUDA_OK(cudaEventCreateWithFlags(&frameDone[i], cudaEventDisableTiming))) {
@@ -729,6 +735,9 @@ void VideoEngine::initCudaTexture(int width, int height)
                  rgba16_ ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    // 画像の端の外は端の画素を伸ばす（既定の REPEAT だと、畳み込みが反対側の端の画素を混ぜる。CUDA 版も同じ扱い）
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
 
     // surface object を作るには SurfaceLoadStore で登録する
@@ -993,6 +1002,9 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
         gpuOffsetNs_ = gpuCalibNs_ - qint64(g);
     }
 
+    // 処理パスの値（GL・CUDA 共用）: 設定・係数が変わったら作り直す。ON/OFF は毎コマ読む（パスの並びは設定どおり）
+    if (filter_change_flag || kernel_change_flag) procParams_.update(g_AppSettings, gaussKernel_, avgKernel_);
+    procParams_.readSwitches(g_AppSettings);
     if (filter_change_flag) {
         setShaderUniformEnable();
         filter_change_flag = false;
@@ -1002,49 +1014,16 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
         kernel_change_flag = false;
     }
 
-    const shader* passes[4];
-    int nPass = 0;
-    // 処理パスの順: colorcorrect → gaussian → sobel → averaging（ON のものだけ。補正後の画でエッジ・ぼかしを見る）
-    if ((g_AppSettings.colorEnabled || g_AppSettings.rgbEnabled || g_AppSettings.curveEnabled) && Color_shader.progId)
-        passes[nPass++] = &Color_shader;
-    if (g_AppSettings.gaussianfilterEnabled)  passes[nPass++] = &Gaussian_shader;
-    if (g_AppSettings.sobelfilterEnabled)     passes[nPass++] = &Sobel_shader;
-    if (g_AppSettings.averagingfilterEnabled) passes[nPass++] = &Averaging_shader;
-    // 全部 OFF のときは素通し 1 パス（u_filterEnabled=0）
-    if (nPass == 0) passes[nPass++] = &Averaging_shader;
-
-    // トーンカーブの表はユニット 2 に置いておく（色補正のパスが読む）
-    if (curveTexID) {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_1D, curveTexID);
+    // ---- 処理パス: 入力テクスチャ → fbo（GL か CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
+    bool processed = false;
+    if (procBackend_ == ProcBackend::Cuda) {
+        processed = processCuda(false);
+        static int fallbacks = 0;   // 失敗したコマは GL でかける（画面を空にしない）。理由は CUDA_OK が出す
+        if (!processed && ++fallbacks <= 5) qWarning() << "[VideoEngine] CUDA の処理パスに失敗。このコマは GL でかける";
     }
-    GLuint srcTex = inputTextureID;
-    bool   toFbo  = ((nPass % 2) == 1);   // 最終パスが fbo に着地するように開始側を決める
-    perf_.glMark(this, PerfMeter::FilterBegin);
-    for (int i = 0; i < nPass; i++) {
-        glBindFramebuffer(GL_FRAMEBUFFER, toFbo ? fbo : tempfbo);
-        glViewport(0, 0, width_, height_);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glUseProgram(passes[i]->progId);
-        // 上下反転は 1 パス目（CUDA の入力 → GL の向き）だけ。texelSize.y の符号も合わせる
-        glBindVertexArray(i == 0 ? vao : vaoNoFlip);
-        glUniform2f(passes[i]->loc_texelSize, 1.0f / width_, (i == 0 ? 1.0f : -1.0f) / height_);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, srcTex);
-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
-        srcTex = toFbo ? fboTextureID : tempTextureID;
-        toFbo  = !toFbo;
-    }
-    perf_.glMark(this, PerfMeter::FilterEnd);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glBindVertexArray(0);
-    glUseProgram(0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    if (curveTexID) {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_1D, 0);
-        glActiveTexture(GL_TEXTURE0);
-    }
+    if (!processed) processGl();
+    if (procBackend_ == ProcBackend::Compare) processCuda(true);   // GL 版が書いた fbo と CUDA 版の結果を比べる
+    CUDA_IMG_Proc->proc_collect_compare();
 
     if (screenshot_flag) {
         screenshot_flag = false;
@@ -1180,6 +1159,126 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
             releaseTimer_->stop();
         }
     }
+}
+
+// 処理パスの GL 版: シェーダで入力テクスチャ → fbo（fbo / tempfbo を交互に使い、最後のパスが fbo に着地する）
+void VideoEngine::processGl()
+{
+    const shader* passes[4];
+    int nPass = 0;
+    // 処理パスの順: colorcorrect → gaussian → sobel → averaging（ON のものだけ。補正後の画でエッジ・ぼかしを見る）
+    if (procParams_.colorPass() && Color_shader.progId) passes[nPass++] = &Color_shader;
+    if (procParams_.gaussianOn)  passes[nPass++] = &Gaussian_shader;
+    if (procParams_.sobelOn)     passes[nPass++] = &Sobel_shader;
+    if (procParams_.averagingOn) passes[nPass++] = &Averaging_shader;
+    // 全部 OFF のときは素通し 1 パス（u_filterEnabled=0）
+    if (nPass == 0) passes[nPass++] = &Averaging_shader;
+
+    // トーンカーブの表はユニット 2 に置いておく（色補正のパスが読む）
+    if (curveTexID) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_1D, curveTexID);
+    }
+    GLuint srcTex = inputTextureID;
+    bool   toFbo  = ((nPass % 2) == 1);   // 最終パスが fbo に着地するように開始側を決める
+    perf_.glMark(this, PerfMeter::FilterBegin);
+    for (int i = 0; i < nPass; i++) {
+        glBindFramebuffer(GL_FRAMEBUFFER, toFbo ? fbo : tempfbo);
+        glViewport(0, 0, width_, height_);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(passes[i]->progId);
+        // 上下反転は 1 パス目（CUDA の入力 → GL の向き）だけ。texelSize.y の符号も合わせる
+        glBindVertexArray(i == 0 ? vao : vaoNoFlip);
+        glUniform2f(passes[i]->loc_texelSize, 1.0f / width_, (i == 0 ? 1.0f : -1.0f) / height_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, srcTex);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+        srcTex = toFbo ? fboTextureID : tempTextureID;
+        toFbo  = !toFbo;
+    }
+    perf_.glMark(this, PerfMeter::FilterEnd);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindVertexArray(0);
+    glUseProgram(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    if (curveTexID) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_1D, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
+}
+
+// 処理パスの CUDA 版: 入力テクスチャ（cudaResource1）と裏の fbo（cudaResource2）を map し、CUDA_ImageProcess::proc_run で入力 → fbo へ書く
+//   compareOnly: fbo は変えず、GL 版が書いた fbo と CUDA 版の結果を比べる（CUDA_VIEWER_PROC=compare）
+//   順番は map / unmap の約束で決まる: map の後の CUDA の仕事は、前に積んだ GL の仕事（裏を描画が読み終えるのを待つ
+//   waitBackFree の glWaitSync・GL 版の処理パス）の後。unmap の後の GL の仕事（ヒストグラム・表示専用パス・frameFence）は
+//   CUDA の書き込みの後
+//   map は 1 つずつ（mapGlPair）
+bool VideoEngine::processCuda(bool compareOnly)
+{
+    if (!cudaResource1 || !cudaResource2) return false;
+    if (!mapGlPair(cudaResource1, cudaResource2)) return false;
+
+    bool ok = false;
+    cudaArray_t aIn = nullptr, aOut = nullptr;
+    if (CUDA_OK(cudaGraphicsSubResourceGetMappedArray(&aIn, cudaResource1, 0, 0))
+        && CUDA_OK(cudaGraphicsSubResourceGetMappedArray(&aOut, cudaResource2, 0, 0))) {
+        // surface object は「この map で得た array」から毎回作り、ストリームが使い終えてから消す
+        const int si = procInRetire_.acquire();
+        const int so = procOutRetire_.acquire();
+        cudaSurfaceObject_t sIn = 0, sOut = 0;
+        const bool made = createInputSurface(aIn, sIn) && createInputSurface(aOut, sOut);
+        procInRetire_.store(si, sIn);
+        procOutRetire_.store(so, sOut);
+        if (made) {
+            procgpu::Image in;  in.surf  = sIn;                    // CUDA が書いた入力（画像の上の行が 0 行目）
+            procgpu::Image out; out.surf = sOut; out.flipY = 1;    // fbo は GL の向き（画像の上の行が一番下）
+            if (compareOnly) {
+                ok = CUDA_IMG_Proc->proc_compare(in, out, width_, height_, rgba16_, procParams_, interop_stream);
+            } else {
+                perf_.filterCudaBegin(interop_stream);
+                ok = CUDA_IMG_Proc->proc_run(in, out, width_, height_, rgba16_, procParams_, interop_stream);
+                perf_.filterCudaEnd(interop_stream);
+            }
+        }
+        procInRetire_.retire(si, interop_stream);
+        procOutRetire_.retire(so, interop_stream);
+    }
+    return unmapGlPair(cudaResource1, cudaResource2) && ok;
+}
+
+// GL の資源を 2 つ map する（入力テクスチャと裏の fbo）。1 回の cudaGraphicsMapResources にまとめると
+//   invalid resource handle で失敗した（組の fbo は SlotMaker が自分の GL コンテキストで登録したもので、入力テクスチャは
+//   engine のコンテキストで登録している。登録したコンテキストが違うものはまとめて map できないと見ている）。
+//   1 つずつなら、エンコード・画像保存と同じ使い方になる。どちらかが失敗したら map できた方を戻して false
+bool VideoEngine::mapGlPair(cudaGraphicsResource* a, cudaGraphicsResource* b)
+{
+    if (!CUDA_OK(cudaGraphicsMapResources(1, &a, interop_stream))) return false;
+    if (!CUDA_OK(cudaGraphicsMapResources(1, &b, interop_stream))) {
+        CUDA_OK(cudaGraphicsUnmapResources(1, &a, interop_stream));
+        return false;
+    }
+    return true;
+}
+
+bool VideoEngine::unmapGlPair(cudaGraphicsResource* a, cudaGraphicsResource* b)
+{
+    const bool okB = CUDA_OK(cudaGraphicsUnmapResources(1, &b, interop_stream));
+    const bool okA = CUDA_OK(cudaGraphicsUnmapResources(1, &a, interop_stream));
+    return okA && okB;
+}
+
+// CUDA_VIEWER_PROC = cuda（既定）/ gl / compare
+VideoEngine::ProcBackend VideoEngine::procBackendFromEnv()
+{
+    const QString v = qEnvironmentVariable("CUDA_VIEWER_PROC").trimmed().toLower();
+    ProcBackend b = ProcBackend::Cuda;
+    if (v == "gl") b = ProcBackend::Gl;
+    else if (v == "compare") b = ProcBackend::Compare;
+    else if (!v.isEmpty() && v != "cuda") qWarning() << "[VideoEngine] CUDA_VIEWER_PROC の値が分からない（cuda / gl / compare）:" << v;
+    qInfo().noquote() << "[VideoEngine] 処理パス:"
+                      << (b == ProcBackend::Cuda ? "CUDA" : b == ProcBackend::Compare ? "GL（CUDA 版と比べる）" : "GL");
+    return b;
 }
 
 void VideoEngine::rerender(const VideoFrame& Frame)
@@ -1978,64 +2077,35 @@ void VideoEngine::onTexturesDeleted(qint64 bytes, int count, double ms)
 
 void VideoEngine::setShaderUniformEnable()
 {
+    // 値は procParams_（作り方は procparams.cpp。CUDA 版と同じ値を使う）
+    const ProcParams& p = procParams_;
     glUseProgram(Gaussian_shader.progId);
-    glUniform1i(Gaussian_shader.loc_filterEnabled, g_AppSettings.gaussianfilterEnabled);
+    glUniform1i(Gaussian_shader.loc_filterEnabled, p.gaussianOn);
     glUseProgram(Sobel_shader.progId);
-    glUniform1i(Sobel_shader.loc_filterEnabled, g_AppSettings.sobelfilterEnabled);
+    glUniform1i(Sobel_shader.loc_filterEnabled, p.sobelOn);
     glUseProgram(Averaging_shader.progId);
-    glUniform1i(Averaging_shader.loc_filterEnabled, g_AppSettings.averagingfilterEnabled);
+    glUniform1i(Averaging_shader.loc_filterEnabled, p.averagingOn);
 
-    // ソーベルの u_mode: 0 = 従来、1 = エッジのみ（輝度）、2 = ピーキング（QML の sobel_mode 0/1 を 1/2 にして渡す）
-    static const float kPeakColors[][3] = {
-        {1.00f, 0.23f, 0.19f}, {0.20f, 0.78f, 0.35f}, {0.04f, 0.52f, 1.00f},
-        {1.00f, 0.84f, 0.04f}, {1.00f, 1.00f, 1.00f},
-    };
-    const int ci = std::clamp(g_AppSettings.peaking_color, 0, 4);
     if (Color_shader.progId) {
-        const AppSettings& a = g_AppSettings;
         glUseProgram(Color_shader.progId);
         glUniform1i(Color_shader.loc_filterEnabled, 1);
-        glUniform1f(cl_.brightness, std::clamp(a.color_brightness, -100, 100) / 200.0f);    // ±0.5
-        glUniform1f(cl_.contrast,   1.0f + std::clamp(a.color_contrast, -100, 100) / 100.0f); // 0..2 倍
-        glUniform1f(cl_.shadows,    std::clamp(a.color_shadows, -100, 100) / 100.0f);         // -1..1
-        glUniform1f(cl_.highlights, std::clamp(a.color_highlights, -100, 100) / 100.0f);      // -1..1
-        glUniform1f(cl_.gamma,      std::clamp(a.color_gamma100, 10, 300) / 100.0f);
-        glUniform1f(cl_.saturation, std::clamp(a.color_saturation, 0, 200) / 100.0f);
-        glUniform1i(cl_.toneOn, a.colorEnabled);
-        glUniform1i(cl_.rgbOn,  a.rgbEnabled);
-        GLfloat gain[3], offset[3], gamma[3];
-        for (int i = 0; i < 3; ++i) {
-            gain[i]   = std::clamp(a.rgb_gain[i], 0, 200) / 100.0f;
-            offset[i] = std::clamp(a.rgb_offset[i], -100, 100) / 200.0f;   // ±0.5
-            gamma[i]  = std::clamp(a.rgb_gamma100[i], 10, 300) / 100.0f;
-        }
-        glUniform3fv(cl_.gain, 1, gain);
+        glUniform1f(cl_.brightness, p.brightness);
+        glUniform1f(cl_.contrast,   p.contrast);
+        glUniform1f(cl_.shadows,    p.shadows);
+        glUniform1f(cl_.highlights, p.highlights);
+        glUniform1f(cl_.gamma,      p.gamma);
+        glUniform1f(cl_.saturation, p.saturation);
+        glUniform1i(cl_.toneOn, p.toneOn);
+        glUniform1i(cl_.rgbOn,  p.rgbOn);
+        glUniform3fv(cl_.gain, 1, p.gain);
+        glUniform3fv(cl_.wb, 1, p.wb);
+        glUniform3fv(cl_.offset, 1, p.offset);
+        glUniform3fv(cl_.rgbGamma, 1, p.rgbGamma);
 
-        // 色温度・ティント → R/G/B の倍率。輝度（Rec.709）で割って明るさが変わらないようにする
-        const float t = std::clamp(a.color_temperature, -100, 100) / 100.0f;
-        const float m = std::clamp(a.color_tint, -100, 100) / 100.0f;
-        GLfloat wb[3] = { 1.0f + 0.25f * t, 1.0f - 0.25f * m, 1.0f - 0.25f * t };
-        const float y = 0.2126f * wb[0] + 0.7152f * wb[1] + 0.0722f * wb[2];
-        for (float& v : wb) v /= y;
-        glUniform3fv(cl_.wb, 1, wb);
-
-        // トーンカーブ：RGB 全体 → 各チャンネル の順に合成した 256 段の表を 1D テクスチャ（ユニット 2）へ
-        glUniform1i(cl_.curveOn, a.curveEnabled);
+        // トーンカーブ：合成済みの 256 段の表（RGB 全体 → 各チャンネル）を 1D テクスチャ（ユニット 2）へ
+        glUniform1i(cl_.curveOn, p.curveOn);
         glUniform1i(cl_.curveTex, 2);
-        if (a.curveEnabled) {
-            const auto master = ToneCurve::lut(ToneCurve::parse(a.curve_pts[0]));
-            std::array<float, 256> ch[3];
-            for (int i = 0; i < 3; ++i) ch[i] = ToneCurve::lut(ToneCurve::parse(a.curve_pts[i + 1]));
-            std::vector<float> rgb(256 * 3);
-            for (int v = 0; v < 256; ++v) {
-                const float m = master[v];                                   // 0..1
-                for (int i = 0; i < 3; ++i) {
-                    // 各チャンネルのカーブを m で線形補間して引く
-                    const float f = m * 255.0f;
-                    const int   lo = std::clamp(int(f), 0, 255), hi = std::min(lo + 1, 255);
-                    rgb[v * 3 + i] = ch[i][lo] + (ch[i][hi] - ch[i][lo]) * (f - lo);
-                }
-            }
+        if (p.curveOn && p.curve.size() == 256 * 3) {
             if (!curveTexID) {
                 glGenTextures(1, &curveTexID);
                 glBindTexture(GL_TEXTURE_1D, curveTexID);
@@ -2045,21 +2115,19 @@ void VideoEngine::setShaderUniformEnable()
                 glTexImage1D(GL_TEXTURE_1D, 0, GL_RGB32F, 256, 0, GL_RGB, GL_FLOAT, nullptr);
             }
             glBindTexture(GL_TEXTURE_1D, curveTexID);
-            glTexSubImage1D(GL_TEXTURE_1D, 0, 0, 256, GL_RGB, GL_FLOAT, rgb.data());
+            glTexSubImage1D(GL_TEXTURE_1D, 0, 0, 256, GL_RGB, GL_FLOAT, p.curve.data());
             glBindTexture(GL_TEXTURE_1D, 0);
         }
-        glUniform3fv(cl_.offset, 1, offset);
-        glUniform3fv(cl_.rgbGamma, 1, gamma);
     }
 
     glUseProgram(Gaussian_shader.progId);
-    if (xl_.gMode >= 0)   glUniform1i(xl_.gMode, g_AppSettings.gaussian_mode == 1 ? 1 : 0);
-    if (xl_.gAmount >= 0) glUniform1f(xl_.gAmount, std::clamp(g_AppSettings.sharpen_amount, 0, 500) / 100.0f);
+    if (xl_.gMode >= 0)   glUniform1i(xl_.gMode, p.gaussianMode);
+    if (xl_.gAmount >= 0) glUniform1f(xl_.gAmount, p.sharpenAmount);
 
     glUseProgram(Sobel_shader.progId);
-    if (xl_.sobelMode >= 0)      glUniform1i(xl_.sobelMode, g_AppSettings.sobel_mode == 1 ? 2 : 1);
-    if (xl_.sobelThreshold >= 0) glUniform1f(xl_.sobelThreshold, std::clamp(g_AppSettings.peaking_threshold, 0, 100) / 100.0f);
-    if (xl_.sobelColor >= 0)     glUniform3fv(xl_.sobelColor, 1, kPeakColors[ci]);
+    if (xl_.sobelMode >= 0)      glUniform1i(xl_.sobelMode, p.sobelMode);
+    if (xl_.sobelThreshold >= 0) glUniform1f(xl_.sobelThreshold, p.peakThreshold);
+    if (xl_.sobelColor >= 0)     glUniform3fv(xl_.sobelColor, 1, p.peakColor);
 
     if (zebraProg_) {
         glUseProgram(zebraProg_);
@@ -2074,7 +2142,7 @@ void VideoEngine::setShaderUniformEnable()
 
 void VideoEngine::setFilterKernel(bool gaussian, int size, const std::vector<float>& coeffs)
 {
-    KernelData& d = gaussian ? gaussKernel_ : avgKernel_;
+    FilterTaps& d = gaussian ? gaussKernel_ : avgKernel_;
     const int n = std::clamp(size | 1, 1, 9);
     if ((int)coeffs.size() < n * n) return;
     d.size = n;
@@ -2085,7 +2153,7 @@ void VideoEngine::setFilterKernel(bool gaussian, int size, const std::vector<flo
 
 void VideoEngine::uploadKernels()
 {
-    auto put = [this](const shader& s, const KernelData& d) {
+    auto put = [this](const shader& s, const FilterTaps& d) {
         if (s.loc_radius < 0 || d.size <= 0) return;   // 未対応のシェーダ・未設定なら固定カーネルのまま
         glUseProgram(s.progId);
         glUniform1i(s.loc_radius, d.size / 2);
@@ -2154,8 +2222,7 @@ void VideoEngine::pickIssue(int frameNo)
         }
     }
 
-    cudaGraphicsResource* res[] = { cudaResource2, cudaResource1 };
-    if (cudaGraphicsMapResources(2, res, interop_stream) != cudaSuccess) return;
+    if (!mapGlPair(cudaResource2, cudaResource1)) return;   // 1 つずつ（まとめると失敗する。mapGlPair）
     cudaArray_t aAfter = nullptr, aBefore = nullptr;
     if (cudaGraphicsSubResourceGetMappedArray(&aAfter,  cudaResource2, 0, 0) == cudaSuccess &&
         cudaGraphicsSubResourceGetMappedArray(&aBefore, cudaResource1, 0, 0) == cudaSuccess) {
@@ -2173,7 +2240,7 @@ void VideoEngine::pickIssue(int frameNo)
         pickReqY_     = y;
         pickReqFrame_ = frameNo;
     }
-    CUDA_OK(cudaGraphicsUnmapResources(2, res, interop_stream));
+    unmapGlPair(cudaResource2, cudaResource1);
 }
 
 QVariantMap VideoEngine::pickResult()

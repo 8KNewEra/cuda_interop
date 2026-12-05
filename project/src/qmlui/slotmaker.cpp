@@ -114,6 +114,9 @@ void SlotMaker::run()
                             job.rgba16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
             f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            // 端の外は端の画素を伸ばす（畳み込みのパスが反対側の端を混ぜない。CUDA 版と同じ扱い）
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             f->glBindTexture(GL_TEXTURE_2D, 0);
         };
         makeTex(m.fboTex);
@@ -127,7 +130,8 @@ void SlotMaker::run()
         }
         f->glFinish();   // テクスチャの確保を終えてから登録する（CUDA の登録は GL の名前を見る）
         // 登録できなければその組は CUDA を使う機能（エンコード・スポイト・画像保存）だけ使えない（使う側が nullptr を見る）
-        if (!CUDA_OK(cudaGraphicsGLRegisterImage(&m.res, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly)))
+        //   res は CUDA 版の処理パスが surface で書くので SurfaceLoadStore（NVENC・スポイトの読み出しもこの登録）
+        if (!CUDA_OK(cudaGraphicsGLRegisterImage(&m.res, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsSurfaceLoadStore)))
             m.res = nullptr;
         if (!CUDA_OK(cudaGraphicsGLRegisterImage(&m.resShot, m.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly)))
             m.resShot = nullptr;

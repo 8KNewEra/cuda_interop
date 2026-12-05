@@ -77,6 +77,7 @@ void PerfMeter::frameBegin(QOpenGLFunctions_4_5_Core* gl)
     s.used = true;
     for (bool& b : s.mark) b = false;
     s.cuda = false;
+    s.cudaFilter = false;
 }
 
 void PerfMeter::convertBegin(cudaStream_t st)
@@ -90,6 +91,19 @@ void PerfMeter::convertEnd(cudaStream_t st)
     if (!on_ || cur_ < 0) return;
     cudaEventRecord(slots_[cur_].ev[1], st);
     slots_[cur_].cuda = true;
+}
+
+void PerfMeter::filterCudaBegin(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[2], st);
+}
+
+void PerfMeter::filterCudaEnd(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[3], st);
+    slots_[cur_].cudaFilter = true;
 }
 
 void PerfMeter::glMark(QOpenGLFunctions_4_5_Core* gl, GlMark m)
@@ -167,8 +181,9 @@ void PerfMeter::collect(QOpenGLFunctions_4_5_Core* gl)
 {
     for (Slot& s : slots_) {
         if (!s.used) continue;
-        // CUDA（変換）
+        // CUDA（変換・処理パスの CUDA 版）
         if (s.cuda && cudaEventQuery(s.ev[1]) != cudaSuccess) continue;
+        if (s.cudaFilter && cudaEventQuery(s.ev[3]) != cudaSuccess) continue;
         // GL: 最後に打った点が届いていれば全部届いている（GPU は順に進む）
         int last = -1;
         for (int m = 0; m < kGlMarks; ++m) if (s.mark[m]) last = m;
@@ -180,6 +195,11 @@ void PerfMeter::collect(QOpenGLFunctions_4_5_Core* gl)
         if (s.cuda) {
             float ms = 0;
             if (cudaEventElapsedTime(&ms, s.ev[0], s.ev[1]) == cudaSuccess) convert_.add(ms);
+            else cudaGetLastError();
+        }
+        if (s.cudaFilter) {
+            float ms = 0;
+            if (cudaEventElapsedTime(&ms, s.ev[2], s.ev[3]) == cudaSuccess) filter_.add(ms);
             else cudaGetLastError();
         }
         auto stamp = [&](int m) { GLuint64 t = 0; gl->glGetQueryObjectui64v(s.query[m], GL_QUERY_RESULT, &t); return t; };
