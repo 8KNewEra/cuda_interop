@@ -1,0 +1,161 @@
+// ==============================================================
+// 表示用の縮小と表示ツール（引数と約束は display_view.h。起動口は CUDA_ImageProcess::display_view）
+//   出力 1 画素 = 1 スレッド。出力の画素が覆う元画像の範囲 [x0, x1) × [y0, y1) を決め、
+//     nearest（拡大で 1 画素が画面の 1.5px 以上）: 範囲の中心の画素（Qt Quick の Nearest と同じ見え方）
+//     それ以外: 範囲を縦横 n 等分（n = 範囲の幅 / 2 の切り上げ、1〜maxTaps）し、各区画の中心で線形補間を読んで平均。
+//       線形補間は 1 回で 2×2 画素の平均なので、ちょうど 2 倍の縮小は 2×2 の平均、4 倍は 4×4 の平均と同じになる
+//   表示ツールは旧 zebra.frag（GL の表示専用パス）と同じ式・同じ順番。違いは
+//     ・全解像度ではなく出力の画素ごと（座標は出力の画素の中心が元画像のどこか）
+//     ・比較表示の境目の線は、縮小表示で出力 1 画素より細くしない（消えないように）
+//   読むのは texture object（点で読む・端は伸ばす）。全解像度を 1 回なめる程度の読み出しで済む
+// ==============================================================
+#include "display_view.h"
+
+namespace dispgpu {
+namespace {
+
+struct F3 { float r, g, b; };
+
+__device__ __forceinline__ float clamp01(float v) { return fminf(fmaxf(v, 0.0f), 1.0f); }
+__device__ __forceinline__ int   clampi(int v, int lo, int hi) { return min(max(v, lo), hi); }
+
+template <typename P> __device__ __forceinline__ F3 fetch(cudaTextureObject_t t, int x, int y);
+template <> __device__ __forceinline__ F3 fetch<uchar4>(cudaTextureObject_t t, int x, int y)
+{
+    const uchar4 p = tex2D<uchar4>(t, x + 0.5f, y + 0.5f);
+    const float k = 1.0f / 255.0f;
+    return { p.x * k, p.y * k, p.z * k };
+}
+template <> __device__ __forceinline__ F3 fetch<ushort4>(cudaTextureObject_t t, int x, int y)
+{
+    const ushort4 p = tex2D<ushort4>(t, x + 0.5f, y + 0.5f);
+    const float k = 1.0f / 65535.0f;
+    return { p.x * k, p.y * k, p.z * k };
+}
+
+// [x0, x1) × [y0, y1)（元画像の画素）を縦横 n 等分し、各区画の中心で線形補間を読んだ平均（t は 0..1 の float の線形補間）
+__device__ F3 filtered(cudaTextureObject_t t, float x0, float x1, float y0, float y1, int maxTaps)
+{
+    const float fw = x1 - x0, fh = y1 - y0;
+    const int nx = min(maxTaps, max(1, int(ceilf(fw * 0.5f))));
+    const int ny = min(maxTaps, max(1, int(ceilf(fh * 0.5f))));
+    const float sx = fw / float(nx), sy = fh / float(ny);
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    for (int j = 0; j < ny; ++j) {
+        const float ty = y0 + (float(j) + 0.5f) * sy;   // 画素 i の中心は i + 0.5（線形補間の座標と同じ）
+        for (int i = 0; i < nx; ++i) {
+            const float4 c = tex2D<float4>(t, x0 + (float(i) + 0.5f) * sx, ty);
+            r += c.x; g += c.y; b += c.z;
+        }
+    }
+    const float inv = 1.0f / float(nx * ny);
+    return { r * inv, g * inv, b * inv };
+}
+
+// ---- タイル境界の段差（zebra.frag の origAt / diff3 / seamScore と同じ）----
+template <typename P>
+__device__ __forceinline__ F3 origAt(const ViewArgs& a, int x, int y)
+{
+    return fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1));
+}
+
+__device__ __forceinline__ float diff3(F3 p, F3 q)
+{
+    return fmaxf(fabsf(p.r - q.r), fmaxf(fabsf(p.g - q.g), fabsf(p.b - q.b)));
+}
+
+// 境界（(ax, ay) = 後ろ側タイルの最初の列 / 行）での「不自然な段差」。(stx, sty) は境界を横切る向き、
+//   (alx, aly) は境界に沿う向き。ノイズ対策として境界に沿って前後 2 画素の平均をとる
+template <typename P>
+__device__ float seamScore(const ViewArgs& a, int ax, int ay, int stx, int sty, int alx, int aly)
+{
+    float s = 0.0f;
+    for (int k = -2; k <= 2; ++k) {
+        const int qx = ax + alx * k, qy = ay + aly * k;
+        const F3 a2 = origAt<P>(a, qx - stx * 2, qy - sty * 2), a1 = origAt<P>(a, qx - stx, qy - sty);
+        const F3 b0 = origAt<P>(a, qx, qy), b1 = origAt<P>(a, qx + stx, qy + sty);
+        const float across = diff3(a1, b0);
+        const float inner  = fmaxf(diff3(a2, a1), diff3(b0, b1));
+        s += fmaxf(0.0f, across - inner);
+    }
+    return s / 5.0f;
+}
+
+template <typename P>
+__device__ void viewBody(const ViewArgs& a)
+{
+    const int ox = blockIdx.x * blockDim.x + threadIdx.x;
+    const int oy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (ox >= a.outW || oy >= a.outH) return;
+
+    // この出力の画素が覆う元画像の範囲と、その中心
+    const float stepX = a.sw / float(a.outW), stepY = a.sh / float(a.outH);
+    const float x0 = a.sx + float(ox) * stepX, x1 = x0 + stepX;
+    const float y0 = a.sy + float(oy) * stepY, y1 = y0 + stepY;
+    const float cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
+
+    // 1) 比較表示: 境目の片側に補正前を出し、境目に線を引く（どちら側かは中心で決める）
+    bool useOrig = false;
+    if (a.compareOn) {
+        const float d    = a.compareDir == 0 ? cx : cy;
+        const float cut  = a.comparePos * float(a.compareDir == 0 ? a.srcW : a.srcH);
+        const float half = 0.5f * fmaxf(a.compareLineW, a.compareDir == 0 ? stepX : stepY);
+        if (fabsf(d - cut) <= half) {
+            surf2Dwrite(make_ushort4(65535, 65535, 65535, 65535), a.out, ox * int(sizeof(ushort4)), oy);
+            return;
+        }
+        useOrig = d < cut;
+    }
+    F3 c = a.nearest ? fetch<P>(useOrig ? a.orig : a.proc, clampi(int(floorf(cx)), 0, a.srcW - 1), clampi(int(floorf(cy)), 0, a.srcH - 1))
+                     : filtered(useOrig ? a.origLinear : a.procLinear, x0, x1, y0, y1, a.maxTaps);
+    const float luma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+
+    // 2) チャンネル: R / G / B / 輝度のどれか 1 つを白黒で
+    if      (a.channel == 0) c = { c.r, c.r, c.r };
+    else if (a.channel == 1) c = { c.g, c.g, c.g };
+    else if (a.channel == 2) c = { c.b, c.b, c.b };
+    else if (a.channel == 3) c = { luma, luma, luma };
+
+    // 3) ゼブラ: 輝度（チャンネル表示前の色）が上限以上 → 黒、下限以下 → 青の斜め縞。
+    //    縞の向きは旧版（GL の y は下から数える: x + (H − y)）と同じ
+    if (a.zebraOn) {
+        const bool stripe = fmodf(cx + (float(a.srcH) - cy), a.zebraPeriod) < a.zebraPeriod * 0.5f;
+        if (stripe && a.zebraHighOn && luma >= a.zebraHigh)     c = { 0.0f, 0.0f, 0.0f };
+        else if (stripe && a.zebraLowOn && luma <= a.zebraLow)  c = { 0.15f, 0.45f, 1.0f };
+    }
+
+    // 4) タイル境界: 境界をまたぐ差が両側の内側の差より不自然に大きい所を色で強調（補正前で判定）
+    if (a.seamOn) {
+        const int px = int(floorf(cx)), py = int(floorf(cy));
+        float score = 0.0f;
+        if (a.tileCols > 1 && a.tileW > 0) {   // 縦の境界（列の切れ目）
+            const int bx = int(floorf(float(px) / float(a.tileW) + 0.5f)) * a.tileW;   // 最寄りの切れ目
+            if (bx > 0 && bx < a.srcW && abs(px - bx) < a.seamBand)
+                score = fmaxf(score, seamScore<P>(a, bx, py, 1, 0, 0, 1));
+        }
+        if (a.tileRows > 1 && a.tileH > 0) {   // 横の境界（行の切れ目）
+            const int by = int(floorf(float(py) / float(a.tileH) + 0.5f)) * a.tileH;
+            if (by > 0 && by < a.srcH && abs(py - by) < a.seamBand)
+                score = fmaxf(score, seamScore<P>(a, px, by, 0, 1, 1, 0));
+        }
+        if (score > a.seamThr) {
+            const float k = clamp01((score - a.seamThr) / fmaxf(a.seamThr, 0.01f) * 0.5f + 0.5f);
+            c = { c.r + (a.seamColor[0] - c.r) * k, c.g + (a.seamColor[1] - c.g) * k, c.b + (a.seamColor[2] - c.b) * k };
+        }
+    }
+
+    surf2Dwrite(make_ushort4((unsigned short)__float2uint_rn(clamp01(c.r) * 65535.0f),
+                             (unsigned short)__float2uint_rn(clamp01(c.g) * 65535.0f),
+                             (unsigned short)__float2uint_rn(clamp01(c.b) * 65535.0f), 65535),
+                a.out, ox * int(sizeof(ushort4)), oy);
+}
+
+} // namespace
+} // namespace dispgpu
+
+// 8bit 経路（処理後・処理前が RGBA8）/ 10bit 経路（RGBA16）。出力はどちらも RGBA16
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_rgba8_kernel(dispgpu::ViewArgs a)  { dispgpu::viewBody<uchar4>(a); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_rgba16_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<ushort4>(a); }

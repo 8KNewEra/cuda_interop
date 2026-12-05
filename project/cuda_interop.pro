@@ -71,6 +71,7 @@ SOURCES += \
     $$PWD/src/imageprocess/cuda_imageprocess.cpp \
     $$PWD/src/imageprocess/procparams.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess_filters.cpp \
+    $$PWD/src/imageprocess/framestore.cpp \
     $$PWD/src/main/fps_thread.cpp \
     $$PWD/src/main/gpuworklog.cpp \
     $$PWD/src/main/renderdebug.cpp \
@@ -80,6 +81,8 @@ SOURCES += \
     $$PWD/src/main/mainwindow.cpp \
     $$PWD/src/qmlui/videoengine.cpp \
     $$PWD/src/qmlui/videoengine_ring.cpp \
+    $$PWD/src/qmlui/videoengine_display.cpp \
+    $$PWD/src/qmlui/glreferenceproc.cpp \
     $$PWD/src/qmlui/videoitem.cpp \
     $$PWD/src/qmlui/displayprobe.cpp \
     $$PWD/src/qmlui/perfmeter.cpp \
@@ -102,7 +105,6 @@ SOURCES += \
     $$PWD/src/qmlui/draworderfence.cpp \
     $$PWD/src/qmlui/guiactivity.cpp \
     $$PWD/src/qmlui/gpumemlog.cpp \
-    $$PWD/src/qmlui/slotmaker.cpp \
     $$PWD/src/qmlui/gldxinterop.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
@@ -126,6 +128,7 @@ HEADERS += \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
     $$PWD/src/imageprocess/procparams.h \
+    $$PWD/src/imageprocess/framestore.h \
     $$PWD/src/main/fps_thread.h \
     $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/renderdebug.h \
@@ -134,6 +137,7 @@ HEADERS += \
     $$PWD/src/main/mainwindow.h \
     $$PWD/src/main/driverprofile.h \
     $$PWD/src/qmlui/videoengine.h \
+    $$PWD/src/qmlui/glreferenceproc.h \
     $$PWD/src/qmlui/recentsamples.h \
     $$PWD/src/qmlui/videoitem.h \
     $$PWD/src/qmlui/displayprobe.h \
@@ -158,7 +162,6 @@ HEADERS += \
     $$PWD/src/qmlui/draworderfence.h \
     $$PWD/src/qmlui/guiactivity.h \
     $$PWD/src/qmlui/gpumemlog.h \
-    $$PWD/src/qmlui/slotmaker.h \
     $$PWD/src/qmlui/gldxinterop.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \
@@ -224,6 +227,8 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       proc_filters.cu    : 処理パス（補正・ガウシアン・ソーベル・平均化と GL 版との比べ）。8bit / 10bit 両方
 #                            （rgba8 / rgba16 のカーネルを並べる。引数の構造体は proc_filters.h。パスの並びは
 #                            src/imageprocess/cuda_imageprocess_filters.cpp）
+#       display_view.cu    : 表示用の縮小（面積平均）と表示ツール（比較・チャンネル・ゼブラ・タイル境界）。
+#                            全解像度 → 表示の大きさの組のテクスチャ（RGBA16）。引数の構造体は display_view.h
 #     起動口は src/imageprocess/cuda_imageprocess.cpp
 #   ・.cu を変更しただけなら通常のビルドで、変わったものだけ再コンパイルされる
 #   ・cuda_kernels/ の .cuh / .h を変えると、全カーネルを再コンパイルする
@@ -238,7 +243,8 @@ CUDA_SOURCES = \
     $$PWD/cuda_kernels/encode_10bit.cu \
     $$PWD/cuda_kernels/histogram_10bit.cu \
     $$PWD/cuda_kernels/xfer_compress.cu \
-    $$PWD/cuda_kernels/proc_filters.cu
+    $$PWD/cuda_kernels/proc_filters.cu \
+    $$PWD/cuda_kernels/display_view.cu
 CUDA_HEADERS = $$files($$PWD/cuda_kernels/*.cuh) $$files($$PWD/cuda_kernels/*.h)
 CUDA_ARCHS   = 75 86 89 90 120
 

@@ -139,9 +139,9 @@ void cuda_check(cudaError_t e, const QString& what)
 //   返さないと、失敗するたびに VRAM・CUDA のストリーム・イベント・FFmpeg のコンテキストが残り続ける）
 //   init の途中のどこで止まっても release_all が後始末できるよう、メンバは全て nullptr / 空から始め、確保したらすぐメンバへ置く
 // ==============================================================
-save_encode::save_encode(int h,int w,bool srcRgba16_) {
+save_encode::save_encode(int h,int w,bool srcRgba16_,bool srcTopDown) {
     try {
-        init(h, w, srcRgba16_);
+        init(h, w, srcRgba16_, srcTopDown);
     } catch (...) {
         qWarning() << "[save_encode] 初期化に失敗したので確保したものを解放する";
         stop_encoder_threads();   // 起動前なら何もしない
@@ -151,12 +151,13 @@ save_encode::save_encode(int h,int w,bool srcRgba16_) {
     }
 }
 
-void save_encode::init(int h,int w,bool srcRgba16_) {
+void save_encode::init(int h,int w,bool srcRgba16_,bool srcTopDown) {
     //最初にGPU設定
     cuda_check(cudaSetDevice(g_openglDeviceID), "GPU の選択");
 
     // 入力の形式と出力のビット深度（10bit は P010。設定画面と同じ判定 encode_out_10bit）
     srcRgba16 = srcRgba16_;
+    srcFlip   = srcTopDown ? 0 : 1;   // 入力の行の向き（encode_rows_* の flip）
     out10     = encode_out_10bit(encodeSettings, srcRgba16);
     qDebug() << "[save_encode] 入力" << (srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
              << " 出力" << (out10 ? "10bit（P010）" : "8bit（NV12）");

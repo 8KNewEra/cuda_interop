@@ -3,17 +3,20 @@
 
 // ==============================================================
 // VideoEngine: Qt Quick 版の処理部（GLWidget の処理部を窓から切り離したもの）
-//   自前の GL の文脈を GUI スレッドで持ち、Qt Quick とテクスチャを共有する。画面への描画と Present は PresentHost。
-//   1 コマの流れ: upload（CUDA で入力テクスチャへ）→ FBO_Rendering（処理パス → fbo、表示専用パス → tempfbo）→ 組の輪で表へ。
+//   全解像度の画像は CUDA の array（FrameStore）に置き、処理もすべて CUDA。画面への描画と Present は PresentHost。
+//   1 コマの流れ: upload（デコード結果を変換して全解像度の入力へ）→ FBO_Rendering（処理パス → 全解像度の処理後、
+//     ヒストグラム、表示用の縮小と表示ツール → 表示の大きさの組のテクスチャ）→ 組の輪で表へ。
+//   画像保存・エンコード・スポイトは全解像度から読む。組（表示の大きさ）は GL のテクスチャで、Qt Quick と共有する
 //   組の輪・GPU 上の順序（フェンス）・拍は docs/RENDER_CORE.md 1・6
 // ==============================================================
 
-#include "src/qmlui/slotmaker.h"
 #include "src/videoprocess/save_encode.h"
 #include "src/imageprocess/cuda_imageprocess.h"
+#include "src/imageprocess/framestore.h"   // 全解像度の入力・処理後（CUDA の array）
 #include "src/imageprocess/procparams.h"   // 処理パスの値（GL・CUDA 共用）
 #include "src/main/__global__.h"
 #include "src/main/glwidget.h"          // CudaObjRetireRing を共用する
+#include "cuda_kernels/histogram_10bit.h"   // HIST10_BINS
 #include "src/qmlui/perfmeter.h"       // 性能 HUD の計測
 #include "src/qmlui/recentsamples.h"   // 直近の測り値の百分位
 
@@ -26,6 +29,7 @@
 #include <QMutex>
 #include <QTimer>
 #include <QVariantMap>
+#include <QRectF>
 #include <cuda_runtime.h>
 #include <cuda_gl_interop.h>
 #include <atomic>
@@ -40,6 +44,7 @@ class QQuickWindow;
 class PresentTimeline;
 class DrawDoneWaiter;
 class DrawOrderFence;
+class GlReferenceProc;
 
 class VideoEngine : public QObject, protected QOpenGLFunctions_4_5_Core
 {
@@ -52,7 +57,7 @@ public:
     // QML 側（VideoItem / HistogramItem）が参照する唯一のインスタンス
     static VideoEngine* instance() { return s_instance; }
 
-    // GL コンテキスト作成・シェーダ・CUDA ストリーム。GPU 情報の確定もここ。
+    // GL コンテキスト作成・CUDA ストリーム。GPU 情報の確定もここ。
     bool initialize();
 
     // ---- デコード側からの入口 ----
@@ -69,7 +74,7 @@ public:
     // エンコード状態（GLWidget::encode_mode と同じ）
     void encode_mode(int flag);
 
-    // フィルタの ON/OFF・パラメータを変えたら立てる（次の描画で setShaderUniformEnable）
+    // フィルタの ON/OFF・パラメータを変えたら立てる（次の描画で処理パスの値 procParams_ を作り直す）
     bool filter_change_flag = true;
 
     // ガウシアン / 平均化の係数（行優先 size×size、正規化済み）。次の描画で GPU へ送る
@@ -88,27 +93,35 @@ public:
     // ---- GUI スレッドから（最後に描いたフレーム = 裏の状態）----
     bool    hasFrame()        const { return frame_valid_; }
     QSize   displaySize()     const { return QSize(width_, height_); }
-    // 10bit 経路か（テクスチャが RGBA16）。10bit 以上の素材のとき upload が自動で切り替える
+    // 10bit 経路か（全解像度の画像が RGBA16）。10bit 以上の素材のとき upload が自動で切り替える
     bool    highBitDepth()    const { return rgba16_; }
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
     QVariantMap pickResult();
     QVariantMap lastPick() const { return pickX_ < 0 ? QVariantMap() : pickResult_; }
-    // HistogramItem の実ピクセルサイズ。次の描画でプロット先をこの大きさに作り直す
-    void    setHistViewport(const QSize& px, qreal dpr);
     bool    histValid()       const { return hist_valid_; }
+    // VideoItem が映す範囲（元画像の画素。左上原点）と、それを出す画面の画素数。
+    //   次に描くコマから、組のテクスチャをこの範囲・大きさで作る。新しいコマが来ない（一時停止など）ときは
+    //   今のコマを描き直す（redisplay）。大きさは組のテクスチャ（displayCap）までに抑える
+    void    setView(const QRectF& srcRect, const QSize& outPx);
 
     // ---- 描画の sync から（VideoItem / HistogramItem::updatePaintNode）----
     //   syncFront: 出してよく GPU の処理も終わった一番新しいコマを表に入れる。何回呼んでもよい（入れ替えは 1 回）
     bool    syncFront();
     bool    frontValid()       const { return front_.valid; }
-    // 表示するテクスチャ。表示ツールが ON なら tempTexture（fbo に重ねた表示専用）、OFF なら fbo
-    GLuint  frontTexture()     const { return front_.dispTex; }
-    QSize   frontSize()        const { return front_.size; }
-    bool    frontHistValid()   const { return front_.histValid && front_.histTex != 0; }
-    GLuint  frontHistTexture() const { return front_.histTex; }
-    QSize   frontHistSize()    const { return front_.histSize; }
+    // 表の組のテクスチャ（RGBA16、上の行が 0 行目）。左上の frontUsed() の範囲に、元画像の frontView() を映してある
+    GLuint  frontTexture()     const { return front_.tex; }
+    QSize   frontTexSize()     const { return front_.texSize; }
+    QSize   frontUsed()        const { return front_.used; }
+    QRectF  frontView()        const { return front_.view; }
+    // 表に出ているヒストグラム（R → G → B の順に nb 段ずつ）。表のコマの読み出しが終わっていればそのコマ、
+    //   まだなら読み出しが終わっている一番新しいコマのもの（vsync オフでは GPU が終わる前に表に入るため）。
+    //   key はコマが変わると変わる（描き直しの要否）。コマが変わったときに統計（histStats）も更新する。
+    //   表のコマにヒストグラムが無ければ false
+    bool    frontHistogram(const unsigned int*& bins, int& nb, quint64& key);
+    // 表のコマのヒストグラムをまだ読み出し中（frontHistogram は前のコマのものを返している）
+    bool    frontHistPending() const { return front_.valid && front_.histSeq != 0 && front_.histSeq != shownHistKey_; }
 
     // シーングラフのコンテキスト（PresentHost）がカレントの状態で呼ぶ
     void waitFrameFence();            // engine の描画完了を GPU 側で待つ（sync）
@@ -141,10 +154,10 @@ public:
     // 次のコマを upload してはいけない: この拍の描画がまだ積まれていない・終わっていない、
     //   または処理済みでまだ描いていないコマがある（RENDER_CORE.md 2.2）
     bool   drawPending() const { return awaitingPresent_ || (heartbeat_ && !ready_.empty()); }
-    bool   backFree() const { return fbo != 0 || !spare_.empty() || slotsMade_ + slotsPending_ < ringSize_; }
-    // 今のファイルの組の数を決め、その数だけ作り終えた（頼んで届いていない組がない）
-    bool   ringComplete() const { return ringDecided_ && slotsPending_ == 0 && slotsMade_ >= ringSize_; }
-    // 計測（診断）: 表示側が持っている組のメモリ（例「組 4 個（頼んで届いていない 0）× 2.12 GB = 8.49 GB・消す待ち 0.00 GB」）
+    bool   backFree() const { return back_.tex != 0 || !spare_.empty() || slotsMade_ < ringSize_; }
+    // 今のファイルの組の数を決め、その数だけ作り終えた
+    bool   ringComplete() const { return ringDecided_ && slotsMade_ >= ringSize_; }
+    // 計測（診断）: 表示側が持っているメモリ（例「全解像度 2.26 GB ＋ 組 4 個 × 0.07 GB = 0.27 GB・消す待ち 0.00 GB」）
     QString ringMemoryText() const;
     int    ringSize() const { return ringSize_; }       // 組の数（2〜4。ファイルを開いたときに決める）
     int    readyCount() const { return int(ready_.size()); }   // 処理済みで表を待つコマの数
@@ -199,8 +212,10 @@ public:
     // ログ用の数（読んだら 0 に戻す）: 拍を打った回数、空回り止めで次の vblank まで待った回数
     int    takeKicks()      { const int n = kicks_; kicks_ = 0; return n; }
 
-    // ヒストグラム統計（QML 表示用）
+    // ヒストグラム統計（QML 表示用。表のコマのもの）
     QVariantMap histStats() const;
+    // 切りのよい縦軸の目盛り（3 本。HistogramItem のグリッドと QML の目盛りが使う）
+    static std::vector<int> make_nice_y_labels(int max_value);
 
 protected:
     bool eventFilter(QObject* obj, QEvent* ev) override;
@@ -233,43 +248,80 @@ private:
     void doneCurrent();
 
     void FBO_Rendering(const VideoFrame& Frame);
-    void downloadToGLTexture_and_Encode(const VideoFrame& Frame);
+    void encodeFrame(const VideoFrame& Frame);   // 全解像度の処理後をエンコーダへ
     void finishEncode();                  // エンコーダを閉じて結果を通知（完了 / 中断）
-    void abortEncode(const char* what, cudaError_t err);   // FBO の受け渡しの失敗で中断する（エンコード中だけ）
-    void setShaderUniformEnable();
-    void uploadKernels();                 // 係数をシェーダの uniform へ
+    void abortEncode(const char* what, cudaError_t err);   // 受け渡しの失敗で中断する（エンコード中だけ）
 
     FilterTaps gaussKernel_, avgKernel_;  // ガウシアン / 平均化の係数（FilterKernel から）
     bool kernel_change_flag = false;
 
-    // ---- 処理パス（入力テクスチャ → fbo）を GL / CUDA のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）----
-    //   CUDA_VIEWER_PROC = cuda（既定）/ gl / compare（GL でかけて表示し、CUDA 版との差をログへ）
+    // ---- 処理パス（全解像度の入力 → 処理後）を CUDA / GL のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）----
+    //   CUDA_VIEWER_PROC = cuda（既定）/ gl（GL 版で作る）/ compare（CUDA 版で作り、GL 版との差をログへ）
     enum class ProcBackend { Gl, Cuda, Compare };
     static ProcBackend procBackendFromEnv();
     ProcBackend procBackend_ = ProcBackend::Cuda;
     ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
-    void processGl();                     // シェーダでかける（fbo / tempfbo を交互に使う）
-    bool processCuda(bool compareOnly);   // CUDA でかける（compareOnly: fbo は変えず、GL 版の結果と比べる）
-    bool mapGlPair(cudaGraphicsResource* a, cudaGraphicsResource* b);     // GL の資源 2 つを 1 つずつ map（interop_stream）
-    bool unmapGlPair(cudaGraphicsResource* a, cudaGraphicsResource* b);
-    void setShaderUniform(int width, int height);
+    std::unique_ptr<GlReferenceProc> glRef_;   // GL 版（gl / compare のときだけ。glreferenceproc.h）
+    bool process();                       // 処理パス（procBackend_ に従う。処理後を決める: procIsInput_）
+    bool processWithGl(bool compareOnly); // GL 版でかける（compareOnly: 処理後は CUDA 版のまま、差だけ数える）
 
-    void initCudaTexture(int width, int height);
+    // ---- 全解像度（FrameStore）。処理パスが全部 OFF のコマは処理後を作らず入力をそのまま使う ----
+    FrameStore frames_;
+    bool procIsInput_ = true;             // 今の処理後 = 入力（素通し）
+    const FrameStore::Plane& procPlane() const { return procIsInput_ ? frames_.in() : frames_.proc(); }
+
+    void initFrameStore(int width, int height);
+    void releaseFrameStore();             // 全解像度の画像を放す（GL のテクスチャに置いたときはそれも）
+    // 全解像度の画像の置き場: 既定は GL のテクスチャ（登録して map したまま。CUDA からだけ読み書きする）。
+    //   cudaMallocArray の array より変換が 3 割ほど速い（16K 8bit で 2.02 → 1.36ms。ドライバがグラフィックスの
+    //   テクスチャのメモリを圧縮して持つためと見ている）。CUDA_VIEWER_FRAMES_GL=0 で cudaMallocArray（測り比べる用）。
+    //   2-2 では D3D11 のテクスチャを CUDA に取り込む形に置き換える
+    bool   framesOnGl_ = true;
+    GLuint framesGlTex_[2] = {};
+    cudaGraphicsResource* framesGlRes_[2] = {};
+    bool   framesGlMapped_[2] = {};
+    bool   makeFramesOnGl(int width, int height);
     void initCudaScreenshot(int width, int height);
-    void initCudaHist();
-    void initHistTarget(const QSize& size);
-    void histgram_Analysys();
-    void drawHistogram();
     void doScreenshot(const VideoFrame& Frame);
 
     bool mergeToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf);
     bool yuvToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf);
-    bool createInputSurface(cudaArray_t array, cudaSurfaceObject_t& out);
-    bool createArrayTexture(cudaArray_t array, cudaTextureObject_t& out, const char* tag);
+
+    // ---- 表示（表示用の縮小と表示ツール → 裏の組のテクスチャ）----
+    struct ViewRequest {
+        QRectF src; QSize outPx;
+        bool operator==(const ViewRequest& o) const { return src == o.src && outPx == o.outPx; }
+    };
+    ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
+    ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
+    QSize  displayCap_;                   // 組のテクスチャの大きさ（画面の大きさの最大。頼まれた大きさが超えたら広げる）
+    void   updateDisplayCap(const QSize& atLeast = QSize());
+    bool   renderDisplay();               // 処理後 → 裏の組（表示用の縮小と表示ツール）
+    bool   redisplayPending_ = false;     // 描き直しを頼んだ（まとめて 1 回）
+    void   redisplay();                   // 今のコマを今の映す範囲で描き直す（新しいコマが来ないとき）
+    qint64 lastUploadNs_ = 0;             // 最後の upload の時刻（描き直すかどうか）
+
+    // ---- ヒストグラム（全解像度の処理後から CUDA で集計 → 読み出しの輪（ピン留めメモリ）へ）----
+    //   読み出しは組と別の輪に持つ: vsync オフでは表のコマの読み出しが終わる前に次のコマが表に入るので、
+    //   表を外れたコマの結果も「読み出しが終わった一番新しいもの」として使えるようにする
+    void*   d_hist_ = nullptr;            // 集計先（HistData10 の大きさ。8bit 経路は HistData の先頭 3 × 256 段）
+    struct HistRead {
+        unsigned int* host = nullptr;     // R → G → B に bins 段ずつ（1024 段まで入る）
+        cudaEvent_t   done = nullptr;     // 読み出しが終わった印
+        quint64       seq  = 0;           // 通し番号（0 = 空き）
+        int           bins = 0;
+    };
+    static constexpr int kHistReads = 8;  // 表・処理済み（4 組まで）と読み出し待ちが重なっても上書きしない数
+    HistRead histReads_[kHistReads];
+    quint64  histSeq_ = 0;
+    bool    histogramToBack();            // 集計と読み出しを積み、裏の組に通し番号を付ける
+    void    updateHistStats(const unsigned int* bins, int nb);   // 表のコマの統計（histStats）
+    std::vector<unsigned int> shownHist_; // 表に出しているヒストグラム（読み出しが終わったコマの写し。組は使い回されるので写す）
+    int     shownHistBins_ = 0;
+    quint64 shownHistKey_ = 0;            // その通し番号（0 = 無し）
 
     void queryCudaGPUs();
     void getCudaDeviceIDFromOpenGL();
-    static std::vector<int> make_nice_y_labels(int max_value);
 
     void waitBackFree();              // 自分のコンテキストで backFreeFence_ を待つ（裏に書く前）
     GLsync makeFrameFence();          // 書き終えたコマのフェンス（他のコンテキストが待てるよう flush する）
@@ -288,24 +340,24 @@ private:
                         const RenderGpu& rg, unsigned presentId);
     // 取りこぼしの判定と分類（onFrameShown）: 予定の vblank に出なかったか、なぜか（missCls。framePresented の説明）
     int  classifyMiss(double intervalMs, const ShownFrame& painted);
-    // engine の処理の GPU の時刻（計測）: FBO_Rendering の始め（CPU と GPU）と終わり（GPU）。-1 = なし
+    // engine の処理の GPU の時刻（計測）: FBO_Rendering の始め（CPU）、処理の始め（変換の終わり）と終わり（GPU）。-1 = なし
     struct ProcGpu { qint64 cpuStartNs = -1, gpuStartNs = -1, gpuEndNs = -1;
-                     double histGpuMs = -1; };   // ヒストグラムのコンピュートシェーダの GPU の時間
-    struct GpuQ { quint64 serial; GLuint qs, qe; qint64 cpuStartNs; GLuint hqs = 0, hqe = 0; };
-    GLuint curHistQs_ = 0, curHistQe_ = 0;   // このコマのヒストグラムの GL タイムスタンプ（計測。ログを取っているときだけ）
-    void deleteGpuQ(const GpuQ& q);
+                     double histGpuMs = -1; };   // ヒストグラムの集計の GPU の時間
     // 表示の CUDA ストリーム（変換・ヒストグラム）の優先度（CUDA_VIEWER_DISPLAY_PRIO=0 で既定）
     int displayPrio_ = 0;
     bool displayPrioInit_ = false;
     int displayStreamPriority();
-    // 変換のストリームの CPU コールバックの時刻（計測）: readyNs = データが揃った、expandNs = 解凍が終わった、convNs = 変換が終わった
-    struct HostStamp { std::atomic<quint64> seq{0}; std::atomic<qint64> readyNs{-1}, expandNs{-1}, convNs{-1}; };
+    // 変換のストリームの CPU コールバックの時刻（計測）: readyNs = データが揃った、expandNs = 解凍が終わった、
+    //   convNs = 変換が終わった（= 処理の始め）。処理（処理パス・ヒストグラム・表示）の終わりは CPU のコールバックにせず
+    //   （コールバックはストリームを止める）、変換の終わりと処理の終わりの CUDA のイベントの間隔を convNs に足して出す（procEv）。
+    //   procCpuNs = FBO_Rendering の始め（CPU）。histEv = ヒストグラムの集計の前後（CSV を取っているときだけ記録）
+    struct HostStamp { std::atomic<quint64> seq{0}; std::atomic<qint64> readyNs{-1}, expandNs{-1}, convNs{-1};
+                       qint64 procCpuNs = -1; cudaEvent_t procEv[2] = {}; bool procTimed = false;
+                       cudaEvent_t histEv[2] = {}; bool histTimed = false; };
     static constexpr int kHostStamps = 64;
     HostStamp hostStamps_[kHostStamps];
     quint64 uploadSeq_ = 0, curUploadSeq_ = 0;
-    std::deque<GpuQ> gpuQs_;
-    qint64 gpuOffsetNs_ = 0, gpuCalibNs_ = 0;   // GPU の時計 → mono_now_ns の差
-    ProcGpu takeProcGpu(quint64 serial);
+    ProcGpu takeProcGpu(quint64 upSeq);
     // 描画の GL のタイムスタンプ（描画だけが触る）
     bool   rsInit_ = false;
     QFunctionPointer rsQueryCounter_ = nullptr;
@@ -319,14 +371,11 @@ private:
 
     void waitScreenshotSaved();
 
-    // ---- GL ----
+    // ---- GL（組のテクスチャ・フェンス・GL 版の処理パス）----
     QOpenGLContext*    ctx_ = nullptr;
     QOffscreenSurface* surface_ = nullptr;
     bool initialize_completed_flag = false;
 
-    GLuint inputTextureID = 0;
-    GLuint fboTextureID   = 0;
-    GLuint curveTexID     = 0;      // トーンカーブの対応表（1D、256×RGB）
     // スポイト（フレームごとの非同期コピー）
     int          pickX_ = -1, pickY_ = -1;      // 要求中の位置（-1 = 停止）
     bool         pickPending_ = false;          // コピーを積んで結果待ち
@@ -337,55 +386,9 @@ private:
     QVariantMap  pickResult_;
     void pickCollect();                         // 終わったコピーの結果を受け取る（待たない）
     void pickIssue(int frameNo);                // この描画フレームの画素のコピーを積む
-    GLuint tempTextureID  = 0;
-    GLuint fbo     = 0;
-    GLuint tempfbo = 0;
-    GLuint vao = 0;
-    GLuint vbo = 0;
-    GLuint ebo = 0;
-    // 2 パス目以降用（上下反転しない quad）。反転は 1 パス目だけ
-    GLuint vaoNoFlip = 0;
-    GLuint vboNoFlip = 0;
 
-    // ヒストグラムのプロット先（QML の HistogramItem が貼る）
-    QSize  histSize_{480, 320};        // 現在のプロット先
-    QSize  histWanted_{480, 320};      // 表示側が求めている大きさ
-    qreal  histDpr_ = 1.0;
-    GLuint histFbo = 0;
-    GLuint histTextureID = 0;
-    GLuint vbo_hist = 0;
+    // ヒストグラムの統計（表のコマのもの）
     bool   hist_valid_ = false;
-
-    QOpenGLShaderProgram Sobel_program;
-    QOpenGLShaderProgram Gaussian_program;
-    QOpenGLShaderProgram Averaging_program;
-    QOpenGLShaderProgram Zebra_program;
-    GLuint displayTex_ = 0;            // 最後に描いたフレームの表示用テクスチャ（0 = fbo）
-    // 追加の uniform（ソーベルのモード、表示専用パス、ガウシアンのシャープ化）。zebraProg_ は表示専用パス全体
-    struct ExtraLocs {
-        GLint sobelMode = -1, sobelThreshold = -1, sobelColor = -1;
-        GLint zTex = -1, zHighOn = -1, zHigh = -1, zLowOn = -1, zLow = -1, zPeriod = -1;
-        GLint zOn = -1, zChannel = -1;          // ゼブラ ON/OFF、チャンネル表示
-        GLint cOrig = -1, cOn = -1, cDir = -1, cPos = -1, cLine = -1;   // 比較表示
-        GLint sOn = -1, sGrid = -1, sSize = -1, sThr = -1, sBand = -1, sColor = -1; // タイル境界の段差
-        GLint gMode = -1, gAmount = -1;         // ガウシアン：ぼかし / シャープ化
-    } xl_;
-    GLuint zebraProg_ = 0;
-    struct shader {
-        GLuint progId = 0;
-        GLint loc_tex = 0;
-        GLint loc_texelSize = 0;
-        GLint loc_filterEnabled = 0;
-        GLint loc_radius = -1;           // 0 = シェーダ内の固定 7x7 カーネル（Widgets 版）
-        GLint loc_kernel = -1;
-    };
-    shader Sobel_shader;
-    shader Gaussian_shader;
-    shader Averaging_shader;
-    shader Color_shader;                 // 画像補正 ＋ 色補正 ＋ トーンカーブ（1 パス）
-    QOpenGLShaderProgram Color_program;
-    struct ColorLocs { GLint toneOn = -1, brightness = -1, contrast = -1, shadows = -1, highlights = -1, gamma = -1,
-                       rgbOn = -1, wb = -1, gain = -1, curveOn = -1, curveTex = -1, offset = -1, rgbGamma = -1, saturation = -1; } cl_;
 
     // ---- フェンス（GLsync は void* 相当の不透明ポインタ）----
     mutable QMutex fenceMutex_;
@@ -394,18 +397,12 @@ private:
     GLsync displayDoneFence_ = nullptr;   // 描画の最後の描画（afterRendering のたび。swap の前）
     GLsync backFreeFence_    = nullptr;   // 今の裏を描画が読み終えた（表から外した sync の時点の displayDoneFence）
 
-    // ---- CUDA interop ----
-    cudaGraphicsResource* cudaResource1 = nullptr;   // 入力テクスチャ
-    cudaGraphicsResource* cudaResource2 = nullptr;   // 裏の fbo（CUDA 版の処理パス / NVENC / スポイト。SurfaceLoadStore で登録）
-    cudaGraphicsResource_t cudaResource_screenshot = nullptr;
+    // ---- CUDA ----
     CUDA_ImageProcess* CUDA_IMG_Proc = nullptr;
     cudaStream_t interop_stream = nullptr;
-    cudaEvent_t encode_gl_event = nullptr;
-
-    CudaObjRetireRing inputSurfRetire;
-    CudaObjRetireRing fboTexRetire;
-    CudaObjRetireRing procInRetire_;      // CUDA 版の処理パス: 入力テクスチャの surface
-    CudaObjRetireRing procOutRetire_;     //                    fbo の surface
+    cudaEvent_t encode_gl_event = nullptr;   // 処理後ができた印（エンコーダのストリームが待つ）
+    cudaEvent_t screenshot_event = nullptr;  // 画像保存のコピーが終わった印（保存のストリームが待つ）
+    CudaObjRetireRing dispSurfRetire_;       // 組のテクスチャを map して作った surface（ストリームが使い終えてから消す）
 
     // in-flight クランプ（GLWidget と同じ理由で 2）
     static const int kMaxFramesInFlight = 2;
@@ -420,7 +417,7 @@ private:
 
     // ---- 動画情報 ----
     int width_ = 0, height_ = 0;
-    // 処理経路: false = 8bit（RGBA8）、true = 10bit（RGBA16）。入力・fbo・tempfbo の 3 枚がこの形式
+    // 処理経路: false = 8bit（RGBA8）、true = 10bit（RGBA16）。全解像度の入力・処理後がこの形式
     bool rgba16_ = false;
     bool wantsRgba16(const VideoFrame& Frame) const;   // この素材は 10bit 経路で処理するか
     bool p010ToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf);   // 10bit 経路の NVDEC 入力
@@ -458,17 +455,16 @@ private:
     // ---- 組（Slot）の輪（videoengine_ring.cpp。この見出しのコメントは先頭の説明）----
     struct Slot {
         bool   valid = false;                      // 表: 出すコマがある
-        GLuint fbo = 0, fboTex = 0, tempfbo = 0, tempTex = 0;
-        cudaGraphicsResource* res = nullptr;       // fboTex の登録（CUDA 版の処理パスの書き込み / NVENC / スポイト）
-        cudaGraphicsResource* resShot = nullptr;   // fboTex の登録（画像保存）
-        int    w = 0, h = 0; bool rgba16 = false;  // fbo / tempfbo を作ったときの大きさ・形式
-        GLuint dispTex = 0;                        // 表示するテクスチャ（fboTex か tempTex）
-        QSize  size;                               // その大きさ
-        GLuint histFbo = 0, histTex = 0;
-        QSize  histSize{480, 320};
-        bool   histValid = false;
+        GLuint tex = 0;                            // 表示の大きさのテクスチャ（RGBA16、上の行が 0 行目。CUDA が書く）
+        cudaGraphicsResource* res = nullptr;       // tex の登録（SurfaceLoadStore）
+        QSize  texSize;                            // tex の大きさ（displayCap_）
+        QSize  used;                               // 書いた範囲（左上から）
+        QRectF view;                               // そこに映した元画像の範囲（元画像の画素）
+        quint64 histSeq = 0;                       // このコマのヒストグラム（histReads_ の通し番号。0 = 無し）
+        quint64 key = 0;                           // 書いた通し番号（commitBack。描き直しも別の番号）
         ShownFrame shown;                          // このコマ（表示の計測）
     };
+    quint64 commitSeq_ = 0;
     struct ReadyFrame {                            // 処理済みで、まだ表に入っていないコマ
         Slot    slot;
         GLsync  fence = nullptr;                   // このコマの GPU の処理（engine が書き終えた）
@@ -486,30 +482,23 @@ private:
     std::vector<GLsync> deadFences_;               // 捨てたフェンス（engine のコンテキストで消す。deleteDeadFences）
     int    ringSize_ = 2;                          // 組の数（decideRingSize）
     int    slotsMade_ = 0;                         // 今ある組の数（表・処理済み・裏・空きの合計）
-    // 裏の状態（fbo などのメンバが指す組）
-    int    backW_ = 0, backH_ = 0; bool backRgba16_ = false;   // fbo / tempfbo を作ったときの大きさ・形式
-    bool   backHistValid_ = false;     // 裏のヒストグラムのプロットがこのコマのものか
+    Slot   back_;                                  // 裏（書く組。tex == 0 なら無し）
     qint64 nextReleaseNs_ = 0;         // 次に描くコマの出してよい時刻（setNextRelease）
     quint64 nextReleaseGen_ = 0;       // 同・sync の回数（setNextReleaseGen）
     // 輪の操作（videoengine_ring.cpp。engine のコンテキストで。syncFront だけは描画の sync）
-    Slot   takeBack();                             // 裏の組をメンバから外して返す（メンバは空になる）
-    void   putBack(const Slot& s);                 // 組を裏にする（メンバへ）
-    bool   createSlot(Slot& s, int width, int height);   // fbo / tempfbo と CUDA の登録を作る（GUI スレッドで。SlotMaker が無いとき）
-    // 組を n 個頼む（SlotMaker が別スレッドで作り、onSlotMade で受け取る。SlotMaker が無ければここで作る）
-    void   requestSlots(int n, int width, int height);
-    void   onSlotMade(const SlotMaker::Made& m);    // 別スレッドで作った組を受け取る（FBO はここで作る）
-    void   discardMade(const SlotMaker::Made& m);   // 要らなくなった組（大きさ・形式が変わった）を消す
+    Slot   takeBack();                             // 裏の組を外して返す（裏は空になる）
+    void   putBack(const Slot& s);                 // 組を裏にする
+    bool   createSlot(Slot& s, const QSize& texSize);   // テクスチャと CUDA の登録・ヒストグラムの受け皿を作る
+    void   requestSlots(int n);                    // 組を n 個作って裏か空きに入れる（表示の大きさなので軽い）
     void   takeSpareToBack();                       // 空きの組を裏にする（acquireBack）
-    SlotMaker* slotMaker_ = nullptr;                // 組のテクスチャを作る専用のスレッド
-    int    slotsPending_ = 0;                       // 頼んでまだ受け取っていない組の数
     void   destroySlot(Slot& s);                   // 組を消す（GL の名前は描画が読み終えてから: retireGl）
     bool   acquireBack();                          // 書く組を用意する（裏 → 空き → 新しく作る → 一番古い処理済みを上書き）
-    void   commitBack(qint64 releaseAtNs, quint64 releaseAtGen);   // 書き終えた裏を処理済みへ
+    void   commitBack(const ShownFrame& shown, qint64 releaseAtNs, quint64 releaseAtGen);   // 書き終えた裏を処理済みへ
     void   dropAllReady();                         // 処理済みのコマを出さずに空きへ（reset）
-    void   rebuildRing(int width, int height);     // 解像度・形式が決まった（ファイルを開いた）: 組の数を決めて作り直す
+    void   rebuildRing();                          // ファイルを開いた: 組の数を決めてそろえる
     int    decideRingSize(qint64 bytesPerSlot) const;   // 表示用 GPU の空きメモリから（2〜4）
     void   deleteDeadFences();
-    qint64 slotBytes(int width, int height, bool rgba16) const;
+    static qint64 slotBytes(const QSize& texSize);
     qint64 retiredBytes_ = 0;                      // retireGl でまだ消していない分（空きメモリに足して数える）
     bool   ringDecided_ = false;                   // 今のファイルの組の数を決めた（reset で false）
     bool   ringCompleteSent_ = false;              // ringCompleted を出した（組の数を決め直すと false）
@@ -520,10 +509,8 @@ private:
     Slot   releasedFront_;                         // 後始末で表から外した組（syncFront が外し、continueRelease が消す）
     bool   forceInputReinit_ = false;              // 次の upload で入力テクスチャなどを作り直す
     void   continueRelease();
-    int    texDeletesPending_ = 0;                 // SlotMaker に消すのを頼んで終わっていない回数
     qint64 releaseFreedBytes_ = 0;                 // 後始末で消した量（ログ用）
-    double releaseDeleteMs_ = 0;                   //   それを消すのにかかった時間（SlotMaker のスレッド。ログ用）
-    void   onTexturesDeleted(qint64 bytes, int count, double ms);
+    double releaseDeleteMs_ = 0;                   //   それを消すのにかかった時間（ログ用）
     void   noteRingProgress();                     // そろったら ringCompleted を 1 回出す
     std::atomic<qint64> lastSyncNs_{0};
     qint64 lastTickRecvNs_ = 0;
@@ -585,7 +572,7 @@ private:
     int        swapsSincePresent_ = 0;
     double     swapMaxMsSince_ = -1;
     qint64     pendingUploadNs_ = -1;   // upload の先頭の時刻（FBO_Rendering が rendered_ に移す）
-    ShownFrame rendered_;               // 最後に fbo に描いたフレーム
+    ShownFrame rendered_;               // 最後に処理したフレーム
     ShownFrame presented_;              // 最後に画面に出たフレーム
     qint64     lastPresentNs_ = -1;     // 前に出た時刻（-1 = 起点なし）
     int        lastPresentFrame_ = -1;
@@ -596,22 +583,10 @@ private:
     bool       presentLogTried_ = false;
     int        presentLogLines_ = 0;
 
-    // ---- ヒストグラム（GL のコンピュートシェーダ。CUDA との受け渡しを挟まない）----
-    HistStats  h_hist_stats{};       // 読み出しが終わったコマの統計（ふつう 1 コマ前。CPU でヒストグラムから求める）
-    QOpenGLShaderProgram histCount8_, histCount10_, histFinish_;
-    bool   histProgOk_ = false;
-    GLint  histSizeLoc8_ = -1, histSizeLoc10_ = -1, histBinsLoc_ = -1;
-    GLuint histSsbo_ = 0;            // uint[3 × 1024]（R → G → B。8bit 経路は先頭の 3 × 256 を使う）
-    static constexpr int kHistReadSlots = 3;
-    GLuint  histReadBuf_[kHistReadSlots] = {};
-    GLsync  histReadFence_[kHistReadSlots] = {};
-    int     histReadBins_[kHistReadSlots] = {};
-    quint64 histReadSeq_[kHistReadSlots] = {};
-    quint64 histReadNext_ = 0, histReadTaken_ = 0;
-    bool    buildHistPrograms();
-    void    collectHistStats();
+    // ---- ヒストグラムの統計（表のコマ。QML の histStats）----
+    HistStats  h_hist_stats{};
     std::vector<int> hist_labels_;
-    int num_bins = 256;            // 最後に集計した段数（8bit 経路 256、10bit 経路 1024 = HIST10_BINS）
+    int num_bins = 256;            // 表のコマの段数（8bit 経路 256、10bit 経路 1024 = HIST10_BINS）
 
     // ---- スクリーンショット ----
     uint8_t* d_cudaScreenshot = nullptr;

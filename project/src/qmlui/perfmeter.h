@@ -3,8 +3,8 @@
 
 // ==============================================================
 // PerfMeter（性能 HUD の計測。HUD が ON のときだけ動く。OFF の間は各フックが即 return する）
-//   段: decode / convert（CUDA イベント）/ process（GL タイムスタンプか、CUDA 版は CUDA イベント）・display tools（GL）/
-//   histogram・upload（CPU）/
+//   段: decode / convert（CUDA イベント）/ process（CUDA イベント。GL 版で比べるときは GL タイムスタンプ）/
+//   display（表示用の縮小と表示ツール。CUDA イベント）/ histogram（CUDA イベント）/ upload（CPU）/
 //   compress・transfer・expand（マルチ GPU）、受け取り間隔・表示間隔・upload→表示・飛ばしたコマ（画面に出たコマ）。
 //   GPU の結果は後から届くのでリングで受ける。take() までの区間の平均と最大を返す
 // ==============================================================
@@ -19,8 +19,8 @@ class QOpenGLFunctions_4_5_Core;
 class PerfMeter
 {
 public:
-    // GL 側の計測点
-    enum GlMark { FilterBegin = 0, FilterEnd, DisplayBegin, DisplayEnd, kGlMarks };
+    // GL 側の計測点（処理パスの GL 版だけ。GlReferenceProc）
+    enum GlMark { FilterBegin = 0, FilterEnd, kGlMarks };
 
     void setEnabled(bool on);
     bool enabled() const { return on_; }
@@ -31,8 +31,11 @@ public:
     void convertEnd(cudaStream_t s);
     void filterCudaBegin(cudaStream_t s);                           // 処理パスの前後（CUDA 版。GL 版は glMark）
     void filterCudaEnd(cudaStream_t s);
+    void displayCudaBegin(cudaStream_t s);                          // 表示用の縮小と表示ツールの前後
+    void displayCudaEnd(cudaStream_t s);
+    void histCudaBegin(cudaStream_t s);                             // ヒストグラムの集計の前後
+    void histCudaEnd(cudaStream_t s);
     void glMark(QOpenGLFunctions_4_5_Core* gl, GlMark m);           // シェーダの前後
-    void addHistogram(double ms);                                   // ヒストグラム（CPU）
     void frameEnd();                                                // upload の最後
     void destroy(QOpenGLFunctions_4_5_Core* gl);                    // 破棄（コンテキスト current で）
 
@@ -71,7 +74,9 @@ private:
         unsigned    query[kGlMarks] = {};
         bool        cuda     = false;   // 変換を測った（ev[0]・ev[1]）
         bool        cudaFilter = false; // 処理パス（CUDA 版）を測った（ev[2]・ev[3]）
-        cudaEvent_t ev[4]    = {};
+        bool        cudaDisplay = false;// 表示用の縮小と表示ツールを測った（ev[4]・ev[5]）
+        bool        cudaHist = false;   // ヒストグラムを測った（ev[6]・ev[7]）
+        cudaEvent_t ev[8]    = {};
     };
 
     bool on_ = false;

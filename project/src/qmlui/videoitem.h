@@ -2,9 +2,11 @@
 #define VIDEOITEM_H
 
 // ==============================================================
-// VideoItem / HistogramItem: engine の「表」の組のテクスチャを、コピーせずにシーングラフへ載せる
-//   （fromNative で包むだけ。GL の実体は engine）。updatePaintNode の最初に syncFront で表を入れ替える。
-//   FBO は下の行から並ぶので表示時に上下反転する。ズーム／パン: ドラッグ = 移動、ホイール = 拡大縮小、ダブルクリック = 等倍
+// VideoItem / HistogramItem: engine の「表」の組をシーングラフへ載せる。updatePaintNode の最初に syncFront で表を入れ替える。
+//   VideoItem: 組のテクスチャ（表示の大きさ。engine が映す範囲だけを縮小・拡大して作ってある）を fromNative で包んで貼る。
+//     映す範囲（ズーム／パン）は setView で engine に伝え、次に描くコマから使われる。それまでは表のコマが映している
+//     範囲から読み替えて貼る（重なる所だけ）。ズーム／パン: ドラッグ = 移動、ホイール = 拡大縮小、ダブルクリック = 等倍
+//   HistogramItem: 表のコマのヒストグラム（全解像度から集計した度数）からグリッドと RGB の線を描く（シーングラフの三角形）
 // ==============================================================
 
 #include <QQuickItem>
@@ -56,6 +58,7 @@ private:
     void   clampView();
     void   visibleSrcRect(double& sx, double& sy, double& sw, double& sh) const;
     QPointF itemToDisplayUV(const QPointF& pos) const;
+    void   pushView();             // 映す範囲と画面の画素数を engine へ（setView）
 
     // ズーム（viewCx/viewCy は元画像座標の表示中心、左上原点）
     double zoomFactor = 1.0;
@@ -91,9 +94,9 @@ protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
 
 private:
-    void pushViewport();
-    unsigned int texId_ = 0;
-    QSize        texSize_;
+    quint64 key_ = 0;            // 描いたコマ（VideoEngine::frontHistogram の key）
+    QSizeF  drawnSize_;          // 描いたときの大きさ・倍率（変わったら描き直す）
+    qreal   drawnDpr_ = 0;
 };
 
 #endif // VIDEOITEM_H

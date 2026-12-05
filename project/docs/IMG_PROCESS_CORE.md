@@ -5,6 +5,22 @@ QML 版（`--qml`）の `VideoEngine` を中心に書く（Widgets 版 `GLWidget
 入力テクスチャに書くまで（デコードと YUV → RGBA）は `DECODE_CORE.md`、エンコードは `ENCODE_CORE.md`、
 いつ・どのコマを画面に出すか（表示の窓・拍・表示のペース・組の輪・計測）は `RENDER_CORE.md`、画面（パネル・操作・設定の UI）は `QML_UI_CORE.md`。
 
+> **移行中（D3D11 化の第 2 段階 2-1。2-3 でこの文書を書き直す）**: 全解像度の画像は GL のテクスチャではなく CUDA の array
+> （`FrameStore`。入力と処理後の 2 枚。処理パスが全部 OFF なら処理後は作らず入力を使う）になった。fbo / tempfbo・
+> 表示専用パス（`zebra.frag`）・ヒストグラムの GL コンピュートシェーダと GL のプロットは無くなった。
+> - 表示: `display_view.cu` が処理後（比較・タイル境界は入力も）から、VideoItem が映す範囲だけを表示の大きさへ縮小（出力 1 画素に
+>   線形補間の読み 1 回 = 2×2 画素の平均。以前の GL の画面描画と同じ。CUDA_VIEWER_VIEW_TAPS=2〜4 で縦横の読みを増やせる。
+>   全画素の面積平均は 16K で 3ms 余り、読み 2×2 でも帯域を取り合って 240fps に届かなかった）。
+>   1 画素が画面の 1.5px 以上の拡大は最近傍）し、表示ツール（比較 → チャンネル → ゼブラ → タイル境界。式は旧 zebra.frag と同じ）を
+>   かけて、組のテクスチャ（表示の大きさ、RGBA16）へ書く（`videoengine_display.cpp`）。
+> - ヒストグラム: 全解像度の処理後から CUDA で集計（`histogram_8bit.cu` / `histogram_10bit.cu`）→ 組ごとのピン留めメモリ →
+>   表に入ったコマの度数から HistogramItem が線を描き、統計（histStats）もそのコマのもの。
+> - 画像保存・エンコード・スポイトは全解像度の array から読む（上の行が 0 行目なので反転しない）。
+> - 全解像度の画像の置き場は GL のテクスチャ（CUDA に登録して map したまま）。cudaMallocArray より変換が速い
+>   （16K 8bit で 2.02 → 1.36ms、240fps に届く）。CUDA_VIEWER_FRAMES_GL=0 で cudaMallocArray（測り比べる用）。
+> - GL 版の処理パス（`CUDA_VIEWER_PROC=gl / compare`）は `GlReferenceProc`（比べる用。いずれ消す）。compare は CUDA 版を表示し、
+>   GL 版との差をログへ出す。
+
 ## 1. 全体像
 
 ```mermaid

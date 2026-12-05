@@ -115,8 +115,9 @@ struct AudioJob
 class save_encode
 {
 public:
-    // srcRgba16: 入力（FBO）が RGBA16 か（10bit 経路。QML 版の VideoEngine が渡す。Widgets 版は省略 = false）
-    save_encode(int h,int w,bool srcRgba16 = false);
+    // srcRgba16: 入力が RGBA16 か（10bit 経路。QML 版の VideoEngine が渡す。Widgets 版は省略 = false）
+    // srcTopDown: 入力の上の行が 0 行目か（QML 版の全解像度の画像 = true。Widgets 版の FBO は上下反転しているので false）
+    save_encode(int h,int w,bool srcRgba16 = false,bool srcTopDown = false);
     ~save_encode();
 
     // ★ ゼロコピー化 + 完全非同期化
@@ -152,7 +153,7 @@ public:
     void    abort(const QString& msg) { fail(msg); }
 
 private:
-    void init(int h, int w, bool srcRgba16);    // コンストラクタの本体（失敗したらコンストラクタが release_all して投げ直す）
+    void init(int h, int w, bool srcRgba16, bool srcTopDown);    // コンストラクタの本体（失敗したらコンストラクタが release_all して投げ直す）
     void release_all(bool finalize);            // 全部の解放（デストラクタ / 初期化の失敗）。途中まで確保した状態でも動く
     std::vector<QString> openedPaths_;          // avio_open したファイル（初期化に失敗したら消す）
     int  headersWritten_ = 0;                   // ヘッダを書けたファイル数（files_ の先頭から。trailer はここまで）
@@ -272,8 +273,8 @@ private:
     int  encodeRingNo    = 0;
     int  encodeRingSize  = 12;                  // = nvenc_surfaces_ + 4
 
-    // FBO は GL のテクスチャ座標の都合で上下反転しているため 1。
-    // GLをバイパスして linear な RGBA を直接渡す経路を作る場合は 0 にする。
+    // FBO は GL のテクスチャ座標の都合で上下反転しているため 1（Widgets 版）。
+    // 上の行が 0 行目の入力（QML 版の全解像度の画像。コンストラクタの srcTopDown）は 0。
     int srcFlip = 1;
 
     // 1 タイルの大きさ（UV は U / V の組なので偶数要素に切り上げ。タイル幅が奇数でも最後の組を落とさない）

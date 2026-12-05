@@ -72,6 +72,11 @@ procgpu::Image CUDA_ImageProcess::proc_buf_image(int i) const
     return im;
 }
 
+bool CUDA_ImageProcess::proc_is_identity(const ProcParams& p)
+{
+    return !p.colorPass() && !p.gaussianOn && !p.sobelOn && !p.averagingOn;
+}
+
 QString CUDA_ImageProcess::proc_pass_names(const ProcParams& p)
 {
     QStringList n;
@@ -214,7 +219,7 @@ bool CUDA_ImageProcess::proc_init_compare()
     return true;
 }
 
-bool CUDA_ImageProcess::proc_compare(const procgpu::Image& src, const procgpu::Image& ref, int w, int h, bool rgba16,
+bool CUDA_ImageProcess::proc_compare(const procgpu::Image& ref, const procgpu::Image& out, int w, int h, bool rgba16,
                                      const ProcParams& p, cudaStream_t s)
 {
     if (!proc_init_compare()) return false;
@@ -223,10 +228,8 @@ bool CUDA_ImageProcess::proc_compare(const procgpu::Image& src, const procgpu::I
         ++procWin_.skipped;
         return true;
     }
-    if (!proc_ensure_buf(2, w, h, rgba16)) return false;
-    if (!proc_into(src, proc_buf_image(2), w, h, rgba16, p, s)) return false;
     if (!CUDA_OK(cudaMemsetAsync(c.dev, 0, sizeof(procgpu::DiffStats), s))) return false;
-    if (!proc_diff(ref, proc_buf_image(2), w, h, rgba16, c.dev, s)) return false;
+    if (!proc_diff(ref, out, w, h, rgba16, c.dev, s)) return false;
     if (!CUDA_OK(cudaMemcpyAsync(c.host, c.dev, sizeof(procgpu::DiffStats), cudaMemcpyDeviceToHost, s))) return false;
     if (!CUDA_OK(cudaEventRecord(c.done, s))) return false;
     c.busy = true;

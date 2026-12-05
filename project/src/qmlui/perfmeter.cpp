@@ -20,7 +20,11 @@ void PerfMeter::setEnabled(bool on)
     if (on_ == on) return;
     on_ = on;
     // 切り替えたら集計をやり直す（OFF の間の古い値を混ぜない）
-    for (Slot& s : slots_) { s.used = false; for (bool& b : s.mark) b = false; s.cuda = false; }
+    for (Slot& s : slots_) {
+        s.used = false;
+        for (bool& b : s.mark) b = false;
+        s.cuda = s.cudaFilter = s.cudaDisplay = s.cudaHist = false;
+    }
     cur_ = -1;
     haveLast_ = false;
     decode_.clear(); convert_.clear(); filter_.clear(); display_.clear(); hist_.clear(); cpu_.clear(); interval_ms_.clear();
@@ -78,6 +82,8 @@ void PerfMeter::frameBegin(QOpenGLFunctions_4_5_Core* gl)
     for (bool& b : s.mark) b = false;
     s.cuda = false;
     s.cudaFilter = false;
+    s.cudaDisplay = false;
+    s.cudaHist = false;
 }
 
 void PerfMeter::convertBegin(cudaStream_t st)
@@ -106,16 +112,37 @@ void PerfMeter::filterCudaEnd(cudaStream_t st)
     slots_[cur_].cudaFilter = true;
 }
 
+void PerfMeter::displayCudaBegin(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[4], st);
+}
+
+void PerfMeter::displayCudaEnd(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[5], st);
+    slots_[cur_].cudaDisplay = true;
+}
+
+void PerfMeter::histCudaBegin(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[6], st);
+}
+
+void PerfMeter::histCudaEnd(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[7], st);
+    slots_[cur_].cudaHist = true;
+}
+
 void PerfMeter::glMark(QOpenGLFunctions_4_5_Core* gl, GlMark m)
 {
     if (!on_ || cur_ < 0) return;
     gl->glQueryCounter(slots_[cur_].query[m], GL_TIMESTAMP);
     slots_[cur_].mark[m] = true;
-}
-
-void PerfMeter::addHistogram(double ms)
-{
-    if (on_) hist_.add(ms);
 }
 
 void PerfMeter::addDecode(double ms)
@@ -184,6 +211,8 @@ void PerfMeter::collect(QOpenGLFunctions_4_5_Core* gl)
         // CUDA（変換・処理パスの CUDA 版）
         if (s.cuda && cudaEventQuery(s.ev[1]) != cudaSuccess) continue;
         if (s.cudaFilter && cudaEventQuery(s.ev[3]) != cudaSuccess) continue;
+        if (s.cudaDisplay && cudaEventQuery(s.ev[5]) != cudaSuccess) continue;
+        if (s.cudaHist && cudaEventQuery(s.ev[7]) != cudaSuccess) continue;
         // GL: 最後に打った点が届いていれば全部届いている（GPU は順に進む）
         int last = -1;
         for (int m = 0; m < kGlMarks; ++m) if (s.mark[m]) last = m;
@@ -197,16 +226,18 @@ void PerfMeter::collect(QOpenGLFunctions_4_5_Core* gl)
             if (cudaEventElapsedTime(&ms, s.ev[0], s.ev[1]) == cudaSuccess) convert_.add(ms);
             else cudaGetLastError();
         }
-        if (s.cudaFilter) {
+        auto elapsed = [&](bool measured, int a, int b, Acc& acc) {
+            if (!measured) return;
             float ms = 0;
-            if (cudaEventElapsedTime(&ms, s.ev[2], s.ev[3]) == cudaSuccess) filter_.add(ms);
+            if (cudaEventElapsedTime(&ms, s.ev[a], s.ev[b]) == cudaSuccess) acc.add(ms);
             else cudaGetLastError();
-        }
+        };
+        elapsed(s.cudaFilter, 2, 3, filter_);
+        elapsed(s.cudaDisplay, 4, 5, display_);
+        elapsed(s.cudaHist, 6, 7, hist_);
         auto stamp = [&](int m) { GLuint64 t = 0; gl->glGetQueryObjectui64v(s.query[m], GL_QUERY_RESULT, &t); return t; };
         if (s.mark[FilterBegin] && s.mark[FilterEnd])
             filter_.add((stamp(FilterEnd) - stamp(FilterBegin)) / 1e6);
-        if (s.mark[DisplayBegin] && s.mark[DisplayEnd])
-            display_.add((stamp(DisplayEnd) - stamp(DisplayBegin)) / 1e6);
         s.used = false;
     }
 }

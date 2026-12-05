@@ -7,6 +7,7 @@
 //     8bit 経路（RGBA8 テクスチャ） : decode_8bit / encode_8bit / histogram_8bit
 //     10bit 経路（RGBA16 テクスチャ）: decode_10bit / encode_10bit / histogram_10bit
 //     処理パス（両方の経路）        : proc_filters（パスの並び・バッファは cuda_imageprocess_filters.cpp）
+//     表示（両方の経路）            : display_view（全解像度 → 表示の大きさ ＋ 表示ツール）
 //   どちらを使うかは VideoEngine が素材のビット深度で決める（Widgets 版は常に 8bit 経路）。
 //   カーネルを足すときは .cu に extern "C" で書き、下の extern 宣言とメソッドを足す。
 
@@ -139,6 +140,10 @@ extern "C"{
     __global__ void proc_copy_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h);
     __global__ void proc_diff_rgba8_kernel (procgpu::Image a, procgpu::Image b, int w, int h, procgpu::DiffStats* out);
     __global__ void proc_diff_rgba16_kernel(procgpu::Image a, procgpu::Image b, int w, int h, procgpu::DiffStats* out);
+
+    // ---- display_view.cu: 表示用の縮小と表示ツール（出力は RGBA16）----
+    __global__ void display_view_rgba8_kernel (dispgpu::ViewArgs a);
+    __global__ void display_view_rgba16_kernel(dispgpu::ViewArgs a);
 }
 
 // --------------------------------------------------------------
@@ -729,6 +734,18 @@ bool CUDA_ImageProcess::proc_copy(const procgpu::Image& src, const procgpu::Imag
     void* args[] = { &in, &out, &w, &h };
     const void* k = rgba16 ? (const void*)proc_copy_rgba16_kernel : (const void*)proc_copy_rgba8_kernel;
     return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_copy");
+}
+
+// 表示用の縮小と表示ツール（出力 1 画素 1 スレッド）
+bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, cudaStream_t stream)
+{
+    if (a.outW <= 0 || a.outH <= 0) return true;
+    dispgpu::ViewArgs arg = a;
+    void* args[] = { &arg };
+    const dim3 block(dispgpu::kViewBX, dispgpu::kViewBY);
+    const dim3 grid((a.outW + block.x - 1) / block.x, (a.outH + block.y - 1) / block.y);
+    const void* k = rgba16 ? (const void*)display_view_rgba16_kernel : (const void*)display_view_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), "display_view");
 }
 
 // 差の集計は grid-stride（1024 ブロック × 256 スレッド。ブロックで足してから全体へ）

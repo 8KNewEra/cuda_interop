@@ -1,10 +1,14 @@
 // ==============================================================
 // VideoEngine の組（Slot）の輪: 表・処理済み・裏・空き（RENDER_CORE.md 6）
+//   組 = 表示の大きさのテクスチャ（RGBA16。表示用の縮小と表示ツールの結果）＋ そのコマのヒストグラムの通し番号。
+//   全解像度の画像は組には持たない（FrameStore。最後に処理したコマだけ）。
 //   どの組に書くか（acquireBack）、書き終えたコマを処理済みへ（commitBack）、どれを表に入れるか（syncFront）、
 //   組の数（decideRingSize / rebuildRing）。すべて GUI スレッド
 // ==============================================================
 #include "src/qmlui/videoengine.h"
 #include "src/main/renderdebug.h"
+#include "src/main/apicheck.h"
+#include "src/qmlui/glreferenceproc.h"
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -20,7 +24,7 @@ constexpr double kVramReserveRatio = 0.10;
 }
 
 // ==============================================================
-// 組を作る（ファイルを開いたとき・ウィンドウの大きさが変わったとき。作るのは SlotMaker のスレッド）
+// 組を作る（ファイルを開いたとき・組のテクスチャの大きさが変わったとき）
 // ==============================================================
 
 // 表示用 GPU の空き（retireGl でまだ消していない分を足す）から、全体の 1 割を残して何組増やせるか
@@ -34,7 +38,7 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
     const qint64 avail = qint64(freeB) + retiredBytes_ - qint64(double(totalB) * kVramReserveRatio);
     const int extra = avail > 0 ? int(avail / bytesPerSlot) : 0;
     const int n = std::clamp(slotsMade_ + extra, kMinSlots, kMaxSlots);
-    RENDER_LOG << QString("[VideoEngine] 処理済みのコマの組: %1 組（最大 %2。1 組 %3 GB、表示用 GPU の空き %4 GB / %5 GB、"
+    RENDER_LOG << QString("[VideoEngine] 表示の組: %1 組（最大 %2。1 組 %3 GB、表示用 GPU の空き %4 GB / %5 GB、"
                                   "1 割は残す%6）")
                           .arg(n).arg(kMaxSlots).arg(bytesPerSlot / 1e9, 0, 'f', 2)
                           .arg((qint64(freeB) + retiredBytes_) / 1e9, 0, 'f', 1).arg(totalB / 1e9, 0, 'f', 1)
@@ -42,44 +46,35 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
     return n;
 }
 
-qint64 VideoEngine::slotBytes(int width, int height, bool rgba16) const
+qint64 VideoEngine::slotBytes(const QSize& texSize)
 {
-    return 2LL * width * height * (rgba16 ? 8 : 4);   // fbo と tempfbo（ヒストグラムのプロット先は小さいので数えない）
+    return qint64(texSize.width()) * texSize.height() * 8;   // RGBA16
 }
 
 QString VideoEngine::ringMemoryText() const
 {
-    const qint64 one = (width_ > 0 && height_ > 0) ? slotBytes(width_, height_, rgba16_) : 0;
-    return QString("組 %1 個（頼んで届いていない %2）× %3 GB = %4 GB・消す待ち %5 GB")
-        .arg(slotsMade_).arg(slotsPending_).arg(one / 1e9, 0, 'f', 2)
+    const qint64 one = slotBytes(displayCap_);
+    const qint64 full = frames_.bytes() + (glRef_ ? glRef_->bytes() : 0);
+    return QString("全解像度 %1 GB ＋ 組 %2 個 × %3 GB = %4 GB・消す待ち %5 GB")
+        .arg(full / 1e9, 0, 'f', 2).arg(slotsMade_).arg(one / 1e9, 0, 'f', 3)
         .arg(one * slotsMade_ / 1e9, 0, 'f', 2).arg(retiredBytes_ / 1e9, 0, 'f', 2);
 }
 
-// 解像度・形式が決まった: 組の数を決めて足りない分を頼む。
-//   大きさ・形式が変わったら表以外を作り直す（表は空きに戻ってきたとき acquireBack が作り直す）
-void VideoEngine::rebuildRing(int width, int height)
+// ファイルを開いた（最初のコマ）: 組の数を決めて足りない分を作る。処理済みのコマは出さない。
+//   大きさが今と違う空きの組は消す（表・裏は回ってきたとき acquireBack が作り直す）
+void VideoEngine::rebuildRing()
 {
-    const bool resized = backW_ != width || backH_ != height || backRgba16_ != rgba16_ || !ringDecided_;
-    if (resized) {
-        dropAllReady();
-        for (SpareSlot& sp : spare_) {
-            if (sp.slot.w == width && sp.slot.h == height && sp.slot.rgba16 == rgba16_) continue;   // そのまま使う
-            if (sp.freeFence) { deadFences_.push_back(sp.freeFence); sp.freeFence = nullptr; }
-            destroySlot(sp.slot);
-            --slotsMade_;
-        }
-        spare_.erase(std::remove_if(spare_.begin(), spare_.end(), [](const SpareSlot& sp) { return sp.slot.fbo == 0; }),
-                     spare_.end());
-        if (fbo && (backW_ != width || backH_ != height || backRgba16_ != rgba16_)) {
-            Slot old = takeBack();
-            destroySlot(old);
-            --slotsMade_;
-            QMutexLocker lock(&fenceMutex_);
-            if (backFreeFence_) { glDeleteSync(backFreeFence_); backFreeFence_ = nullptr; }
-        }
-        deleteDeadFences();
+    dropAllReady();
+    for (SpareSlot& sp : spare_) {
+        if (sp.slot.texSize == displayCap_) continue;   // そのまま使う
+        if (sp.freeFence) { deadFences_.push_back(sp.freeFence); sp.freeFence = nullptr; }
+        destroySlot(sp.slot);
+        --slotsMade_;
     }
-    ringSize_ = decideRingSize(slotBytes(width, height, rgba16_));
+    spare_.erase(std::remove_if(spare_.begin(), spare_.end(), [](const SpareSlot& sp) { return sp.slot.tex == 0; }),
+                 spare_.end());
+    deleteDeadFences();
+    ringSize_ = decideRingSize(slotBytes(displayCap_));
     ringDecided_ = true;
     ringCompleteSent_ = false;
     // 余った空きの組は消す（前のファイルより組を減らした）
@@ -89,87 +84,22 @@ void VideoEngine::rebuildRing(int width, int height)
         spare_.pop_back();
         --slotsMade_;
     }
-    // 足りない分を今頼む（再生の途中で GB 単位の確保をしない）。作るのは SlotMaker のスレッド（onSlotMade で受け取る）
-    const int need = ringSize_ - slotsMade_ - slotsPending_;
-    if (need > 0) requestSlots(need, width, height);
-    noteRingProgress();   // 前のファイルの組をそのまま使えた・ここで作った
-}
-
-// 組を n 個頼む。SlotMaker があれば別スレッドで作る（onSlotMade）。無ければここで作って裏か空きに入れる
-void VideoEngine::requestSlots(int n, int width, int height)
-{
-    if (n <= 0) return;
-    if (slotMaker_ && slotMaker_->running()) {
-        slotsPending_ += n;
-        slotMaker_->request(n, width, height, rgba16_);
-        return;
-    }
-    for (int i = 0; i < n; ++i) {
-        Slot s;
-        if (!createSlot(s, width, height)) { ringSize_ = std::max(1, slotsMade_); break; }
-        ++slotsMade_;
-        if (!fbo) putBack(s);
-        else spare_.push_back({s, nullptr});
-    }
-}
-
-// 別スレッドで作った組を受け取る: GPU 側で作り終えるのを待ち、この文脈の FBO を作って裏か空きに入れる
-void VideoEngine::onSlotMade(const SlotMaker::Made& m)
-{
-    slotsPending_ = std::max(0, slotsPending_ - 1);
-    if (releasing_) {
-        // ファイルの後始末の間に届いた組（前のファイルで頼んだ分）は捨てる
-        if (m.ok && makeCurrent()) {
-            glWaitSync(m.fence, 0, GL_TIMEOUT_IGNORED);
-            glDeleteSync(m.fence);
-            discardMade(m);
-        }
-        continueRelease();
-        return;
-    }
-    if (!m.ok) {
-        qWarning() << "[VideoEngine] 組を作れない（表示用 GPU のメモリが足りない）";
-        ringSize_ = std::max(1, slotsMade_ + slotsPending_);
-        noteRingProgress();   // 作れた数で足りることにした
-        return;
-    }
-    if (!makeCurrent()) { discardMade(m); return; }
-    glWaitSync(m.fence, 0, GL_TIMEOUT_IGNORED);
-    glDeleteSync(m.fence);
-    // 頼んだ後に大きさ・形式が変わった（別のファイルを開いた）・組が足りている: 捨てて、足りなければ今の大きさで頼み直す
-    if (m.w != width_ || m.h != height_ || m.rgba16 != rgba16_ || slotsMade_ >= ringSize_) {
-        discardMade(m);
-        const int need = ringSize_ - slotsMade_ - slotsPending_;
-        if (need > 0 && width_ > 0 && height_ > 0) requestSlots(need, width_, height_);
-        return;
-    }
-    Slot s;
-    auto makeFbo = [this](GLuint& f, GLuint tex) {
-        glGenFramebuffers(1, &f);
-        glBindFramebuffer(GL_FRAMEBUFFER, f);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    };
-    s.fboTex = m.fboTex;   makeFbo(s.fbo, s.fboTex);
-    s.tempTex = m.tempTex; makeFbo(s.tempfbo, s.tempTex);
-    s.res = m.res; s.resShot = m.resShot;
-    s.w = m.w; s.h = m.h; s.rgba16 = m.rgba16;
-    s.size = QSize(m.w, m.h);
-    s.dispTex = s.fboTex;
-    ++slotsMade_;
-    if (!fbo) putBack(s);
-    else spare_.push_back({s, nullptr});
-    emit backFreed();   // 組を待っていたコマを処理できる（受け手は Queued）
+    // 足りない分を今作る（表示の大きさなので軽い）
+    const int need = ringSize_ - slotsMade_;
+    if (need > 0) requestSlots(need);
     noteRingProgress();
 }
 
-void VideoEngine::discardMade(const SlotMaker::Made& m)
+// 組を n 個作って裏か空きに入れる。作れなければ作れた数で足りることにする
+void VideoEngine::requestSlots(int n)
 {
-    if (m.res)     cudaGraphicsUnregisterResource(m.res);
-    if (m.resShot) cudaGraphicsUnregisterResource(m.resShot);
-    const qint64 half = slotBytes(m.w, m.h, m.rgba16) / 2;
-    retireGl(m.fboTex, 0, half);
-    retireGl(m.tempTex, 0, half);
+    for (int i = 0; i < n; ++i) {
+        Slot s;
+        if (!createSlot(s, displayCap_)) { ringSize_ = std::max(1, slotsMade_); break; }
+        ++slotsMade_;
+        if (!back_.tex) putBack(s);
+        else spare_.push_back({s, nullptr});
+    }
 }
 
 // 組が全部そろったら知らせる（決めるたびに 1 回）
@@ -180,49 +110,28 @@ void VideoEngine::noteRingProgress()
     emit ringCompleted();
 }
 
-// fbo / tempfbo と、fbo の CUDA の登録 2 つ（CUDA 版の処理パス・NVENC・スポイト用と画像保存用）を作る
-bool VideoEngine::createSlot(Slot& s, int width, int height)
+// 表示の大きさのテクスチャ（RGBA16。CUDA が surface で書く）
+bool VideoEngine::createSlot(Slot& s, const QSize& texSize)
 {
     s = Slot{};
     while (glGetError() != GL_NO_ERROR) {}   // 前の誤りを捨てる（作れたかをこの後の glGetError で見る）
-    auto makeTarget = [this](GLuint& f, GLuint& t, int w, int h) {
-        glGenFramebuffers(1, &f);
-        glBindFramebuffer(GL_FRAMEBUFFER, f);
-        glGenTextures(1, &t);
-        glBindTexture(GL_TEXTURE_2D, t);
-        // 入力テクスチャと同じ形式（8bit 経路 RGBA8 / 10bit 経路 RGBA16）
-        glTexImage2D(GL_TEXTURE_2D, 0, rgba16_ ? GL_RGBA16 : GL_RGBA8, w, h, 0, GL_RGBA,
-                     rgba16_ ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        // 端の外は端の画素を伸ばす（畳み込みのパスが反対側の端を混ぜない。CUDA 版と同じ扱い）
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glBindTexture(GL_TEXTURE_2D, 0);
-    };
-    makeTarget(s.fbo, s.fboTex, width, height);
-    makeTarget(s.tempfbo, s.tempTex, width, height);
-    s.w = width; s.h = height; s.rgba16 = rgba16_;
-    s.size = QSize(width, height);
-    s.dispTex = s.fboTex;
+    glGenTextures(1, &s.tex);
+    glBindTexture(GL_TEXTURE_2D, s.tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16, texSize.width(), texSize.height(), 0, GL_RGBA, GL_UNSIGNED_SHORT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    s.texSize = texSize;
     if (glGetError() == GL_OUT_OF_MEMORY) {
         qWarning() << "[VideoEngine] 組を作れない（表示用 GPU のメモリが足りない）";
         destroySlot(s);
         return false;
     }
-    // CUDA 版の処理パスが surface で書くので SurfaceLoadStore（NVENC・スポイトの読み出しもこの登録）
-    cudaError_t err = cudaGraphicsGLRegisterImage(&s.res, s.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsSurfaceLoadStore);
-    if (err != cudaSuccess) {
-        qWarning() << "cudaGraphicsGLRegisterImage (fbo) error:" << cudaGetErrorString(err);
-        s.res = nullptr;
-    }
-    // GLWidget と同じく fboTex をもう一度登録している（画像保存用。読み取り専用）
-    err = cudaGraphicsGLRegisterImage(&s.resShot, s.fboTex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsReadOnly);
-    if (err != cudaSuccess) {
-        qWarning() << "cudaGraphicsGLRegisterImage (screenshot) error:" << cudaGetErrorString(err);
-        s.resShot = nullptr;
+    if (!CUDA_OK(cudaGraphicsGLRegisterImage(&s.res, s.tex, GL_TEXTURE_2D, cudaGraphicsRegisterFlagsSurfaceLoadStore))) {
+        destroySlot(s);
+        return false;
     }
     return true;
 }
@@ -236,21 +145,21 @@ bool VideoEngine::createSlot(Slot& s, int width, int height)
 bool VideoEngine::acquireBack()
 {
     deleteDeadFences();
-    if (!fbo) {
-        // 空きが無く、組の数に足りなければ頼む（別スレッドで作るなら今は無い。届いたら backFreed で呼び直される）
-        if (spare_.empty() && slotsMade_ + slotsPending_ < ringSize_) requestSlots(1, width_, height_);
+    if (!back_.tex) {
+        // 空きが無く、組の数に足りなければ作る
+        if (spare_.empty() && slotsMade_ < ringSize_) requestSlots(1);
         takeSpareToBack();
-        if (!fbo && !ready_.empty()) {
+        if (!back_.tex && !ready_.empty()) {
             const ReadyFrame r = ready_.front();
             ready_.pop_front();
             deadFences_.push_back(r.fence);
             putBack(r.slot);
             ++overwrittenSince_;   // 表示の計測: 出ないまま消えたコマ
         }
-        if (!fbo) return false;
+        if (!back_.tex) return false;
     }
-    // 大きさ・形式が今と違う組（解像度が変わる前の表が回ってきた）は作り直す
-    if (backW_ != width_ || backH_ != height_ || backRgba16_ != rgba16_) {
+    // 組のテクスチャの大きさが今と違う組（画面より大きく映すよう頼まれて広げる前の組）は作り直す
+    if (back_.texSize != displayCap_) {
         Slot old = takeBack();
         destroySlot(old);
         --slotsMade_;
@@ -258,16 +167,16 @@ bool VideoEngine::acquireBack()
             QMutexLocker lock(&fenceMutex_);
             if (backFreeFence_) { glDeleteSync(backFreeFence_); backFreeFence_ = nullptr; }
         }
-        if (spare_.empty() && slotsMade_ + slotsPending_ < ringSize_) requestSlots(1, width_, height_);
+        if (spare_.empty() && slotsMade_ < ringSize_) requestSlots(1);
         takeSpareToBack();
-        if (!fbo) return false;   // 作っている（届いたら backFreed で呼び直される）
+        if (!back_.tex) return false;
     }
     return true;
 }
 
 void VideoEngine::takeSpareToBack()
 {
-    if (fbo || spare_.empty()) return;
+    if (back_.tex || spare_.empty()) return;
     const SpareSlot sp = spare_.back();
     spare_.pop_back();
     putBack(sp.slot);
@@ -278,42 +187,25 @@ void VideoEngine::takeSpareToBack()
 
 VideoEngine::Slot VideoEngine::takeBack()
 {
-    Slot s;
-    s.fbo = fbo;                 s.fboTex = fboTextureID;
-    s.tempfbo = tempfbo;         s.tempTex = tempTextureID;
-    s.res = cudaResource2;       s.resShot = cudaResource_screenshot;
-    s.w = backW_; s.h = backH_;  s.rgba16 = backRgba16_;
-    s.dispTex = displayTex_ ? displayTex_ : fboTextureID;
-    s.size = QSize(backW_, backH_);
-    s.histFbo = histFbo;         s.histTex = histTextureID;
-    s.histSize = histSize_;
-    s.histValid = backHistValid_;
-    fbo = fboTextureID = tempfbo = tempTextureID = 0;
-    cudaResource2 = cudaResource_screenshot = nullptr;
-    backW_ = backH_ = 0;
-    histFbo = histTextureID = 0;
-    displayTex_ = 0;
-    backHistValid_ = false;
+    Slot s = back_;
+    back_ = Slot{};
     return s;
 }
 
 void VideoEngine::putBack(const Slot& s)
 {
-    fbo = s.fbo;                 fboTextureID = s.fboTex;
-    tempfbo = s.tempfbo;         tempTextureID = s.tempTex;
-    cudaResource2 = s.res;       cudaResource_screenshot = s.resShot;
-    backW_ = s.w; backH_ = s.h;  backRgba16_ = s.rgba16;
-    histFbo = s.histFbo;         histTextureID = s.histTex;
-    histSize_ = s.histSize;
-    displayTex_ = 0;             // 表示するテクスチャは書いたときに決める（FBO_Rendering）
-    backHistValid_ = false;
+    back_ = s;
+    back_.valid = false;
+    back_.used = QSize();          // 書いたときに決める（renderDisplay）
+    back_.histSeq = 0;
 }
 
-void VideoEngine::commitBack(qint64 releaseAtNs, quint64 releaseAtGen)
+void VideoEngine::commitBack(const ShownFrame& shown, qint64 releaseAtNs, quint64 releaseAtGen)
 {
     ReadyFrame r;
     r.slot = takeBack();
-    r.slot.shown = rendered_;
+    r.slot.shown = shown;
+    r.slot.key = ++commitSeq_;
     r.fence = makeFrameFence();
     r.releaseAtNs = releaseAtNs;
     r.releaseAtGen = releaseAtGen;
@@ -324,9 +216,9 @@ bool VideoEngine::syncFront()
 {
     if (frontReset_.exchange(false)) {       // reset（ファイルを閉じた）: 表を消す
         front_.valid = false;
-        front_.histValid = false;
+        front_.histSeq = 0;
         front_.shown = ShownFrame{};
-        if (releasing_ && front_.fbo) {
+        if (releasing_ && front_.tex) {
             // ファイルの後始末: 表の組も消す（この sync の後は貼らない。消すのは engine の文脈で: continueRelease）
             releasedFront_ = front_;
             front_ = Slot{};
@@ -389,7 +281,7 @@ bool VideoEngine::syncFront()
         frameFence_ = r.fence;           // 描画はこれを待ってから貼る（waitFrameFence）
         frameFenceWaited_ = false;
     }
-    if (front_.fbo) spare_.push_back({front_, freeFence});
+    if (front_.tex) spare_.push_back({front_, freeFence});
     else if (freeFence) deadFences_.push_back(freeFence);
 
     front_ = r.slot;
@@ -409,13 +301,13 @@ void VideoEngine::dropAllReady()
         ready_.pop_front();
         deadFences_.push_back(r.fence);
         r.slot.valid = false;
-        r.slot.histValid = false;
+        r.slot.histSeq = 0;
         spare_.push_back({r.slot, nullptr});
     }
 }
 
 // ==============================================================
-// ファイルの後始末（組を手放す。テクスチャを消すのは SlotMaker のスレッド）
+// ファイルの後始末（全解像度の画像と組を手放す）
 // ==============================================================
 
 void VideoEngine::releaseFileResources()
@@ -427,14 +319,16 @@ void VideoEngine::releaseFileResources()
     releaseFreedBytes_ = 0;
     releaseDeleteMs_ = 0;
     if (makeCurrent()) {
-        // 入力テクスチャと画像保存用（大きさはファイルごと。次のファイルの最初のコマで作り直す: forceInputReinit_）
+        // 全解像度の画像・GL 版のテクスチャ・画像保存用（大きさはファイルごと。次のファイルの最初のコマで作り直す:
+        //   forceInputReinit_）。読み書きしている CUDA の仕事を終えてから放す
         waitScreenshotSaved();
-        inputSurfRetire.drain();
-        if (cudaResource1) { cudaGraphicsUnregisterResource(cudaResource1); cudaResource1 = nullptr; }
-        if (inputTextureID) {
-            retireGl(inputTextureID, 0, qint64(width_) * height_ * (rgba16_ ? 8 : 4));
-            inputTextureID = 0;
-        }
+        const qint64 t0 = mono_now_ns();
+        if (interop_stream) CUDA_OK(cudaStreamSynchronize(interop_stream));
+        releaseFreedBytes_ += frames_.bytes() + (glRef_ ? glRef_->bytes() : 0);
+        releaseFrameStore();
+        procIsInput_ = true;
+        if (glRef_) glRef_->releaseTextures();
+        releaseDeleteMs_ += (mono_now_ns() - t0) / 1e6;
         if (d_cudaScreenshot) {
             releaseFreedBytes_ += qint64(d_cudaScreenshotPitch) * height_;
             cudaFree(d_cudaScreenshot);
@@ -442,7 +336,7 @@ void VideoEngine::releaseFileResources()
             d_cudaScreenshotPitch = 0;
         }
         // 裏と空きの組を消す（表は次の sync が外してから: syncFront → continueRelease）
-        if (fbo) {
+        if (back_.tex) {
             Slot s = takeBack();
             destroySlot(s);
             --slotsMade_;
@@ -465,7 +359,7 @@ void VideoEngine::releaseFileResources()
     continueRelease();
 }
 
-// 後始末の続き（描画が画面に入るたび・頼んでいた組が届くたびに呼ばれる）:
+// 後始末の続き（描画が画面に入るたびに呼ばれる）:
 //   表から外した組と、消してよくなった GL の資源を消す。全部消えたら GPU で終わるのを待って知らせる
 void VideoEngine::continueRelease()
 {
@@ -475,18 +369,18 @@ void VideoEngine::continueRelease()
         emit fileResourcesReleased();
         return;
     }
-    if (releasedFront_.fbo) {
+    if (releasedFront_.tex) {
         destroySlot(releasedFront_);
         --slotsMade_;
     }
     collectRetiredGl();
     deleteDeadFences();
-    if (!front_.fbo && retiredGl_.empty() && texDeletesPending_ == 0 && slotsPending_ == 0) {
+    if (!front_.tex && retiredGl_.empty()) {
         const qint64 tFinish = mono_now_ns();
-        glFinish();   // この文脈で消したもの（FBO など）も GPU で手放させる（大きいテクスチャは SlotMaker が消して待った）
+        glFinish();   // この文脈で消したものを GPU で手放させる
         releasing_ = false;
         slotsMade_ = 0;
-        RENDER_LOG << QString("[VideoEngine] 前のファイルの組を片付けた: %1 ms（描画 %2 回を待った・消した %3 GB（別のスレッドで %4 ms）・"
+        RENDER_LOG << QString("[VideoEngine] 前のファイルの画像と組を片付けた: %1 ms（描画 %2 回を待った・消した %3 GB（%4 ms）・"
                                       "GPU の終わりを待つ %5 ms）")
                                   .arg((mono_now_ns() - releaseStartNs_) / 1e6, 0, 'f', 1).arg(releaseRenders_)
                                   .arg(releaseFreedBytes_ / 1e9, 0, 'f', 2).arg(releaseDeleteMs_, 0, 'f', 1)
@@ -500,14 +394,10 @@ void VideoEngine::continueRelease()
 
 void VideoEngine::destroySlot(Slot& s)
 {
-    // 登録から作った texture object を先に片付ける（組で共用のリング）
-    fboTexRetire.drain();
-    if (s.res)     { cudaGraphicsUnregisterResource(s.res);     s.res = nullptr; }
-    if (s.resShot) { cudaGraphicsUnregisterResource(s.resShot); s.resShot = nullptr; }
-    const qint64 half = slotBytes(s.w, s.h, s.rgba16) / 2;
-    retireGl(s.fboTex, s.fbo, half);
-    retireGl(s.tempTex, s.tempfbo, half);
-    retireGl(s.histTex, s.histFbo);
+    // 組のテクスチャから作った surface を先に片付ける（組で共用のリング）
+    dispSurfRetire_.drain();
+    if (s.res) { cudaGraphicsUnregisterResource(s.res); s.res = nullptr; }
+    retireGl(s.tex, 0, slotBytes(s.texSize));
     s = Slot{};
 }
 

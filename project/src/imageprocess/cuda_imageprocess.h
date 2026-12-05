@@ -10,6 +10,7 @@
 #include "cuda_kernels/tiles_10bit.h"      // P010Tiles / NV12Tiles（10bit 経路の引数）
 #include "cuda_kernels/histogram_10bit.h"  // HistData10（10bit 経路のヒストグラム、1024 段）
 #include "cuda_kernels/proc_filters.h"     // 処理パスのカーネルの引数（procgpu::Image など）
+#include "cuda_kernels/display_view.h"     // 表示用の縮小と表示ツールの引数（dispgpu::ViewArgs）
 #include "src/imageprocess/procparams.h"   // 処理パスの値（GL・CUDA 共用）
 #include <QElapsedTimer>
 #include <QString>
@@ -139,23 +140,33 @@ public:
 
     // ==========================================================
     // 処理パス（画像補正・色補正・トーンカーブ → ガウシアン → ソーベル → 平均化。8bit / 10bit 経路共通）
-    //   並びと式は GL 版（VideoEngine のシェーダ）と同じ。値は ProcParams（GL 版と共用）。docs/IMG_PROCESS_CORE.md 5.5
-    //   入力・出力は procgpu::Image（GL テクスチャの surface か線形バッファ）。パスの間は自前の線形バッファを交互に使い、
+    //   並びと式は GL 版（GlReferenceProc のシェーダ。比べる用）と同じ。値は ProcParams（GL 版と共用）。docs/IMG_PROCESS_CORE.md 5.5
+    //   入力・出力は procgpu::Image（CUDA の array の surface か線形バッファ）。パスの間は自前の線形バッファを交互に使い、
     //   最後のパスが出力へ書く。補正の後に畳み込み・ソーベルが続くときは、補正をそのパスにまとめる
     //   カーネルは proc_filters.cu、パスの並び・バッファ・比べは cuda_imageprocess_filters.cpp
     // ==========================================================
     // src → dst へ処理パスを全部かける（ON のものが無ければ素通し）。積むだけで待たない
     bool proc_run(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
                   const ProcParams& p, cudaStream_t stream);
-    // CUDA 版の結果を自前のバッファへ作り、ref（GL 版の結果）との差を数える（CUDA_VIEWER_PROC=compare）。
+    // src をそのまま dst へ写す（向きは Image::flipY。GL 版の処理パスの結果を全解像度の処理後へ写すのに使う）
+    bool proc_copy(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, cudaStream_t stream);
+    // CUDA 版の結果 out と ref（GL 版の結果）の差を数える（CUDA_VIEWER_PROC=compare）。p はログのパス名だけに使う。
     //   結果は proc_collect_compare で後から。読み出しの枠が全部ふさがっていればこのコマは比べない（待たない）
-    bool proc_compare(const procgpu::Image& src, const procgpu::Image& ref, int w, int h, bool rgba16,
+    bool proc_compare(const procgpu::Image& ref, const procgpu::Image& out, int w, int h, bool rgba16,
                       const ProcParams& p, cudaStream_t stream);
     // 届いた比べの結果を足し、1 秒ごとにログ（[proc-compare]）へ出す。待たない
     void proc_collect_compare();
     // パスの間のバッファとトーンカーブの表を放す（呼ぶ側はストリームの仕事を終えてから）
     void proc_release();
     static QString proc_pass_names(const ProcParams& p);   // "color gaussian ..."（ログ用）
+    // ON のパスが 1 つも無い（素通し。呼ぶ側は処理後の画像を作らず処理前をそのまま使う）
+    static bool proc_is_identity(const ProcParams& p);
+
+    // ==========================================================
+    // 表示（display_view.cu）: 全解像度の処理後・処理前 → 表示の大きさの絵（RGBA16）＋ 表示ツール
+    //   引数は dispgpu::ViewArgs（cuda_kernels/display_view.h）。rgba16 は入力の形式（10bit 経路）
+    // ==========================================================
+    bool display_view(const dispgpu::ViewArgs& a, bool rgba16, cudaStream_t stream);
 
 private:
     // ---- 処理パスのカーネルの起動（cuda_imageprocess.cpp）----
@@ -166,7 +177,6 @@ private:
                        const procgpu::ConvArgs& a, const procgpu::ColorArgs* pre, cudaStream_t stream);
     bool proc_sobel(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
                     const procgpu::SobelArgs& a, const procgpu::ColorArgs* pre, cudaStream_t stream);
-    bool proc_copy(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, cudaStream_t stream);
     bool proc_diff(const procgpu::Image& a, const procgpu::Image& b, int w, int h, bool rgba16,
                    procgpu::DiffStats* out, cudaStream_t stream);
 
@@ -181,7 +191,7 @@ private:
     void proc_free_compare();
     void proc_log_compare();
 
-    static constexpr int kProcBufs = 3;   // 0・1 = パスの間、2 = 比べるときの CUDA 版の結果
+    static constexpr int kProcBufs = 2;   // パスの間（0・1 を交互に）
     ProcBuf procBuf_[kProcBufs];
     int     procBufW_ = 0, procBufH_ = 0;
     bool    procBuf16_ = false;

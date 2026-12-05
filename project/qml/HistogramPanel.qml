@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import CudaViewer
 
-// ヒストグラム。プロットは VideoEngine が GL で描いたテクスチャ（HistogramItem）、
+// ヒストグラム。プロット（グリッドと RGB の線）は HistogramItem が表のコマの度数から描く、
 // 目盛りと統計値はここで描く
 Rectangle {
     id: root

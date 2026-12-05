@@ -4,11 +4,15 @@
 #include <QQuickWindow>
 #include <QSGImageNode>
 #include <QSGTexture>
+#include <QSGGeometryNode>
+#include <QSGVertexColorMaterial>
+#include <QTimer>
 #include <QtQuick/qsgtexture_platform.h>
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 // ==============================================================
 // VideoItem
@@ -112,6 +116,7 @@ void VideoItem::resetZoom()
     panButton = Qt::NoButton;
     unsetCursor();
     emit viewChanged();
+    pushView();
     update();
 }
 
@@ -146,10 +151,24 @@ QPointF VideoItem::itemToDisplayUV(const QPointF& pos) const
                    std::clamp((pos.y() - r.top())  / r.height(), 0.0, 1.0));
 }
 
+// 映す範囲（元画像の画素）と、それを出す画面の画素数を engine へ。engine は次に描くコマからこの範囲・大きさで作る
+//   （新しいコマが来なければ今のコマを描き直す）。何回呼んでもよい（同じなら何もしない）
+void VideoItem::pushView()
+{
+    VideoEngine* eng = VideoEngine::instance();
+    const QRectF dst = videoRect();
+    if (!eng || !window() || dst.isEmpty() || sourceSize().isEmpty()) return;
+    const qreal dpr = window()->effectiveDevicePixelRatio();
+    double sx, sy, sw, sh;
+    visibleSrcRect(sx, sy, sw, sh);
+    eng->setView(QRectF(sx, sy, sw, sh), QSize(std::max(1, qRound(dst.width() * dpr)), std::max(1, qRound(dst.height() * dpr))));
+}
+
 void VideoItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry)
 {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     emit viewChanged();
+    pushView();
     update();
 }
 
@@ -177,6 +196,7 @@ void VideoItem::wheelEvent(QWheelEvent* event)
 
     event->accept();
     emit viewChanged();
+    pushView();
     update();
 }
 
@@ -208,6 +228,7 @@ void VideoItem::mouseMoveEvent(QMouseEvent* event)
         viewCy -= d.y() * (sh / r.height());
         clampView();
         emit viewChanged();
+        pushView();
         update();
     }
     panLastPos = event->position();
@@ -242,13 +263,14 @@ QSGNode* VideoItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
     VideoEngine* eng = VideoEngine::instance();
     if (eng) eng->syncFront();
     const QRectF dst = videoRect();
-    if (!eng || !eng->frontValid() || !window() || dst.isEmpty() || eng->frontTexture() == 0) {
+    if (!eng || !eng->frontValid() || !window() || dst.isEmpty() || eng->frontTexture() == 0 || eng->frontUsed().isEmpty()) {
         delete oldNode;
         texId_ = 0;
         return nullptr;
     }
+    pushView();   // 窓の倍率が変わったときなど、ここでしか気づかない変化も engine へ
 
-    // engine が FBO を描き終えるのを GPU 側で待つ（CPU は止めない）
+    // engine がテクスチャを書き終えるのを GPU 側で待つ（CPU は止めない）
     eng->waitFrameFence();
 
     auto* node = static_cast<QSGImageNode*>(oldNode);
@@ -256,30 +278,44 @@ QSGNode* VideoItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         node = window()->createImageNode();
         node->setOwnsTexture(true);
         node->setFiltering(QSGTexture::Linear);
-        // FBO は下の行から並んでいるので上下反転して貼る
-        node->setTextureCoordinatesTransform(QSGImageNode::MirrorVertically);
         texId_ = 0;
     }
 
     const GLuint id = eng->frontTexture();
-    const QSize  sz = eng->frontSize();
+    const QSize  sz = eng->frontTexSize();
     if (id != texId_ || sz != texSize_) {
-        // 解像度変更で engine がテクスチャを作り直したら包み直す
+        // 組が変わったら包み直す（組のテクスチャは上の行が 0 行目なので反転しない）
         QSGTexture* t = QNativeInterface::QSGOpenGLTexture::fromNative(id, window(), sz);
         node->setTexture(t);
         texId_ = id;
         texSize_ = sz;
     }
 
-    // 表示範囲（元画像は上原点、テクスチャは下原点なので y を読み替える）
+    // 今の映す範囲 S を、表のコマが映している範囲 V（組のテクスチャの左上 U の範囲）へ読み替える。
+    //   ふつうは S = V で、テクスチャの U をそのまま表示枠に 1:1 で貼る。ズーム／パンの直後（新しい範囲のコマが
+    //   来るまで）は、重なる所だけを引き伸ばして貼る
     double sx, sy, sw, sh;
     visibleSrcRect(sx, sy, sw, sh);
-    node->setSourceRect(QRectF(sx, sz.height() - (sy + sh), sw, sh));
-    node->setRect(dst);
-    // 拡大表示（1 画素 > 画面 1px）は Nearest でぼかさない。
-    //   縮小表示（16K を窓に収めるときなど）は Linear（Nearest だとちらつく）
-    const double pxPerSrc = (sw > 0 ? dst.width() / sw : 1.0) * (window() ? window()->effectiveDevicePixelRatio() : 1.0);
-    node->setFiltering(pxPerSrc >= 1.5 ? QSGTexture::Nearest : QSGTexture::Linear);
+    const QRectF S(sx, sy, sw, sh);
+    const QRectF V = eng->frontView();
+    const QSize  U = eng->frontUsed();
+    const QRectF I = S.intersected(V);
+    if (I.isEmpty() || V.width() <= 0 || V.height() <= 0 || S.width() <= 0 || S.height() <= 0) {
+        node->setRect(QRectF());
+        node->markDirty(QSGNode::DirtyGeometry);
+        return node;
+    }
+    const double ux = U.width() / V.width(), uy = U.height() / V.height();
+    const QRectF texRect((I.x() - V.x()) * ux, (I.y() - V.y()) * uy, I.width() * ux, I.height() * uy);
+    const double dx = dst.width() / S.width(), dy = dst.height() / S.height();
+    const QRectF target(dst.x() + (I.x() - S.x()) * dx, dst.y() + (I.y() - S.y()) * dy, I.width() * dx, I.height() * dy);
+    node->setSourceRect(texRect);
+    node->setRect(target);
+    // 画面の画素とテクスチャの画素が 1:1 なら Nearest（engine が表示の大きさで作ってあるのでぼかさない）。
+    //   読み替え中（大きさが合わない）は Linear
+    const qreal dpr = window()->effectiveDevicePixelRatio();
+    const bool oneToOne = std::abs(target.width() * dpr - texRect.width()) < 0.5 && std::abs(target.height() * dpr - texRect.height()) < 0.5;
+    node->setFiltering(oneToOne ? QSGTexture::Nearest : QSGTexture::Linear);
     node->markDirty(QSGNode::DirtyMaterial);
     return node;
 }
@@ -296,32 +332,23 @@ HistogramItem::HistogramItem(QQuickItem* parent)
             emit changed();
             update();
         });
-        // 表と裏を入れ替える sync では、映像と同じ組のプロットに貼り直す（貼ったままだと engine が書き始める組を読む）
+        // 表のコマが入れ替わったら、そのコマのヒストグラムで描き直す（映像と同じ sync で syncFront を呼ぶ）
         connect(eng, &VideoEngine::frameReady,       this, [this, eng] { if (!eng->waitingRelease()) update(); });
         connect(eng, &VideoEngine::presentRequested, this, [this] { update(); });
     }
 }
 
-// 自分の実ピクセルサイズを engine に伝える（プロットをその解像度で描かせる）
-void HistogramItem::pushViewport()
-{
-    VideoEngine* eng = VideoEngine::instance();
-    if (!eng || width() <= 0 || height() <= 0) return;
-    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    eng->setHistViewport(QSize(qRound(width() * dpr), qRound(height() * dpr)), dpr);
-}
-
 void HistogramItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry)
 {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
-    pushViewport();
+    update();
 }
 
 void HistogramItem::itemChange(ItemChange change, const ItemChangeData& value)
 {
     QQuickItem::itemChange(change, value);
     if (change == ItemSceneChange || change == ItemDevicePixelRatioHasChanged)
-        pushViewport();
+        update();
 }
 
 bool HistogramItem::valid() const
@@ -330,35 +357,129 @@ bool HistogramItem::valid() const
     return eng && eng->histValid();
 }
 
+namespace {
+// 太さのある折れ線を三角形で（シーングラフの線は太さを持てないため）。線分ごとに 1 枚の帯（その線分の法線で幅を取る）
+//   にし、両端を半幅だけ延ばしてつなぎ目の隙間を埋める（ヒストグラムは急な上り下りが続くので、点ごとに法線を
+//   平均すると帯がねじれて途切れる）。帯は外縁・芯・芯・外縁の 4 列で、外縁は画面の 1 画素で透明へ落とす
+//   （以前の GL_LINE_SMOOTH 相当）。芯の幅は width − 縁（縁を含めた見た目の太さが width になる）
+struct LineBuilder
+{
+    std::vector<QSGGeometry::ColoredPoint2D> v;
+    std::vector<quint16> idx;
+
+    void polyline(const std::vector<QPointF>& p, float width, float fringe, const QColor& c)
+    {
+        const int n = int(p.size());
+        if (n < 2) return;
+        const float a = float(c.alphaF());
+        const uchar r = uchar(c.redF() * a * 255.0f + 0.5f), g = uchar(c.greenF() * a * 255.0f + 0.5f),
+                    b = uchar(c.blueF() * a * 255.0f + 0.5f), al = uchar(a * 255.0f + 0.5f);
+        const double h = std::max(0.0, (double(width) - fringe) * 0.5);
+        const double offs[4] = { -(h + fringe), -h, h, h + fringe };
+        for (int k = 0; k < n - 1; ++k) {
+            const QPointF p0 = p[size_t(k)], p1 = p[size_t(k + 1)];
+            const double dx = p1.x() - p0.x(), dy = p1.y() - p0.y();
+            const double len = std::hypot(dx, dy);
+            if (len < 1e-9) continue;
+            const double ux = dx / len, uy = dy / len;   // 向き
+            const double nx = -uy, ny = ux;              // 法線
+            const double ext = h;                        // 両端の延長（つなぎ目を埋める）
+            const QPointF e0(p0.x() - ux * ext, p0.y() - uy * ext), e1(p1.x() + ux * ext, p1.y() + uy * ext);
+            const int base = int(v.size());
+            for (const QPointF& q : { e0, e1 }) {
+                for (int j = 0; j < 4; ++j) {
+                    QSGGeometry::ColoredPoint2D pt;
+                    const float x = float(q.x() + nx * offs[j]), y = float(q.y() + ny * offs[j]);
+                    if (j == 1 || j == 2) pt.set(x, y, r, g, b, al);
+                    else                  pt.set(x, y, 0, 0, 0, 0);
+                    v.push_back(pt);
+                }
+            }
+            for (int j = 0; j < 3; ++j) {   // 外縁〜芯・芯・芯〜外縁の 3 本
+                const quint16 a0 = quint16(base + j), a1 = quint16(base + j + 1), b0 = quint16(base + 4 + j), b1 = quint16(base + 4 + j + 1);
+                idx.insert(idx.end(), { a0, b0, a1, a1, b0, b1 });
+            }
+        }
+    }
+};
+} // namespace
+
+// 表のコマのヒストグラムからグリッドと RGB の線を作る（背景・目盛りは QML）。縦軸はこのコマの最大の度数
 QSGNode* HistogramItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
     VideoEngine* eng = VideoEngine::instance();
     if (eng) eng->syncFront();   // 描画の sync。映像の item より先に呼ばれても同じ（入れ替えは 1 回）
-    if (!eng || !eng->frontHistValid() || !window() || width() <= 0 || height() <= 0) {
+    const unsigned int* bins = nullptr;
+    int nb = 0;
+    quint64 key = 0;
+    if (!eng || !window() || width() <= 0 || height() <= 0) {
         delete oldNode;
-        texId_ = 0;
+        key_ = 0;
+        return nullptr;
+    }
+    if (!eng->frontHistogram(bins, nb, key)) {
+        if (eng->frontHistPending()) {   // 最初のコマを読み出し中: 少し後に見直す
+            QTimer::singleShot(2, this, [this] { update(); });
+            return oldNode;
+        }
+        delete oldNode;   // 表のコマにヒストグラムが無い（OFF・コマが無い）
+        key_ = 0;
+        return nullptr;
+    }
+    // 表のコマはまだ読み出し中（前のコマのものを描く）: 少し後に見直す（新しいコマが来なくても追いつく）
+    if (eng->frontHistPending()) QTimer::singleShot(2, this, [this] { update(); });
+    const qreal dpr = window()->effectiveDevicePixelRatio();
+    if (oldNode && key == key_ && drawnSize_ == size() && drawnDpr_ == dpr) return oldNode;
+
+    // 縦軸の最大と目盛り（QML の目盛りと同じ: VideoEngine::histStats）
+    unsigned int peak = 0;
+    for (int i = 0; i < nb * 3; ++i) peak = std::max(peak, bins[i]);
+    const std::vector<int> labels = VideoEngine::make_nice_y_labels(int(peak));
+    if (peak == 0 || nb < 2) {
+        delete oldNode;
+        key_ = 0;
         return nullptr;
     }
 
-    eng->waitFrameFence();
+    const float W = float(width()), H = float(height());
+    // 線の太さは表示サイズに比例（論理幅 300px で 0.8、600px 以上で 1.6）。縁は画面の 1 画素
+    const float lineScale = std::clamp(W / 375.0f, 0.8f, 1.6f);
+    const float fringe = float(1.0 / std::max<qreal>(1.0, dpr));
+    LineBuilder lb;
+    // --- グリッド ---
+    const QColor gridColor = QColor::fromRgbF(1.0f, 1.0f, 1.0f, 0.14f);
+    for (float x : { 0.25f, 0.5f, 0.75f }) lb.polyline({ QPointF(x * W, 0), QPointF(x * W, H) }, 0.6f * lineScale, fringe, gridColor);
+    for (size_t i = 0; i < labels.size() && i < 3; ++i) {
+        const float y = float(labels[i]) / float(peak);
+        if (y <= 1.0f) lb.polyline({ QPointF(0, (1.0f - y) * H), QPointF(W, (1.0f - y) * H) }, 0.6f * lineScale, fringe, gridColor);
+    }
+    // --- RGB ---
+    static const QColor kColors[3] = { QColor::fromRgbF(1.00f, 0.48f, 0.48f, 0.95f), QColor::fromRgbF(0.43f, 0.91f, 0.63f, 0.95f),
+                                       QColor::fromRgbF(0.48f, 0.72f, 1.00f, 0.95f) };
+    std::vector<QPointF> pts(static_cast<size_t>(nb));   // size_t(nb) だと関数の宣言と読まれる
+    for (int ch = 0; ch < 3; ++ch) {
+        const unsigned int* hc = bins + size_t(ch) * nb;
+        for (int b = 0; b < nb; ++b)
+            pts[size_t(b)] = QPointF(double(b) / (nb - 1) * W, (1.0 - double(hc[b]) / peak) * H);
+        lb.polyline(pts, lineScale, fringe, kColors[ch]);
+    }
 
-    auto* node = static_cast<QSGImageNode*>(oldNode);
+    auto* node = static_cast<QSGGeometryNode*>(oldNode);
     if (!node) {
-        node = window()->createImageNode();
-        node->setOwnsTexture(true);
-        node->setFiltering(QSGTexture::Linear);
-        node->setTextureCoordinatesTransform(QSGImageNode::MirrorVertically);
-        texId_ = 0;
+        node = new QSGGeometryNode;
+        node->setMaterial(new QSGVertexColorMaterial);
+        node->setFlag(QSGNode::OwnsMaterial);
+        node->setFlag(QSGNode::OwnsGeometry);
+        node->setGeometry(new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0, 0));
     }
-    // サイズが変わると engine がテクスチャを作り直す（同じ番号が再利用されうるので寸法も見る）
-    if (eng->frontHistTexture() != texId_ || eng->frontHistSize() != texSize_) {
-        QSGTexture* t = QNativeInterface::QSGOpenGLTexture::fromNative(
-            eng->frontHistTexture(), window(), eng->frontHistSize(), QQuickWindow::TextureHasAlphaChannel);
-        node->setTexture(t);
-        texId_ = eng->frontHistTexture();
-        texSize_ = eng->frontHistSize();
-    }
-    node->setRect(boundingRect());
-    node->markDirty(QSGNode::DirtyMaterial);
+    QSGGeometry* g = node->geometry();
+    g->setDrawingMode(QSGGeometry::DrawTriangles);
+    g->allocate(int(lb.v.size()), int(lb.idx.size()));
+    std::copy(lb.v.begin(), lb.v.end(), g->vertexDataAsColoredPoint2D());
+    std::copy(lb.idx.begin(), lb.idx.end(), g->indexDataAsUShort());
+    node->markDirty(QSGNode::DirtyGeometry);
+    key_ = key;
+    drawnSize_ = size();
+    drawnDpr_ = dpr;
     return node;
 }

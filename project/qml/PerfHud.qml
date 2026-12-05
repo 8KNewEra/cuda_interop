@@ -238,7 +238,7 @@ Rectangle {
             }
             Stage { label: "Convert (YUV→RGB)"; v: root.perf.convert; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             Stage { label: "Filters";      v: root.perf.filter;  budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
-            Stage { label: "Display tools"; v: root.perf.display; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Display";      v: root.perf.display; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             Stage { label: "Histogram";    v: root.perf.hist;    budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             Stage { label: "Upload (CPU)"; v: root.perf.cpu;     budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             // 圧縮転送（nvCOMP）のときだけ: 別 GPU での差分の前処理と圧縮
