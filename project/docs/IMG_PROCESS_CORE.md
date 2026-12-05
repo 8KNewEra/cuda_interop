@@ -16,8 +16,9 @@ QML 版（`--qml`）の `VideoEngine` を中心に書く（Widgets 版 `GLWidget
 > - ヒストグラム: 全解像度の処理後から CUDA で集計（`histogram_8bit.cu` / `histogram_10bit.cu`）→ 組ごとのピン留めメモリ →
 >   表に入ったコマの度数から HistogramItem が線を描き、統計（histStats）もそのコマのもの。
 > - 画像保存・エンコード・スポイトは全解像度の array から読む（上の行が 0 行目なので反転しない）。
-> - 全解像度の画像の置き場は GL のテクスチャ（CUDA に登録して map したまま）。cudaMallocArray より変換が速い
->   （16K 8bit で 2.02 → 1.36ms、240fps に届く）。CUDA_VIEWER_FRAMES_GL=0 で cudaMallocArray（測り比べる用）。
+> - 全解像度の画像の置き場は D3D11 のテクスチャ（RENDER_TARGET 付きで作り、CUDA に取り込む。`D3D11Planes`）。
+>   cudaMallocArray より変換が速い（16K 8bit で d3d 1.30 / gl 1.36 / d3duav 1.76 / cuda 2.02 ms。描画先にできる
+>   テクスチャはドライバがメモリを圧縮して持つためと見ている）。CUDA_VIEWER_FRAMES=gl / d3duav / cuda で測り比べられる。
 > - GL 版の処理パス（`CUDA_VIEWER_PROC=gl / compare`）は `GlReferenceProc`（比べる用。いずれ消す）。compare は CUDA 版を表示し、
 >   GL 版との差をログへ出す。
 

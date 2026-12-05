@@ -13,6 +13,7 @@
 #include "src/videoprocess/save_encode.h"
 #include "src/imageprocess/cuda_imageprocess.h"
 #include "src/imageprocess/framestore.h"   // 全解像度の入力・処理後（CUDA の array）
+#include "src/imageprocess/d3d11planes.h"  // その置き場を D3D11 のテクスチャにするとき
 #include "src/imageprocess/procparams.h"   // 処理パスの値（GL・CUDA 共用）
 #include "src/main/__global__.h"
 #include "src/main/glwidget.h"          // CudaObjRetireRing を共用する
@@ -272,11 +273,15 @@ private:
 
     void initFrameStore(int width, int height);
     void releaseFrameStore();             // 全解像度の画像を放す（GL のテクスチャに置いたときはそれも）
-    // 全解像度の画像の置き場: 既定は GL のテクスチャ（登録して map したまま。CUDA からだけ読み書きする）。
-    //   cudaMallocArray の array より変換が 3 割ほど速い（16K 8bit で 2.02 → 1.36ms。ドライバがグラフィックスの
-    //   テクスチャのメモリを圧縮して持つためと見ている）。CUDA_VIEWER_FRAMES_GL=0 で cudaMallocArray（測り比べる用）。
-    //   2-2 では D3D11 のテクスチャを CUDA に取り込む形に置き換える
-    bool   framesOnGl_ = true;
+    // 全解像度の画像の置き場（CUDA_VIEWER_FRAMES）:
+    //   d3d（既定）: D3D11 のテクスチャ（BindFlags に RENDER_TARGET）を CUDA に取り込む（D3D11Planes）
+    //   gl         : GL のテクスチャ（登録して map したまま）。2-2 で GL を外すまで比べる用
+    //   d3duav     : D3D11 のテクスチャ（UNORDERED_ACCESS）。cuda: cudaMallocArray。どちらも比べる用
+    //   16K 8bit・フィルタ OFF の変換: d3d 1.30 / gl 1.36 / d3duav 1.76 / cuda 2.02 ms（fps 237 / 238 / 228 / 229）。
+    //   描画先にできるテクスチャはドライバがメモリを圧縮して持つため速いと見ている（UNORDERED_ACCESS だと圧縮されない）
+    enum class FramesOn { Gl, D3d11, D3d11Uav, Cuda };
+    FramesOn framesOn_ = FramesOn::D3d11;
+    D3D11Planes d3dPlanes_;
     GLuint framesGlTex_[2] = {};
     cudaGraphicsResource* framesGlRes_[2] = {};
     bool   framesGlMapped_[2] = {};

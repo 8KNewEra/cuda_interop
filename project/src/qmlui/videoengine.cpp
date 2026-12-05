@@ -196,9 +196,14 @@ bool VideoEngine::initialize()
 
     // 処理パスを CUDA / GL のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）。GL 版は比べるときだけ作る
     {
-        bool set = false;
-        const int v = qEnvironmentVariableIntValue("CUDA_VIEWER_FRAMES_GL", &set);
-        framesOnGl_ = !set || v != 0;
+        const QString v = qEnvironmentVariable("CUDA_VIEWER_FRAMES").trimmed().toLower();
+        if      (v == "gl")     framesOn_ = FramesOn::Gl;
+        else if (v == "d3duav") framesOn_ = FramesOn::D3d11Uav;
+        else if (v == "cuda")   framesOn_ = FramesOn::Cuda;
+        else {
+            if (!v.isEmpty() && v != "d3d") qWarning() << "[VideoEngine] CUDA_VIEWER_FRAMES の値が分からない（d3d / gl / d3duav / cuda）:" << v;
+            framesOn_ = FramesOn::D3d11;
+        }
     }
     procBackend_ = procBackendFromEnv();
     if (procBackend_ != ProcBackend::Cuda) {
@@ -550,14 +555,40 @@ void VideoEngine::initFrameStore(int width, int height)
     if (interop_stream) CUDA_OK(cudaStreamSynchronize(interop_stream));
     releaseFrameStore();
     procIsInput_ = true;
-    const bool ok = framesOnGl_ ? makeFramesOnGl(width, height) : frames_.ensure(width, height, rgba16_);
-    if (ok)
-        RENDER_LOG << QString("[VideoEngine] 全解像度の画像: %1x%2 %3 × 2 = %4 GB%5")
+    bool ok = false;
+    const char* where = "";
+    switch (framesOn_) {
+    case FramesOn::Gl:
+        ok = makeFramesOnGl(width, height);
+        where = "GL のテクスチャ: CUDA_VIEWER_FRAMES=gl";
+        break;
+    case FramesOn::D3d11:
+    case FramesOn::D3d11Uav: {
+        const bool uav = framesOn_ == FramesOn::D3d11Uav;
+        int dev = 0;
+        QString err;
+        ok = CUDA_OK(cudaGetDevice(&dev)) && d3dPlanes_.create(dev, width, height, rgba16_, uav, &err)
+             && frames_.adopt(d3dPlanes_.array(0), d3dPlanes_.array(1), width, height, rgba16_);
+        if (!ok) {
+            qWarning().noquote() << "[VideoEngine] 全解像度の画像を D3D11 のテクスチャに置けない:" << err;
+            releaseFrameStore();
+        }
+        where = uav ? "D3D11 のテクスチャ（UNORDERED_ACCESS）: CUDA_VIEWER_FRAMES=d3duav"
+                    : "D3D11 のテクスチャ（RENDER_TARGET）";
+        break;
+    }
+    case FramesOn::Cuda:
+        ok = frames_.ensure(width, height, rgba16_);
+        where = "cudaMallocArray: CUDA_VIEWER_FRAMES=cuda";
+        break;
+    }
+    if (ok)   // 置き場で速さが変わるので常に出す
+        qInfo().noquote() << QString("[VideoEngine] 全解像度の画像: %1x%2 %3 × 2 = %4 GB（%5）")
                               .arg(width).arg(height).arg(rgba16_ ? "RGBA16" : "RGBA8").arg(frames_.bytes() / 1e9, 0, 'f', 2)
-                              .arg(framesOnGl_ ? "（GL のテクスチャ）" : "（cudaMallocArray: CUDA_VIEWER_FRAMES_GL=0）");
+                              .arg(QString::fromUtf8(where));
 }
 
-// GL のテクスチャを 2 枚作り（旧版の入力テクスチャと同じ作り方）、CUDA に登録して map したままにする（framesOnGl_ の理由は videoengine.h）。
+// GL のテクスチャを 2 枚作り（旧版の入力テクスチャと同じ作り方）、CUDA に登録して map したままにする（framesOn_ の理由は videoengine.h）。
 //   GL からは触らないので map したままでよい（放すとき releaseFrameStore が unmap する）。engine の文脈が current で
 bool VideoEngine::makeFramesOnGl(int width, int height)
 {
@@ -597,6 +628,7 @@ bool VideoEngine::makeFramesOnGl(int width, int height)
 void VideoEngine::releaseFrameStore()
 {
     frames_.release();
+    d3dPlanes_.release();
     for (int i = 0; i < 2; ++i) {
         if (framesGlMapped_[i]) { CUDA_OK(cudaGraphicsUnmapResources(1, &framesGlRes_[i], interop_stream)); framesGlMapped_[i] = false; }
         if (framesGlRes_[i])    { CUDA_OK(cudaGraphicsUnregisterResource(framesGlRes_[i])); framesGlRes_[i] = nullptr; }

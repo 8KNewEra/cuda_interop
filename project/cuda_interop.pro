@@ -72,6 +72,7 @@ SOURCES += \
     $$PWD/src/imageprocess/procparams.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess_filters.cpp \
     $$PWD/src/imageprocess/framestore.cpp \
+    $$PWD/src/imageprocess/d3d11planes.cpp \
     $$PWD/src/main/fps_thread.cpp \
     $$PWD/src/main/gpuworklog.cpp \
     $$PWD/src/main/renderdebug.cpp \
@@ -129,6 +130,7 @@ HEADERS += \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
     $$PWD/src/imageprocess/procparams.h \
     $$PWD/src/imageprocess/framestore.h \
+    $$PWD/src/imageprocess/d3d11planes.h \
     $$PWD/src/main/fps_thread.h \
     $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/renderdebug.h \
