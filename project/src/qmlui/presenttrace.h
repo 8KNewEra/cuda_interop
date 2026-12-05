@@ -16,7 +16,7 @@
 #include <deque>
 #include <memory>
 
-class QOpenGLContext;
+class D3D11FrameSync;
 class QFile;
 class QTextStream;
 
@@ -27,21 +27,23 @@ public:
     ~PresentTrace();
 
     bool enabled() const { return enabled_; }
+    // 描画の GPU の時刻を読む先（PresentHost の D3D11FrameSync）
+    void setFrameSync(D3D11FrameSync* s) { sync_ = s; }
 
-    // 描く前（GL の文脈がカレント）。tickVbNs = 拍の時刻、tickRecvNs = GUI が受けた時刻、tickPostNs = 送った時刻、
+    // 描く前。tickVbNs = 拍の時刻、tickRecvNs = GUI が受けた時刻、tickPostNs = 送った時刻、
     //   gui = その間 GUI スレッドを塞いでいた処理、waitedSlot = 前の Present が画面に入るのを待ってから描いた
-    void beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, qint64 tickPostNs,
+    void beginDraw(qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, qint64 tickPostNs,
                    const GuiActivity::Blame& gui, bool waitedSlot);
     // Qt Quick の sync（QML の変更をシーングラフへ写す）が終わった（描く CPU の時間のうち、どこが長いかを分ける）
     void noteSynced();
-    // 描画のコマンドを出し終えた（GL の文脈がカレント。glFlush の前）
-    void endDraw(QOpenGLContext* ctx);
+    // 描画のコマンドを出し終えた。drawValue = その描画の D3D11FrameSync の値（GPU の時刻を後で読む）
+    void endDraw(quint64 drawValue);
     // Present が返った。presentId = DXGI の present の番号、newFrame = 新しい映像のコマを運んだ
     void presented(unsigned presentId, qint64 retNs, bool newFrame);
     // 描かずに終わった（Present できなかった）
-    void abandon(QOpenGLContext* ctx);
-    // 表示の統計（合図のたびと Present の前）。画面に出た present を突き合わせ、時刻が揃った行を書く（GL の文脈がカレント）
-    void noteStats(QOpenGLContext* ctx, const DxgiSwapChain::Stats& s);
+    void abandon();
+    // 表示の統計（合図のたびと Present の前）。画面に出た present を突き合わせ、時刻が揃った行を書く
+    void noteStats(const DxgiSwapChain::Stats& s);
 
     // 5 秒ごとのログの 1 文（読んだら 0 に戻す）。無効なら空
     QString takeSummary();
@@ -55,17 +57,13 @@ private:
         qint64   tickPostNs = 0, syncedNs = 0;
         int      uiFlushed = 0;            // この描画が写した UI の定期更新（GuiActivity::takeUi）
         GuiActivity::Blame gui;
-        unsigned qs = 0, qe = 0;           // GL のタイムスタンプのクエリ（描画の始まり・終わり）
+        quint64  drawValue = 0;            // D3D11FrameSync の描画の値（GPU の時刻を読む）
         qint64   gpuStartNs = -1, gpuEndNs = -1;
         qint64   shownQpcNs = 0;           // 画面に出た vblank の時刻（0 = まだ分からない）
         unsigned shownVblank = 0;
     };
-    bool glInit(QOpenGLContext* ctx);
-    unsigned stamp(QOpenGLContext* ctx);
-    qint64 readStamp(QOpenGLContext* ctx, unsigned& q, bool& pending);
-    void calibrate(QOpenGLContext* ctx);
     void notePeriod(const DxgiSwapChain::Stats& s);
-    void flushResolved(QOpenGLContext* ctx);
+    void flushResolved();
     void write(const Rec& r);
     int  baseLate() const;          // 遅れの基準（直近の映像のコマの late_vb の最頻値。-1 = まだ無い）
 
@@ -74,10 +72,7 @@ private:
     std::unique_ptr<QTextStream> out_;
     int    lines_ = 0;
 
-    void*  pfnQueryCounter_ = nullptr;
-    void*  pfnGetQueryUi64_ = nullptr;
-    bool   glTried_ = false;
-    qint64 gpuOffsetNs_ = 0, calibNs_ = 0;
+    D3D11FrameSync* sync_ = nullptr;
 
     // 実際の vblank の格子（DXGI の表示の統計。番号と時刻の組から周期を測る）
     qint64   vbRefNs_ = 0;  unsigned vbRefIdx_ = 0;   // 基準にする vblank

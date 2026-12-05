@@ -11,8 +11,7 @@
 #include <QEvent>
 #include "src/qmlui/vblankclock.h"
 #include "src/qmlui/presenttimeline.h"
-#include "src/qmlui/drawdonewaiter.h"
-#include "src/qmlui/draworderfence.h"
+#include "src/qmlui/d3d11framesync.h"
 #include "src/qmlui/guiactivity.h"
 #include "src/qmlui/glreferenceproc.h"
 #include "src/main/gpuworklog.h"
@@ -24,7 +23,9 @@
 #endif
 #include <windows.h>
 #include <dwmapi.h>      // DwmGetCompositionTimingInfo（表示の計測。実際の vblank）
+#include <dxgi1_2.h>     // 表示用の GPU（メインのモニターのアダプタ）
 #endif
+#include <cstring>
 #include <QThread>
 #include <QThreadPool>
 #include <QRunnable>
@@ -65,23 +66,12 @@ VideoEngine::~VideoEngine()
     // CUDA の仕事を終えてから放す（全解像度の画像・組のテクスチャを読み書きしている）
     if (interop_stream) cudaStreamSynchronize(interop_stream);
 
-    const bool current = makeCurrent();
+    const bool current = ctx_ && glCurrent();
     perf_.destroy(current ? this : nullptr);   // GL のクエリと CUDA のイベント
     glRef_.reset();                            // GL 版の処理パス（GL の名前はコンテキストが current のときだけ消せる）
 
-    // surface は unregister より先に破棄する
-    dispSurfRetire_.destroy();
-
-    // 組（表・処理済み・裏・空き。描画はもう止まっている。QML を先に破棄している）
-    std::vector<Slot> all;
-    all.push_back(front_);
-    all.push_back(back_);
-    all.push_back(releasedFront_);
-    for (const ReadyFrame& r : ready_) all.push_back(r.slot);
-    for (const SpareSlot& sp : spare_) all.push_back(sp.slot);
-    for (Slot& o : all) {
-        if (o.res)      { cudaGraphicsUnregisterResource(o.res); o.res = nullptr; }
-    }
+    // 組（ふつうは PresentHost が detachDisplay で先に消している）
+    destroyAllSlots();
     releaseFrameStore();
     if (d_hist_) { cudaFree(d_hist_); d_hist_ = nullptr; }
     for (HistRead& h : histReads_) {
@@ -90,7 +80,7 @@ VideoEngine::~VideoEngine()
     }
 
     if (interop_stream) { cudaStreamDestroy(interop_stream); interop_stream = nullptr; }
-    detachDrawOrder();
+    sync_ = nullptr;
     if (pickEvent_) { cudaEventDestroy(pickEvent_); pickEvent_ = nullptr; }
     if (h_pick_)    { cudaFreeHost(h_pick_);        h_pick_ = nullptr; }
     if (encode_gl_event)  { cudaEventDestroy(encode_gl_event);  encode_gl_event = nullptr; }
@@ -107,25 +97,7 @@ VideoEngine::~VideoEngine()
 
     if (d_cudaScreenshot) { cudaFree(d_cudaScreenshot); d_cudaScreenshot = nullptr; }
 
-    if (drawDoneWaiter_) drawDoneWaiter_->stop();   // 待っているフェンスを消してから（共有のコンテキストが先に消えないように）
-    if (current) {
-        {
-            QMutexLocker lock(&fenceMutex_);
-            if (drawWaitFence_)    { glDeleteSync(drawWaitFence_);    drawWaitFence_ = nullptr; }
-            if (frameFence_)       { glDeleteSync(frameFence_);       frameFence_ = nullptr; }
-            if (displayDoneFence_) { glDeleteSync(displayDoneFence_); displayDoneFence_ = nullptr; }
-            if (backFreeFence_)    { glDeleteSync(backFreeFence_);    backFreeFence_ = nullptr; }
-        }
-        for (const ReadyFrame& r : ready_) if (r.fence) glDeleteSync(r.fence);
-        for (const SpareSlot& sp : spare_) if (sp.freeFence) glDeleteSync(sp.freeFence);
-        ready_.clear();
-        spare_.clear();
-        deleteDeadFences();
-        for (const Slot& o : all) if (o.tex) glDeleteTextures(1, &o.tex);
-        for (const RetiredGl& r : retiredGl_) if (r.tex) glDeleteTextures(1, &r.tex);
-        retiredGl_.clear();
-        doneCurrent();
-    }
+    if (current) glDoneCurrent();
 
     delete CUDA_IMG_Proc;
     CUDA_IMG_Proc = nullptr;
@@ -133,14 +105,44 @@ VideoEngine::~VideoEngine()
     if (s_instance == this) s_instance = nullptr;
 }
 
-bool VideoEngine::makeCurrent()
+// GL の文脈が要るか: GL 版の処理パス（CUDA_VIEWER_PROC = gl / compare）か、全解像度を GL のテクスチャに置く（CUDA_VIEWER_FRAMES=gl）
+bool VideoEngine::needsGl() const
 {
-    if (!ctx_ || !surface_) return false;
-    if (QOpenGLContext::currentContext() == ctx_) return true;
-    return ctx_->makeCurrent(surface_);
+    return procBackend_ != ProcBackend::Cuda || framesOn_ == FramesOn::Gl;
 }
 
-void VideoEngine::doneCurrent()
+// engine だけの GL の文脈（他の文脈とは共有しない。画面の描画は D3D11）
+bool VideoEngine::createGl()
+{
+    ctx_ = new QOpenGLContext(this);
+    ctx_->setFormat(QSurfaceFormat::defaultFormat());
+    if (!ctx_->create()) {
+        qWarning() << "[VideoEngine] QOpenGLContext::create failed";
+        return false;
+    }
+    surface_ = new QOffscreenSurface(nullptr, this);
+    surface_->setFormat(ctx_->format());
+    surface_->create();
+    if (!ctx_->makeCurrent(surface_)) {
+        qWarning() << "[VideoEngine] makeCurrent failed";
+        return false;
+    }
+    if (!initializeOpenGLFunctions()) {
+        qWarning() << "[VideoEngine] OpenGL 4.5 の関数を取得できません。format =" << ctx_->format();
+        return false;
+    }
+    RENDER_LOG << "[VideoEngine] GL の文脈（GL 版の処理パス・GL のテクスチャの置き場のため）:" << ctx_->format();
+    return true;
+}
+
+bool VideoEngine::glCurrent()
+{
+    if (!ctx_) return true;   // GL を使わない
+    if (QOpenGLContext::currentContext() == ctx_) return true;
+    return surface_ && ctx_->makeCurrent(surface_);
+}
+
+void VideoEngine::glDoneCurrent()
 {
     if (ctx_ && QOpenGLContext::currentContext() == ctx_)
         ctx_->doneCurrent();
@@ -150,38 +152,9 @@ bool VideoEngine::initialize()
 {
     if (initialize_completed_flag) return true;
 
-    // Qt Quick と同じフォーマットで作り、グローバル共有コンテキストと共有する（組のテクスチャをシーングラフから直接貼るため）
-    ctx_ = new QOpenGLContext(this);
-    ctx_->setFormat(QSurfaceFormat::defaultFormat());
-    ctx_->setShareContext(QOpenGLContext::globalShareContext());
-    if (!ctx_->create()) {
-        qWarning() << "[VideoEngine] QOpenGLContext::create failed";
-        return false;
-    }
-    if (!QOpenGLContext::globalShareContext() ||
-        !QOpenGLContext::areSharing(ctx_, QOpenGLContext::globalShareContext())) {
-        qWarning() << "[VideoEngine] グローバル共有コンテキストと共有できていません"
-                      "（AA_ShareOpenGLContexts を QApplication より前に設定すること）";
-    }
-
-    surface_ = new QOffscreenSurface(nullptr, this);
-    surface_->setFormat(ctx_->format());
-    surface_->create();
-
-    if (!makeCurrent()) {
-        qWarning() << "[VideoEngine] makeCurrent failed";
-        return false;
-    }
-    if (!initializeOpenGLFunctions()) {
-        qWarning() << "[VideoEngine] OpenGL 4.5 の関数を取得できません。format ="
-                   << ctx_->format();
-        return false;
-    }
-    RENDER_LOG << "[VideoEngine] GL context:" << ctx_->format();
-
-    // GPU 情報（ini と突き合わせ）と OpenGL を描いている CUDA デバイスの特定
+    // GPU 情報（ini と突き合わせ）と、表示用の GPU（メインのモニターの GPU）の CUDA のデバイス
     queryCudaGPUs();
-    getCudaDeviceIDFromOpenGL();
+    selectDisplayGpu();
 
     // 最初は blocking。consumed 付きのコマが来たら non-blocking へ（setInteropNonBlocking）
     if (!CUDA_OK(cudaStreamCreateWithPriority(&interop_stream, cudaStreamDefault, displayStreamPriority()))
@@ -191,8 +164,6 @@ bool VideoEngine::initialize()
         qWarning() << "[VideoEngine] CUDA のストリーム・イベント・ヒストグラムの集計先を作れません";
         return false;
     }
-
-    dispSurfRetire_.init(CudaObjRetireRing::SURFACE);
 
     // 処理パスを CUDA / GL のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）。GL 版は比べるときだけ作る
     {
@@ -206,6 +177,14 @@ bool VideoEngine::initialize()
         }
     }
     procBackend_ = procBackendFromEnv();
+    // GL を使うときだけ engine の GL の文脈を作る（作れなければ GL を使わない設定に戻す）
+    if (needsGl() && !createGl()) {
+        qWarning() << "[VideoEngine] GL の文脈を作れないので、GL 版の処理パス・GL のテクスチャの置き場は使わない";
+        delete surface_; surface_ = nullptr;
+        delete ctx_;     ctx_ = nullptr;
+        procBackend_ = ProcBackend::Cuda;
+        if (framesOn_ == FramesOn::Gl) framesOn_ = FramesOn::D3d11;
+    }
     if (procBackend_ != ProcBackend::Cuda) {
         glRef_ = std::make_unique<GlReferenceProc>();
         if (!glRef_->init()) {
@@ -225,23 +204,13 @@ bool VideoEngine::initialize()
     }
     if (!CUDA_OK(cudaStreamCreate(&screenshotStream))) screenshotStream = nullptr;   // 作れなければ画像保存だけ使えない
 
-    doneCurrent();
+    glDoneCurrent();
 
     // 出してよい時刻を待つコマの保険（vblank の拍が来ないとき、時刻の少し後に sync へ拾わせる）
     releaseTimer_ = new QTimer(this);
     releaseTimer_->setSingleShot(true);
     releaseTimer_->setTimerType(Qt::PreciseTimer);
     connect(releaseTimer_, &QTimer::timeout, this, [this] { GuiActivity::Scope gui("releaseTimer"); if (frameDue()) kickPresent(); });
-    // この vblank の描画が GPU で終わるのを見直す（notePresentIssued）
-    drawDoneTimer_ = new QTimer(this);
-    drawDoneTimer_->setSingleShot(true);
-    drawDoneTimer_->setTimerType(Qt::PreciseTimer);
-    drawDoneTimer_->setInterval(1);
-    connect(drawDoneTimer_, &QTimer::timeout, this, [this] { pollDrawDone(); });
-    // 描画の終わりを待つ専用のスレッド（作れなければ上のタイマーで見る）
-    drawDoneWaiter_ = new DrawDoneWaiter(this);
-    if (drawDoneWaiter_->start(ctx_))
-        connect(drawDoneWaiter_, &DrawDoneWaiter::done, this, &VideoEngine::onDrawDone, Qt::QueuedConnection);
     fpsTimer.start();
     initialize_completed_flag = true;
     emit initialized();
@@ -312,64 +281,79 @@ void VideoEngine::queryCudaGPUs()
                           : "[GPU MISMATCH] Partial match -> reset ALL tile_weight=10");
 }
 
-void VideoEngine::getCudaDeviceIDFromOpenGL()
+// 表示用の GPU: メインのモニターをつないでいる DXGI のアダプタと同じ LUID の CUDA のデバイス。
+//   swapchain・Qt Quick もこのアダプタで作る（displayAdapterLuid）。組のテクスチャと順番のフェンスを共有するので、
+//   CUDA・D3D11 のどちらも同じ GPU でなければならない。メインのモニターが NVIDIA 以外の GPU（ノートの内蔵 GPU など）に
+//   つながっているときは CUDA のデバイス 0 にする（画面への合成は Windows が GPU 間で写す）。
+//   ini の openglEnable（名前は以前の OpenGL の GPU のまま）を、この GPU に付け替える
+void VideoEngine::selectDisplayGpu()
 {
-    unsigned int count = 0;
-    int devices[8] = {};
-    cudaError_t err = cudaGLGetDevices(&count, devices, 8, cudaGLDeviceListCurrentFrame);
-    if (err != cudaSuccess) {
-        qWarning() << "cudaGLGetDevices failed:" << cudaGetErrorString(err);
+    int count = 0;
+    if (!CUDA_OK(cudaGetDeviceCount(&count)) || count <= 0) {
+        qWarning() << "[VideoEngine] CUDA のデバイスが無い";
         return;
     }
-    if (count == 0 || devices[0] < 0) {
-        qWarning() << "No CUDA device associated with OpenGL context.";
-        return;
-    }
-
-    const int oglDev = devices[0];
-    cudaDeviceProp prop;
-    if (!CUDA_OK(cudaGetDeviceProperties(&prop, oglDev))) return;
-    GPUInfo ogl;
-    ogl.deviceName = QString::fromUtf8(prop.name);
-    ogl.CC_major = prop.major;
-    ogl.CC_minor = prop.minor;
-    ogl.Max_Memory_Usage = (int)(prop.totalGlobalMem / (1024 * 1024));
-    CUDA_OK(cudaDeviceGetAttribute(&ogl.pciDomain, cudaDevAttrPciDomainId, oglDev));
-    CUDA_OK(cudaDeviceGetAttribute(&ogl.pciBus, cudaDevAttrPciBusId, oglDev));
-    CUDA_OK(cudaDeviceGetAttribute(&ogl.pciDevice, cudaDevAttrPciDeviceId, oglDev));
-
-    auto same = [](const GPUInfo& a, const GPUInfo& b) {
-        return a.pciDomain == b.pciDomain && a.pciBus == b.pciBus && a.pciDevice == b.pciDevice &&
-               a.deviceName == b.deviceName && a.CC_major == b.CC_major && a.CC_minor == b.CC_minor &&
-               a.Max_Memory_Usage == b.Max_Memory_Usage;
+    auto cudaDevOfLuid = [count](const LUID& luid) {
+        for (int i = 0; i < count; ++i) {
+            cudaDeviceProp prop{};
+            if (cudaGetDeviceProperties(&prop, i) == cudaSuccess && std::memcmp(prop.luid, &luid, sizeof(LUID)) == 0) return i;
+        }
+        return -1;
     };
 
-    // 前回 ini で openglEnable=true だった GPU と比べ、変わっていれば重みを初期化
-    bool hasSaved = false, oglChanged = false;
-    for (const auto& gpu : g_GPUInfo) {
-        if (gpu.openglEnable) { hasSaved = true; oglChanged = !same(gpu, ogl); break; }
-    }
-
-    for (auto& gpu : g_GPUInfo) gpu.openglEnable = false;
-
-    bool found = false;
-    for (auto& gpu : g_GPUInfo) {
-        if (same(gpu, ogl)) {
-            found = true;
-            gpu.openglEnable = true;
-            g_openglDeviceID = gpu.deviceID;
-            if (hasSaved && oglChanged) {
-                qDebug() << "[INFO] OpenGL GPU changed -> Reset ALL tile_weight = 10";
-                for (auto& g : g_GPUInfo) g.tile_weight = 10;
+    // メインのモニターの GPU
+    int dev = -1;
+    QString how;
+    IDXGIFactory1* factory = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
+        const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        for (UINT a = 0; dev < 0; ++a) {
+            IDXGIAdapter1* adapter = nullptr;
+            if (factory->EnumAdapters1(a, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+            bool hasPrimary = false;
+            for (UINT o = 0; !hasPrimary; ++o) {
+                IDXGIOutput* out = nullptr;
+                if (adapter->EnumOutputs(o, &out) == DXGI_ERROR_NOT_FOUND) break;
+                DXGI_OUTPUT_DESC od{};
+                hasPrimary = SUCCEEDED(out->GetDesc(&od)) && od.Monitor == primary;
+                out->Release();
             }
-            CUDA_OK(cudaSetDevice(g_openglDeviceID));
-            qDebug() << "Matched OpenGL GPU: deviceID =" << gpu.deviceID << gpu.deviceName;
-            break;
+            DXGI_ADAPTER_DESC1 ad{};
+            if (hasPrimary && SUCCEEDED(adapter->GetDesc1(&ad))) {
+                dev = cudaDevOfLuid(ad.AdapterLuid);
+                how = dev >= 0 ? QStringLiteral("メインのモニターの GPU")
+                               : QString("メインのモニターの GPU（%1）は CUDA で使えないので CUDA のデバイス 0")
+                                     .arg(QString::fromWCharArray(ad.Description));
+            }
+            adapter->Release();
         }
+        factory->Release();
     }
-    if (!found) {
-        qWarning() << "[ERROR] OpenGL GPU match not found in g_GPUInfo:" << ogl.deviceName;
+    if (dev < 0) {
+        dev = 0;
+        if (how.isEmpty()) how = QStringLiteral("メインのモニターの GPU が分からないので CUDA のデバイス 0");
     }
+
+    cudaDeviceProp prop{};
+    if (!CUDA_OK(cudaGetDeviceProperties(&prop, dev))) return;
+    std::memcpy(&displayLuid_, prop.luid, sizeof(displayLuid_));
+
+    // 前回 ini で openglEnable だった GPU と違えば、タイルの重みを初期化する
+    GPUInfo* chosen = nullptr;
+    for (auto& gpu : g_GPUInfo) if (gpu.deviceID == dev) chosen = &gpu;
+    bool hasSaved = false, changed = false;
+    for (const auto& gpu : g_GPUInfo) {
+        if (gpu.openglEnable) { hasSaved = true; changed = &gpu != chosen; break; }
+    }
+    for (auto& gpu : g_GPUInfo) gpu.openglEnable = false;
+    if (chosen) chosen->openglEnable = true;
+    if (hasSaved && changed) {
+        qDebug() << "[INFO] 表示用の GPU が変わった -> Reset ALL tile_weight = 10";
+        for (auto& g : g_GPUInfo) g.tile_weight = 10;
+    }
+    g_openglDeviceID = dev;
+    CUDA_OK(cudaSetDevice(dev));
+    RENDER_LOG << QString("[VideoEngine] 表示用の GPU: CUDA のデバイス %1（%2。%3）").arg(dev).arg(QString::fromUtf8(prop.name), how);
 }
 
 // ==============================================================
@@ -411,7 +395,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
 {
     GuiActivity::Scope gui("upload");
     if (!initialize_completed_flag) return;
-    if (!makeCurrent()) return;
+    if (!glCurrent()) return;
 
     // 変換のストリーム: デコーダが枠の使い回しを待つコマ（consumed 付き）なら non-blocking、そうでなければ blocking
     setInteropNonBlocking(Frame.consumed != nullptr);
@@ -458,7 +442,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     }
 
     // 性能 HUD: ここから upload の終わりまでを 1 フレームとして測る（OFF なら何もしない）
-    perf_.frameBegin(this);
+    perf_.frameBegin(ctx_ ? this : nullptr);
     pendingUploadNs_ = mono_now_ns();   // 表示の計測: upload → 画面に出るまで
     const qint64 pendingStartNs = pendingUploadNs_;
 
@@ -480,15 +464,9 @@ void VideoEngine::upload(const VideoFrame& Frame)
         // NVDEC の出力コピー完了を GPU 側で待つ。待てなければ CPU で揃うのを待つ（揃う前のタイルを読まない）
         if (Frame.decode_ready && !CUDA_OK(cudaStreamWaitEvent(interop_stream, Frame.decode_ready, 0)))
             CUDA_OK(cudaEventSynchronize(Frame.decode_ready));
-        // 最後に積んだ描画が GPU で終わるのを待ってから、このコマの解凍・変換・処理を積む（DrawOrderFence。RENDER_CORE.md 1.3）
-        if (drawOrderSem_) {
-            cudaExternalSemaphoreWaitParams wp = {};
-            wp.params.fence.value = drawOrder_->lastSignaled();
-            if (!CUDA_OK(cudaWaitExternalSemaphoresAsync(&drawOrderSem_, &wp, 1, interop_stream))) {
-                qWarning() << "[VideoEngine] 描画の順番を GPU で待てないので、CPU で待つ経路に切り替える";
-                detachDrawOrder();
-            }
-        }
+        // 最後に積んだ描画が GPU で終わるのを待ってから、このコマの解凍・変換・処理を積む（D3D11FrameSync の drawn。
+        //   描画と CUDA の仕事を GPU の上で重ねない。RENDER_CORE.md 1.3）
+        if (sync_) waitDrawn(sync_->lastDrawn());
         // 計測（CSV の data_ready_ms / conv_done_ms）: コマのデータが揃った時刻を CPU のコールバックで記録する
         HostStamp* hs = &hostStamps_[(++uploadSeq_) % kHostStamps];
         hs->seq.store(uploadSeq_); hs->readyNs.store(-1); hs->expandNs.store(-1); hs->convNs.store(-1);
@@ -632,7 +610,7 @@ void VideoEngine::releaseFrameStore()
     for (int i = 0; i < 2; ++i) {
         if (framesGlMapped_[i]) { CUDA_OK(cudaGraphicsUnmapResources(1, &framesGlRes_[i], interop_stream)); framesGlMapped_[i] = false; }
         if (framesGlRes_[i])    { CUDA_OK(cudaGraphicsUnregisterResource(framesGlRes_[i])); framesGlRes_[i] = nullptr; }
-        if (framesGlTex_[i] && QOpenGLContext::currentContext()) glDeleteTextures(1, &framesGlTex_[i]);
+        if (framesGlTex_[i] && glCurrent()) glDeleteTextures(1, &framesGlTex_[i]);
         framesGlTex_[i] = 0;
     }
 }
@@ -831,11 +809,9 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     nextReleaseNs_ = 0;
     nextReleaseGen_ = 0;
 
-    collectRetiredGl();
-    // 書く組を用意する（裏 → 空き → 作る → 一番古い処理済みを上書き。videoengine_ring.cpp）
+    // 書く組を用意する（裏 → 空き → 作る → 一番古い処理済みを上書き。videoengine_ring.cpp）。
+    //   描画がこの組（前の表）を読み終えるのは、書く直前に GPU で待つ（renderDisplay）
     if (!acquireBack()) return;
-    // 描画がこの組（前の表）を読み終えてから上書きする（GPU 側で待つ。この後の map が CUDA をその後にする）
-    waitBackFree();
 
     // 計測（CSV の proc_*）: このコマの処理を積み始めた時刻（upload したコマだけ）
     HostStamp* hs = curUploadSeq_ > 0 ? &hostStamps_[curUploadSeq_ % kHostStamps] : nullptr;
@@ -991,7 +967,7 @@ void VideoEngine::rerender(const VideoFrame& Frame)
 {
     // 裏の組がまだ無い（入れ替えた直後の空の組）ときは FBO_Rendering が作る
     if (!initialize_completed_flag || width_ <= 0 || height_ <= 0 || !frames_.valid()) return;
-    if (!makeCurrent()) return;
+    if (!glCurrent()) return;
     FBO_Rendering(Frame);
 }
 
@@ -1032,36 +1008,27 @@ void VideoEngine::reset()
     emit histogramChanged();
 }
 
-GLsync VideoEngine::makeFrameFence()
+// 変換のストリームのこの後の仕事を、描画 v が GPU で終わるまで待たせる（CPU は待たない）。もう待った値は重ねない
+void VideoEngine::waitDrawn(quint64 v)
 {
-    GLsync s = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    // 張った側で flush しないと、他のコンテキストで待つ側が永久に待つことがある
-    glFlush();
-    return s;
+    if (!sync_ || v <= drawnWaited_) return;
+    if (sync_->cudaWaitDrawn(v, interop_stream)) {
+        drawnWaited_ = v;
+        return;
+    }
+    // 待ちを積めない（CUDA の誤り）: CPU で描画の終わりを待つ（読み終える前の組に書かない）
+    static int fails = 0;
+    if (++fails <= 5) qWarning() << "[VideoEngine] 描画の終わりを GPU で待てないので CPU で待つ";
+    while (!sync_->drawnDone(v)) QThread::yieldCurrentThread();
+    drawnWaited_ = v;
 }
 
-// 裏に書く前（engine のコンテキスト）: 今の裏を描画が読み終えるのを GPU 側で待つ（CPU は待たない）
-void VideoEngine::waitBackFree()
+// 描画の sync（VideoItem::updatePaintNode）から: 表のコマを engine が書き終えるのを描画（D3D11）が GPU で待つ
+void VideoEngine::waitFrontWritten()
 {
-    QMutexLocker lock(&fenceMutex_);
-    if (backFreeFence_) {
-        glWaitSync(backFreeFence_, 0, GL_TIMEOUT_IGNORED);
-        glDeleteSync(backFreeFence_);
-        backFreeFence_ = nullptr;
-    }
-}
-
-// 描画の sync（VideoItem / HistogramItem::updatePaintNode）から呼ぶ
-void VideoEngine::waitFrameFence()
-{
-    QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (!cur || cur == ctx_) return;
-
-    QMutexLocker lock(&fenceMutex_);
-    if (frameFence_ && !frameFenceWaited_) {
-        cur->extraFunctions()->glWaitSync(frameFence_, 0, GL_TIMEOUT_IGNORED);
-        frameFenceWaited_ = true;
-    }
+    if (!sync_ || frontWaited_) return;
+    sync_->d3dWaitWrote(frontWrote_);
+    frontWaited_ = true;
 }
 
 // ==============================================================
@@ -1117,18 +1084,13 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs)
     syncGen_.fetch_add(quint64(std::max(1, vblanks)));
     if (!heartbeat_) return;   // 表示のペースの外: 描くのは今までどおり（frameReady・UI の requestUpdate）
     // 前の拍の描画が Present まで行かなかった（待機ハンドルの合図を待っていた等）: 待たせたままにしない
-    if (std::exchange(awaitingPresent_, false)) {
-        if (drawDoneTimer_) drawDoneTimer_->stop();
-        drawDoneWaitFence_ = nullptr;
-        emit vblankDrawIssued();
-    }
+    if (std::exchange(awaitingPresent_, false)) emit vblankDrawIssued();
     ticksSinceDraw_ += std::max(1, vblanks);
     // UI だけの更新は、次にコマを出す vblank の描画にまとめる（RENDER_CORE.md 1.2）。
     // plannedEvery_ より長く描いていなければ UI だけでも描く。コマが控えているときは UI だけでは描かない
     const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load() && ready_.empty();
     if (frameDue() || uiDue) {
         awaitingPresent_ = true;
-        ++drawWaitToken_;   // 前の拍の描画の知らせ（onDrawDone）はもう使わない
         drawKickNs_ = mono_now_ns();
         kickPresent();   // 書く組が空いていればその場で描いて Present する（notePresentIssued）
     } else {
@@ -1151,16 +1113,9 @@ bool VideoEngine::frameDue()
         eligible = i;
     }
     if (eligible < 0) return false;
-    if (!g_vsync_paced) return true;   // vsync オフは処理の終わりを待たずに入れる（syncFront と同じ）
-    QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (!cur && !makeCurrent()) return true;   // 確かめられない: 描いてみる（syncFront が見る）
-    cur = QOpenGLContext::currentContext();
-    for (int i = eligible; i >= 0; --i) {
-        const GLsync f = ready_[size_t(i)].fence;
-        if (!f) return true;
-        const GLenum st = cur->extraFunctions()->glClientWaitSync(f, 0, 0);
-        if (st == GL_ALREADY_SIGNALED || st == GL_CONDITION_SATISFIED) return true;
-    }
+    if (!g_vsync_paced || !sync_) return true;   // vsync オフは処理の終わりを待たずに入れる（syncFront と同じ）
+    for (int i = eligible; i >= 0; --i)
+        if (sync_->wroteDone(ready_[size_t(i)].wrote)) return true;
     return false;
 }
 
@@ -1185,92 +1140,31 @@ void VideoEngine::kickPresent()
     }
 }
 
-// この vblank の描画を Present した。次のコマの処理は、この描画の後に積む（RENDER_CORE.md 1.3）
+// この vblank の描画を Present した。次のコマの処理は、この描画の後に積む（RENDER_CORE.md 1.3）。
+//   順番は GPU が守る（次のコマの CUDA の仕事はこの描画の合図を待つ: upload）ので、積んだらすぐ次のコマを積んでよい
 void VideoEngine::notePresentIssued()
 {
     if (!awaitingPresent_) return;
-    if (drawOrderSem_) {
-        // 順番は GPU が守る（次のコマの CUDA の仕事はこの描画の合図を待つ。upload）: 積んだらすぐ次のコマを積んでよい
-        releaseAfterDraw();
-        return;
-    }
-    if (drawDoneWaiter_ && drawDoneWaiter_->running()) {
-        GLsync w = nullptr;
-        {
-            QMutexLocker lock(&fenceMutex_);
-            w = std::exchange(drawWaitFence_, nullptr);
-        }
-        if (w) { drawDoneWaiter_->watch(w, drawWaitToken_); return; }   // 通ったら onDrawDone
-        // フェンスが無い（この拍の描画で張れなかった）: 下のタイマーで見る
-    }
-    {
-        QMutexLocker lock(&fenceMutex_);
-        drawDoneWaitFence_ = displayDoneFence_;   // この描画の終わり（noteAfterRendering）
-    }
-    pollDrawDone();
-}
-
-// 描画の合図（DrawOrderFence。D3D12 の共有フェンス）を CUDA に読み込む。GUI スレッド（表示用 GPU がカレントの CUDA）
-void VideoEngine::attachDrawOrder(DrawOrderFence* fence)
-{
-    detachDrawOrder();
-    if (!fence || !fence->valid() || !fence->sharedHandle()) return;
-    cudaExternalSemaphoreHandleDesc d = {};
-    d.type = cudaExternalSemaphoreHandleTypeD3D12Fence;
-    d.handle.win32.handle = fence->sharedHandle();
-    cudaExternalSemaphore_t sem = nullptr;
-    const cudaError_t e = cudaImportExternalSemaphore(&sem, &d);
-    if (e != cudaSuccess) {
-        qWarning() << "[VideoEngine] 描画の順番を GPU で決められない（CUDA にフェンスを読み込めない:" << cudaGetErrorString(e)
-                   << "）。CPU が描画の終わりを待つ";
-        cudaGetLastError();
-        return;
-    }
-    drawOrder_ = fence;
-    drawOrderSem_ = sem;
-    RENDER_LOG << "[VideoEngine] 描画の順番: GPU で決める（描画の後の合図を次のコマの CUDA が待つ。D3D12 の共有フェンス）";
-}
-
-void VideoEngine::detachDrawOrder()
-{
-    if (!drawOrderSem_) { drawOrder_ = nullptr; return; }
-    if (interop_stream) cudaStreamSynchronize(interop_stream);   // 待っている仕事が終わってから
-    cudaDestroyExternalSemaphore(drawOrderSem_);
-    drawOrderSem_ = nullptr;
-    drawOrder_ = nullptr;
-}
-
-// この vblank の描画が GPU で終わったら vblankDrawIssued。まだなら 1ms 後に見直す（GUI スレッドは待たない）
-void VideoEngine::pollDrawDone()
-{
-    if (!awaitingPresent_) return;
-    bool done = true;
-    {
-        QMutexLocker lock(&fenceMutex_);
-        const GLsync f = drawDoneWaitFence_;
-        if (f && f == displayDoneFence_) {
-            QOpenGLContext* cur = QOpenGLContext::currentContext();
-            if (!cur && makeCurrent()) cur = QOpenGLContext::currentContext();
-            if (cur) {
-                const GLenum st = cur->extraFunctions()->glClientWaitSync(f, 0, 0);
-                done = st == GL_ALREADY_SIGNALED || st == GL_CONDITION_SATISFIED || st == GL_WAIT_FAILED;
-            }
-        }
-    }
-    if (!done) { drawDoneTimer_->start(); return; }
-    drawDoneTimer_->stop();
-    drawDoneWaitFence_ = nullptr;
     releaseAfterDraw();
 }
 
-// 描画の終わりを待つスレッドから: この拍の描画が GPU で終わった。古い拍の分（次の拍が先に来て出し済み）は捨てる
-void VideoEngine::onDrawDone(quint64 token, qint64 doneNs)
+// 表示の D3D11 をつなぐ（PresentHost::initialize。GUI スレッド・表示用 GPU の CUDA がカレント）
+void VideoEngine::attachDisplay(D3D11FrameSync* sync)
 {
-    (void)doneNs;
-    if (token != drawWaitToken_ || !awaitingPresent_) return;
-    if (drawDoneTimer_) drawDoneTimer_->stop();
-    drawDoneWaitFence_ = nullptr;
-    releaseAfterDraw();
+    detachDisplay();
+    sync_ = sync;
+    drawnWaited_ = 0;
+    if (sync_) RENDER_LOG << "[VideoEngine] 表示: 組は D3D11 のテクスチャ（RGBA16F）。描画との順番は共有フェンス（GPU の上）";
+}
+
+// 表示の D3D11 を外す（PresentHost が消える前）: CUDA の仕事を終えて組を全部消す
+void VideoEngine::detachDisplay()
+{
+    if (!sync_) return;
+    destroyAllSlots();
+    sync_ = nullptr;
+    backFreeAfter_ = drawnWaited_ = frontWrote_ = lastDraw_ = 0;
+    frontWaited_ = false;
 }
 
 // この拍の描画の後: 次のコマを積んでよい。描画を頼んでからここまでを記録する（frameCycleMs の前半。RENDER_CORE.md 3.1）
@@ -1283,104 +1177,16 @@ void VideoEngine::releaseAfterDraw()
 }
 
 // ==============================================================
-// 描画の前後（PresentHost から呼ぶ）と GPU の時間の計測
+// 描画の知らせ（PresentHost から）と GPU の時間の計測
 // ==============================================================
 
-// QQuickWindow::beforeRendering（PresentHost の描画。sync の後、描画の前）から呼ぶ
-void VideoEngine::noteBeforeRendering(QQuickWindow* w)
-{
-    QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (!cur || cur == ctx_) return;
-    const qint64 now = mono_now_ns();
-    if (renderStampInit() && now - rsCalibNs_ > 1000000000LL) {   // GPU の時計と mono_now_ns の差（1 秒ごと）
-        GLint64 g = 0;
-        cur->extraFunctions()->glGetInteger64v(GL_TIMESTAMP, &g);
-        rsCalibNs_  = mono_now_ns();
-        rsOffsetNs_ = rsCalibNs_ - qint64(g);
-    }
-    if (rsQs_) cur->extraFunctions()->glDeleteQueries(1, &rsQs_);
-    if (renderStampsOn_.load()) {   // 描画の始まり（ここまでにためたコマンドも先に GL へ出す）
-        if (w) w->beginExternalCommands();
-        rsQs_ = renderStamp();
-        if (w) w->endExternalCommands();
-    } else {
-        rsQs_ = 0;
-    }
-    rsCpuBeginNs_ = now;
-}
-
-// afterRendering（Present の前）: このフレームの描画を全部含むフェンスを置く（表から外した組に書く前に待つ）。
-//   Qt 6 の RHI は描画をためているので、beginExternalCommands で GL へ出させてから置く（RENDER_CORE.md 1.4）
-void VideoEngine::noteAfterRendering(QQuickWindow* w)
+// 描画のコマンドを出した（PresentHost::drawScene。endFrame の後、Present の前）。GPU の時間は画面に入ったときに読む
+void VideoEngine::noteDrawSubmitted(quint64 drawn, qint64 cpuBeginNs)
 {
     afterRenderNs_.store(mono_now_ns());
-    QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (!cur || cur == ctx_) return;
-    if (w) w->beginExternalCommands();   // ためていたこのフレームの描画を GL へ出す
-    QOpenGLExtraFunctions* f = cur->extraFunctions();
-    if (rsQe_) { f->glDeleteQueries(1, &rsQe_); rsQe_ = 0; }
-    if (renderStampsOn_.load()) rsQe_ = renderStamp();   // 計測（CSV の rnd_*）: 描画の終わり
-    GLsync s = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    // 拍で頼んだ描画: 描画の終わりを待つスレッドに渡すフェンスも張る（displayDoneFence_ は次の描画で消すので渡せない）
-    GLsync w2 = (heartbeat_ && awaitingPresent_ && !drawOrderSem_ && drawDoneWaiter_ && drawDoneWaiter_->running())
-                    ? f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : nullptr;
-    f->glFlush();
-    {
-        QMutexLocker lock(&fenceMutex_);
-        if (displayDoneFence_) f->glDeleteSync(displayDoneFence_);
-        displayDoneFence_ = s;
-        if (w2) {
-            if (drawWaitFence_) f->glDeleteSync(drawWaitFence_);   // Present まで行かなかった描画の分
-            drawWaitFence_ = w2;
-        }
-    }
-    if (w) w->endExternalCommands();
-}
-
-// 表へ入れる（syncFront）は videoengine_ring.cpp
-
-// 描画の GL のタイムスタンプ（計測。CSV の rnd_*）。クエリはコンテキスト間で共有されないので描画で作って読む
-namespace {
-using PfnQueryCounter        = void (QOPENGLF_APIENTRYP)(GLuint, GLenum);
-using PfnGetQueryObjectui64v = void (QOPENGLF_APIENTRYP)(GLuint, GLenum, GLuint64*);
-}
-bool VideoEngine::renderStampInit()
-{
-    if (rsInit_) return rsQueryCounter_ != nullptr;
-    rsInit_ = true;
-    QOpenGLContext* cur = QOpenGLContext::currentContext();
-    if (!cur) return false;
-    rsQueryCounter_ = cur->getProcAddress("glQueryCounter");
-    rsGetQueryUi64_ = cur->getProcAddress("glGetQueryObjectui64v");
-    if (!rsQueryCounter_ || !rsGetQueryUi64_) { rsQueryCounter_ = rsGetQueryUi64_ = nullptr; return false; }
-    return true;
-}
-
-GLuint VideoEngine::renderStamp()
-{
-    if (!renderStampInit()) return 0;
-    QOpenGLExtraFunctions* f = QOpenGLContext::currentContext()->extraFunctions();
-    GLuint q = 0;
-    f->glGenQueries(1, &q);
-    reinterpret_cast<PfnQueryCounter>(rsQueryCounter_)(q, GL_TIMESTAMP);
-    return q;
-}
-
-// 描画のクエリを読む（まだなら -1）。読んだら消す
-qint64 VideoEngine::renderStampRead(GLuint q, bool wait)
-{
-    if (!q || !rsGetQueryUi64_) return -1;
-    QOpenGLExtraFunctions* f = QOpenGLContext::currentContext()->extraFunctions();
-    GLuint avail = wait ? 1 : 0;   // wait: GL_QUERY_RESULT が出るまで待つ
-    if (!wait) f->glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &avail);
-    qint64 r = -1;
-    if (avail) {
-        GLuint64 t = 0;
-        reinterpret_cast<PfnGetQueryObjectui64v>(rsGetQueryUi64_)(q, GL_QUERY_RESULT, &t);
-        r = qint64(t) + rsOffsetNs_;
-    }
-    f->glDeleteQueries(1, &q);
-    return r;
+    if (!drawn) return;
+    lastDraw_ = drawn;
+    drawCpuBeginNs_ = cpuBeginNs;
 }
 
 // engine の処理の GPU の時刻（計測）を読む（変換のストリームの CPU コールバックの時刻。upload したコマだけ）
@@ -1421,10 +1227,9 @@ bool VideoEngine::hasDisplayFeedback() const
     return timeline_ && timeline_->hasStats();
 }
 
-// Present した絵が画面に入った（onPresentShown から。GUI スレッド・PresentHost の文脈がカレント）
+// Present した絵が画面に入った（onPresentShown から。GUI スレッド）
 void VideoEngine::recordShownFrame()
 {
-    renderGen_.fetch_add(1);
     if (releasing_) {   // ファイルの後始末: 描画が進んだので続ける（engine の文脈で）
         ++releaseRenders_;
         QMetaObject::invokeMethod(this, [this] { continueRelease(); }, Qt::QueuedConnection);
@@ -1436,11 +1241,16 @@ void VideoEngine::recordShownFrame()
     const ShownFrame shown = front_.valid ? front_.shown : ShownFrame{};
     const quint64 gen  = syncGen_.load();   // 画面に入った時点の sync の回数
     const unsigned presentId = std::exchange(shownPresentId_, 0u);   // 自前の表示のときだけ（onPresentShown）
-    // 計測: この描画が GPU で始まった・終わった時刻（画面に入った後なのでたいてい読める。読めなければ -1）
+    // 計測: この描画が GPU で始まった・終わった時刻（D3D11 の timestamp の間隔と、終わりを待つスレッドが記録した時刻。
+    //   始まり = 終わり − 間隔。画面に入った後なのでたいてい読める。読めなければ -1）
     RenderGpu rg;
-    rg.cpuBeginNs = rsCpuBeginNs_;
-    rg.gpuStartNs = renderStampRead(rsQs_); rsQs_ = 0;
-    rg.gpuEndNs   = renderStampRead(rsQe_); rsQe_ = 0;
+    rg.cpuBeginNs = drawCpuBeginNs_;
+    double drawMs = -1;
+    qint64 doneNs = 0;
+    if (sync_ && sync_->drawTimes(lastDraw_, drawMs, doneNs) && doneNs > 0) {
+        rg.gpuEndNs = doneNs;
+        if (drawMs >= 0) rg.gpuStartNs = doneNs - qint64(drawMs * 1e6);
+    }
     QMetaObject::invokeMethod(this, [this, now, after, shown, gen, rg, presentId] {
         onFrameShown(now, after, shown, gen, rg, presentId);
     }, Qt::QueuedConnection);
@@ -1572,7 +1382,6 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
                                 "proc_q_ms,proc_gpu_ms,proc_end_to_sync_ms,proc_end_to_v_ms,rnd_q_ms,rnd_gpu_ms,rnd_end_to_v_ms,"
                                 "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
                                 "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms,gpu_work_ms,ready_span_ms,feedback,free_to_up_ms\n";
-                renderStampsOn_.store(true);
                 qDebug().noquote() << "[RenderDebug] コマごとの記録:" << path;
             } else {
                 qWarning() << "[RenderDebug] コマごとの記録を開けません:" << path;
@@ -1702,49 +1511,6 @@ void VideoEngine::logGridChange(int src, double perNs) const
     RENDER_LOG << QString("[VideoEngine] vblank の時刻: %1、周期 %2ms（%3Hz）")
                           .arg(src == 1 ? "ウィンドウのモニター（VblankClock）" : src == 0 ? "DWM（メインのモニター）" : "取れない")
                           .arg(perNs / 1e6, 0, 'f', 3).arg(perNs > 0 ? 1e9 / perNs : 0.0, 0, 'f', 2);
-}
-
-// ==============================================================
-// 前のコマ・前のファイルの GL の片付け（2 回描いた後に消す）
-// ==============================================================
-
-// 描画が貼っているかもしれないテクスチャは、表から外れて描画を 2 回過ぎてから消す（RENDER_CORE.md 6.3）
-void VideoEngine::retireGl(GLuint tex, GLuint fb, qint64 bytes)
-{
-    if (fb) glDeleteFramebuffers(1, &fb);   // FBO はコンテキスト間で共有されない（描画は使わない）
-    if (tex) {
-        retiredGl_.push_back({tex, 0, renderGen_.load(), bytes});
-        retiredBytes_ += bytes;   // 組の数を決めるとき、空きメモリに足して数える（decideRingSize）
-    }
-}
-
-void VideoEngine::collectRetiredGl()
-{
-    if (retiredGl_.empty()) return;
-    const quint64 gen = renderGen_.load();
-    std::vector<unsigned> del;
-    qint64 delBytes = 0;
-    for (size_t i = 0; i < retiredGl_.size();) {
-        const GLuint t = retiredGl_[i].tex;
-        const bool inFront = t == front_.tex;
-        if (!inFront && gen >= retiredGl_[i].gen + 2) {
-            del.push_back(t);
-            delBytes += retiredGl_[i].bytes;
-            retiredGl_[i] = retiredGl_.back();
-            retiredGl_.pop_back();
-        } else {
-            ++i;
-        }
-    }
-    if (del.empty()) return;
-    // 組は表示の大きさなので、この文脈でそのまま消す
-    const qint64 t0 = mono_now_ns();
-    glDeleteTextures(GLsizei(del.size()), del.data());
-    retiredBytes_ -= delBytes;
-    if (releasing_) {
-        releaseFreedBytes_ += delBytes;
-        releaseDeleteMs_ += (mono_now_ns() - t0) / 1e6;
-    }
 }
 
 // ==============================================================

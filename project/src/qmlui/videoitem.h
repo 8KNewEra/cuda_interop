@@ -3,10 +3,12 @@
 
 // ==============================================================
 // VideoItem / HistogramItem: engine の「表」の組をシーングラフへ載せる。updatePaintNode の最初に syncFront で表を入れ替える。
-//   VideoItem: 組のテクスチャ（表示の大きさ。engine が映す範囲だけを縮小・拡大して作ってある）を fromNative で包んで貼る。
+//   VideoItem: 組のテクスチャ（D3D11 の RGBA16F。表示の大きさ。engine が映す範囲だけを縮小・拡大して作ってある）を
+//     QRhiTexture で包んで貼る（QSGD3D11Texture::fromNative は RGBA8 としてしか包めない）。
 //     映す範囲（ズーム／パン）は setView で engine に伝え、次に描くコマから使われる。それまでは表のコマが映している
 //     範囲から読み替えて貼る（重なる所だけ）。ズーム／パン: ドラッグ = 移動、ホイール = 拡大縮小、ダブルクリック = 等倍
-//   HistogramItem: 表のコマのヒストグラム（全解像度から集計した度数）からグリッドと RGB の線を描く（シーングラフの三角形）
+//   HistogramItem: 表のコマのヒストグラム（全解像度から集計した度数）からグリッドと RGB の線を描く（シーングラフの三角形）。
+//     表を入れ替えるのは VideoItem だけ（入れ替えたのに映像の item が包み直さないと、空きに回った組を貼り続ける）
 // ==============================================================
 
 #include <QQuickItem>
@@ -71,9 +73,8 @@ private:
 
     QSize  lastSize_;           // 解像度が変わったらズームを戻す
 
-    // レンダースレッド側（basic render loop なので実際は GUI スレッド）
-    unsigned int texId_ = 0;
-    QSize        texSize_;
+    // レンダースレッド側（PresentHost が GUI スレッドで描く）。包んだ組のテクスチャ（DisplayTexture::id。0 = 無し）
+    quint64      texId_ = 0;
 };
 
 class HistogramItem : public QQuickItem

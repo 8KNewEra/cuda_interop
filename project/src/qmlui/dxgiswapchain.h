@@ -9,7 +9,7 @@
 //     ・スワップチェーン（FLIP_DISCARD・バッファ 2 枚・待ち行列 1 枚・待機ハンドル付き。10bit = R10G10B10A2 / 8bit = R8G8B8A8、SDR）
 //     ・canvas: 描く先のテクスチャ（バックバッファと同じ大きさ・形式）。present() でバックバッファへコピーして Present する
 //     ・表示の統計（どの present がどの vblank に出たか）
-//   GL のことは知らない（GL で canvas に描くのは GlDxInterop と PresentHost）
+//   Qt Quick は同じデバイスと immediate context で canvas に描く（PresentHost）
 //
 //   待機ハンドル（waitableHandle）: 前に Present した絵が画面に入り、次を積んでよくなると合図が来る（待ち行列 1 枚）。
 //     合図 1 回につき Present 1 回。待つのは呼ぶ側（PresentHost は QWinEventNotifier で受ける）
@@ -20,6 +20,7 @@
 #include <QtGlobal>
 
 struct ID3D11Device;
+struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
 
 class DxgiSwapChain
@@ -41,13 +42,14 @@ public:
     // hwnd: 出す窓。adapterLuid: この GPU で作る（0 なら窓のモニターの GPU）。px: 物理画素の大きさ
     bool create(void* hwnd, quint64 adapterLuid, bool tenBit, bool vsync, const QSize& px, QString* error);
 
-    // 大きさを変える（バックバッファと canvas を作り直す）。canvas を GL に登録しているなら先に外すこと
+    // 大きさを変える（バックバッファと canvas を作り直す）。canvas を描く先にしているなら、呼ぶ側が差し替える
     bool resize(const QSize& px);
     // canvas をバックバッファへコピーして Present
     bool present();
 
     void*            waitableHandle() const;
     ID3D11Device*    device() const;
+    ID3D11DeviceContext* context() const;   // immediate context（Qt Quick・D3D11FrameSync と共用）
     ID3D11Texture2D* canvas() const;
     QSize            size() const;
     int              bits() const;           // 10 / 8

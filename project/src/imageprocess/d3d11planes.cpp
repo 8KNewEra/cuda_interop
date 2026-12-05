@@ -110,10 +110,18 @@ bool D3D11Planes::create(int cudaDevice, int w, int h, bool rgba16, bool bindUav
 
 void D3D11Planes::release()
 {
+    bool released = false;
     for (Plane& p : planes_) {
         if (p.mip) cudaFreeMipmappedArray(p.mip);
         if (p.mem) cudaDestroyExternalMemory(p.mem);
-        if (p.tex) p.tex->Release();
+        if (p.tex) { p.tex->Release(); released = true; }
         p = Plane{};
+    }
+    // D3D11 は Release したテクスチャの実体を、そのデバイスの immediate context が Flush するまで残す（遅延破棄）。
+    //   このデバイスは描画に使わず Flush されないので、ここで Flush しないとファイルを開き直すたびに VRAM が残る
+    if (released && dev_) {
+        ID3D11DeviceContext* ctx = nullptr;
+        dev_->GetImmediateContext(&ctx);
+        if (ctx) { ctx->Flush(); ctx->Release(); }
     }
 }

@@ -13,6 +13,22 @@
 > 表のコマが映している範囲から読み替えて貼る。処理の GPU の時刻（CSV の proc_*、gpuWorkMs）は GL のタイムスタンプではなく、
 > 変換の終わりの CPU コールバックの時刻に、そこから処理・ヒストグラム・表示の終わりまでの CUDA のイベントの間隔を足したもの
 > （処理の終わりにコールバックを置くとストリームが止まるため）。
+>
+> **2-2（表示の D3D11 化）**: 画面の描画は GL をやめ、Qt Quick を D3D11 で描く（`QQuickGraphicsDevice::fromDeviceAndContext` で
+> swapchain のデバイスと immediate context を渡し、canvas を `QQuickRenderTarget::fromD3D11Texture` で描く先にする。
+> GL ⇔ D3D11 の受け渡し `GlDxInterop` は無くした）。
+> - 組のテクスチャは swapchain と同じ D3D11 のデバイスの R16G16B16A16_FLOAT（RENDER_TARGET 付き）を CUDA に取り込んだもの
+>   （`DisplayTexture`。surface は作ったまま持つ。表示の縮小 `display_view.cu` は半精度で書く）。VideoItem は QRhiTexture で包んで貼る
+>   （`QSGD3D11Texture::fromNative` は RGBA8 としてしか包めない）。表を入れ替えるのは VideoItem だけ（HistogramItem は入れ替えない）。
+> - 順番は `D3D11FrameSync` の共有フェンス 2 本（`ID3D11Device5::CreateFence` を CUDA に取り込む。GPU の上で待つ。CPU は完了値を読むだけ）:
+>   wrote（engine が組を書き終えたら CUDA が進める。描画は表のコマの値を `ID3D11DeviceContext4::Wait` で待ってから貼る。
+>   vsync オンで処理が終わったかの判定もこの完了値）、drawn（描画のたびに進める。engine の CUDA は次のコマの仕事の前と、
+>   表から外した組に書く前にその値を待つ）。以前の `DrawOrderFence`（D3D12 のフェンス）・`DrawDoneWaiter`・GLsync・
+>   GL の名前の遅延削除（retireGl）と、CPU が描画の終わりを待つ経路（CUDA_VIEWER_DRAW_ORDER=cpu）は無くした。
+> - 描画の GPU の時間（renderGpuMs・CSV の rnd_*）は D3D11 の timestamp クエリの間隔と、drawn の完了を待つ専用のスレッドが
+>   記録した終わりの時刻から出す（始まり = 終わり − 間隔）。
+> - 表示用の GPU は、メインのモニターをつないでいる DXGI のアダプタと同じ LUID の CUDA のデバイス（GL の文脈から探すのをやめた）。
+>   swapchain もそのアダプタに作る。engine の GL の文脈は、GL 版の処理パスと比べるとき・CUDA_VIEWER_FRAMES=gl のときだけ作る。
 
 ## 0. 全体の流れとファイル
 
@@ -26,7 +42,7 @@
 | ファイル | 役割 |
 |---|---|
 | `src/qmlui/presenthost.*` | 見える窓、いつ描いて Present するか（1 章） |
-| `src/qmlui/dxgiswapchain.*` / `gldxinterop.*` / `quickinputforwarder.*` | スワップチェーン・GL ⇔ D3D11・入力の受け渡し |
+| `src/qmlui/dxgiswapchain.*` / `d3d11framesync.*` / `displaytexture.*` / `quickinputforwarder.*` | スワップチェーン・描画と CUDA の順番（共有フェンス）・組のテクスチャ・入力の受け渡し |
 | `src/qmlui/vblankclock.*` | ウィンドウのモニターの vblank の時刻と周期、拍 |
 | `src/qmlui/draworderfence.*` / `drawdonewaiter.*` | 描画と次のコマの処理の順番（GPU で / CPU で） |
 | `src/qmlui/videoengine.cpp` | upload・処理・拍・描画の前後・画面に出たコマの計測 |

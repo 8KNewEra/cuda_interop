@@ -10,6 +10,7 @@
 //   読むのは texture object（点で読む・端は伸ばす）。全解像度を 1 回なめる程度の読み出しで済む
 // ==============================================================
 #include "display_view.h"
+#include <cuda_fp16.h>
 
 namespace dispgpu {
 namespace {
@@ -18,6 +19,14 @@ struct F3 { float r, g, b; };
 
 __device__ __forceinline__ float clamp01(float v) { return fminf(fmaxf(v, 0.0f), 1.0f); }
 __device__ __forceinline__ int   clampi(int v, int lo, int hi) { return min(max(v, lo), hi); }
+
+// 出力 1 画素（RGBA16F。半精度は 0〜1 で 11bit 相当なので 10bit の表示にも足りる）
+__device__ __forceinline__ void put(const ViewArgs& a, int ox, int oy, float r, float g, float b)
+{
+    surf2Dwrite(make_ushort4(__half_as_ushort(__float2half_rn(clamp01(r))), __half_as_ushort(__float2half_rn(clamp01(g))),
+                             __half_as_ushort(__float2half_rn(clamp01(b))), __half_as_ushort(__float2half_rn(1.0f))),
+                a.out, ox * int(sizeof(ushort4)), oy);
+}
 
 template <typename P> __device__ __forceinline__ F3 fetch(cudaTextureObject_t t, int x, int y);
 template <> __device__ __forceinline__ F3 fetch<uchar4>(cudaTextureObject_t t, int x, int y)
@@ -101,7 +110,7 @@ __device__ void viewBody(const ViewArgs& a)
         const float cut  = a.comparePos * float(a.compareDir == 0 ? a.srcW : a.srcH);
         const float half = 0.5f * fmaxf(a.compareLineW, a.compareDir == 0 ? stepX : stepY);
         if (fabsf(d - cut) <= half) {
-            surf2Dwrite(make_ushort4(65535, 65535, 65535, 65535), a.out, ox * int(sizeof(ushort4)), oy);
+            put(a, ox, oy, 1.0f, 1.0f, 1.0f);
             return;
         }
         useOrig = d < cut;
@@ -144,16 +153,13 @@ __device__ void viewBody(const ViewArgs& a)
         }
     }
 
-    surf2Dwrite(make_ushort4((unsigned short)__float2uint_rn(clamp01(c.r) * 65535.0f),
-                             (unsigned short)__float2uint_rn(clamp01(c.g) * 65535.0f),
-                             (unsigned short)__float2uint_rn(clamp01(c.b) * 65535.0f), 65535),
-                a.out, ox * int(sizeof(ushort4)), oy);
+    put(a, ox, oy, c.r, c.g, c.b);
 }
 
 } // namespace
 } // namespace dispgpu
 
-// 8bit 経路（処理後・処理前が RGBA8）/ 10bit 経路（RGBA16）。出力はどちらも RGBA16
+// 8bit 経路（処理後・処理前が RGBA8）/ 10bit 経路（RGBA16）。出力はどちらも RGBA16F
 extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
 display_view_rgba8_kernel(dispgpu::ViewArgs a)  { dispgpu::viewBody<uchar4>(a); }
 

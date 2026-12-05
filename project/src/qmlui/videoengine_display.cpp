@@ -69,18 +69,19 @@ void VideoEngine::updateDisplayCap(const QSize& atLeast)
     }
     if (cap.width() <= 0 || cap.height() <= 0) cap = QSize(3840, 2160);   // 画面が取れないとき
     if (cap == displayCap_) return;
-    RENDER_LOG << QString("[VideoEngine] 組のテクスチャ（表示の大きさ）: %1x%2 RGBA16（%3 MB）")
-                          .arg(cap.width()).arg(cap.height()).arg(slotBytes(cap) / 1e6, 0, 'f', 0);
+    RENDER_LOG << QString("[VideoEngine] 組のテクスチャ（表示の大きさ）: %1x%2 RGBA16F（%3 MB）")
+                          .arg(cap.width()).arg(cap.height()).arg(DisplayTexture::bytes(cap) / 1e6, 0, 'f', 0);
     displayCap_ = cap;
 }
 
 // 処理後 → 裏の組のテクスチャ（表示用の縮小と表示ツール。cuda_kernels/display_view.cu）
-//   組のテクスチャは map / unmap で CUDA に渡す（map の後の CUDA は、waitBackFree で待たせた描画の読み終わりの後。
-//   unmap の後の GL（frameFence）は書き終わりの後）
+//   組のテクスチャは作ったときの surface で書く。書く前に、描画がこの組を読み終えるのを GPU で待つ（backFreeAfter_）。
+//   書き終えた合図は commitBack が付ける（描画はそれを待ってから貼る）
 bool VideoEngine::renderDisplay()
 {
     back_.used = QSize();
-    if (!back_.tex || !back_.res || !frames_.valid()) return false;
+    if (!back_.tex.valid() || !frames_.valid()) return false;
+    const QSize texSize = back_.tex.size;
 
     // 映す範囲と大きさ。頼まれていなければ（VideoItem がまだ無い）全体を組のテクスチャに収める
     const QRectF whole(0, 0, width_, height_);
@@ -88,17 +89,17 @@ bool VideoEngine::renderDisplay()
     QSize  out = view_.outPx;
     if (src.isEmpty() || out.isEmpty()) {
         src = whole;
-        const double k = std::min({1.0, double(back_.texSize.width()) / width_, double(back_.texSize.height()) / height_});
+        const double k = std::min({1.0, double(texSize.width()) / width_, double(texSize.height()) / height_});
         out = QSize(std::max(1, int(width_ * k)), std::max(1, int(height_ * k)));
     }
-    out = out.boundedTo(back_.texSize);   // 組のテクスチャを広げる前の組（次に回ってきたら作り直す）
+    out = out.boundedTo(texSize);   // 組のテクスチャを広げる前の組（次に回ってきたら作り直す）
     if (out.isEmpty()) return false;
     renderedView_ = view_;
 
     // 拡大表示（映す範囲が画像より狭い向き）は外側も余分に描く（kOverscan）。倍率は変えず、余白は出力の整数画素
     {
         const double px = out.width() / src.width(), py = out.height() / src.height();
-        const int roomW = back_.texSize.width() - out.width(), roomH = back_.texSize.height() - out.height();
+        const int roomW = texSize.width() - out.width(), roomH = texSize.height() - out.height();
         const int l = overscanPx(out.width() * kOverscan, src.left(), px, roomW / 2);
         const int r = overscanPx(out.width() * kOverscan, width_ - src.right(), px, roomW - l);
         const int t = overscanPx(out.height() * kOverscan, src.top(), py, roomH / 2);
@@ -107,71 +108,59 @@ bool VideoEngine::renderDisplay()
         out = QSize(out.width() + l + r, out.height() + t + b);
     }
 
-    if (!CUDA_OK(cudaGraphicsMapResources(1, &back_.res, interop_stream))) return false;
-    bool ok = false;
-    cudaArray_t arr = nullptr;
-    const int si = dispSurfRetire_.acquire();
-    if (CUDA_OK(cudaGraphicsSubResourceGetMappedArray(&arr, back_.res, 0, 0))) {
-        cudaResourceDesc rd = {};
-        rd.resType = cudaResourceTypeArray;
-        rd.res.array.array = arr;
-        cudaSurfaceObject_t surf = 0;
-        if (CUDA_OK(cudaCreateSurfaceObject(&surf, &rd))) {
-            dispSurfRetire_.store(si, surf);   // surface は「この map で得た array」から毎回作り、ストリームが使い終えてから消す
+    // 描画がこの組（前に表だったコマ）を読み終えるのを GPU で待ってから書く
+    waitDrawn(backFreeAfter_);
+    backFreeAfter_ = 0;
 
-            dispgpu::ViewArgs a;
-            a.proc = procPlane().tex;
-            a.orig = frames_.in().tex;
-            a.procLinear = procPlane().texLinear;
-            a.origLinear = frames_.in().texLinear;
-            a.srcW = width_;
-            a.srcH = height_;
-            a.sx = float(src.x()); a.sy = float(src.y()); a.sw = float(src.width()); a.sh = float(src.height());
-            a.out  = surf;
-            a.outW = out.width();
-            a.outH = out.height();
-            a.nearest = out.width() / src.width() >= 1.5 ? 1 : 0;
-            static const int taps = viewTapsFromEnv();
-            a.maxTaps = taps;   // 元の 1 画素が画面の 1.5px 以上は最近傍（以前の Nearest と同じ）
+    dispgpu::ViewArgs a;
+    a.proc = procPlane().tex;
+    a.orig = frames_.in().tex;
+    a.procLinear = procPlane().texLinear;
+    a.origLinear = frames_.in().texLinear;
+    a.srcW = width_;
+    a.srcH = height_;
+    a.sx = float(src.x()); a.sy = float(src.y()); a.sw = float(src.width()); a.sh = float(src.height());
+    a.out  = back_.tex.surf;
+    a.outW = out.width();
+    a.outH = out.height();
+    a.nearest = out.width() / src.width() >= 1.5 ? 1 : 0;
+    static const int taps = viewTapsFromEnv();
+    a.maxTaps = taps;   // 元の 1 画素が画面の 1.5px 以上は最近傍（以前の Nearest と同じ）
 
-            // 表示ツール（長さは元画像の画素。以前の表示専用パスと同じ値）
-            const AppSettings& g = g_AppSettings;
-            a.compareOn    = g.compareEnabled ? 1 : 0;
-            a.compareDir   = std::clamp(g.compare_dir, 0, 1);
-            a.comparePos   = std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;
-            a.compareLineW = std::max(2.0f, height_ / 540.0f);          // 8K で 8px
-            a.channel      = g.channelEnabled ? std::clamp(g.channel_mode, 0, 3) : -1;
-            a.zebraOn      = (g.zebraEnabled && (g.zebra_high_on || g.zebra_low_on)) ? 1 : 0;
-            a.zebraHighOn  = g.zebra_high_on ? 1 : 0;
-            a.zebraHigh    = std::clamp(g.zebra_high_level, 0, 100) / 100.0f;
-            a.zebraLowOn   = g.zebra_low_on ? 1 : 0;
-            a.zebraLow     = std::clamp(g.zebra_low_level, 0, 100) / 100.0f;
-            a.zebraPeriod  = std::max(8.0f, height_ / 108.0f);          // 縞の幅は映像の高さに比例（8K で約 40px）
-            // タイル境界の段差（タイル分割された動画のときだけ）
-            const int tileCols = std::max(1, VideoInfo.width_scale), tileRows = std::max(1, VideoInfo.height_scale);
-            a.seamOn = (g.seamEnabled && g.seam_highlight && tileCols * tileRows > 1
-                        && width_ % tileCols == 0 && height_ % tileRows == 0) ? 1 : 0;
-            a.tileCols = tileCols;
-            a.tileRows = tileRows;
-            a.tileW    = width_ / tileCols;
-            a.tileH    = height_ / tileRows;
-            a.seamThr  = std::clamp(g.seam_threshold, 1, 64) / 255.0f;
-            a.seamBand = std::max(3, height_ / 360);                    // 8K で ±12px
-            // 強調の色（QML の Theme.seamColors と同じ順）
-            static const float kSeamColors[][3] = {
-                {0.31f, 0.82f, 0.77f}, {1.00f, 0.10f, 0.90f}, {1.00f, 0.23f, 0.19f},
-                {0.20f, 0.78f, 0.35f}, {1.00f, 0.84f, 0.04f}, {1.00f, 1.00f, 1.00f},
-            };
-            const float* sc = kSeamColors[std::clamp(g.seam_highlight_color, 0, 5)];
-            for (int c = 0; c < 3; ++c) a.seamColor[c] = sc[c];
+    // 表示ツール（長さは元画像の画素。以前の表示専用パスと同じ値）
+    const AppSettings& g = g_AppSettings;
+    a.compareOn    = g.compareEnabled ? 1 : 0;
+    a.compareDir   = std::clamp(g.compare_dir, 0, 1);
+    a.comparePos   = std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;
+    a.compareLineW = std::max(2.0f, height_ / 540.0f);          // 8K で 8px
+    a.channel      = g.channelEnabled ? std::clamp(g.channel_mode, 0, 3) : -1;
+    a.zebraOn      = (g.zebraEnabled && (g.zebra_high_on || g.zebra_low_on)) ? 1 : 0;
+    a.zebraHighOn  = g.zebra_high_on ? 1 : 0;
+    a.zebraHigh    = std::clamp(g.zebra_high_level, 0, 100) / 100.0f;
+    a.zebraLowOn   = g.zebra_low_on ? 1 : 0;
+    a.zebraLow     = std::clamp(g.zebra_low_level, 0, 100) / 100.0f;
+    a.zebraPeriod  = std::max(8.0f, height_ / 108.0f);          // 縞の幅は映像の高さに比例（8K で約 40px）
+    // タイル境界の段差（タイル分割された動画のときだけ）
+    const int tileCols = std::max(1, VideoInfo.width_scale), tileRows = std::max(1, VideoInfo.height_scale);
+    a.seamOn = (g.seamEnabled && g.seam_highlight && tileCols * tileRows > 1
+                && width_ % tileCols == 0 && height_ % tileRows == 0) ? 1 : 0;
+    a.tileCols = tileCols;
+    a.tileRows = tileRows;
+    a.tileW    = width_ / tileCols;
+    a.tileH    = height_ / tileRows;
+    a.seamThr  = std::clamp(g.seam_threshold, 1, 64) / 255.0f;
+    a.seamBand = std::max(3, height_ / 360);                    // 8K で ±12px
+    // 強調の色（QML の Theme.seamColors と同じ順）
+    static const float kSeamColors[][3] = {
+        {0.31f, 0.82f, 0.77f}, {1.00f, 0.10f, 0.90f}, {1.00f, 0.23f, 0.19f},
+        {0.20f, 0.78f, 0.35f}, {1.00f, 0.84f, 0.04f}, {1.00f, 1.00f, 1.00f},
+    };
+    const float* sc = kSeamColors[std::clamp(g.seam_highlight_color, 0, 5)];
+    for (int c = 0; c < 3; ++c) a.seamColor[c] = sc[c];
 
-            perf_.displayCudaBegin(interop_stream);
-            ok = CUDA_IMG_Proc->display_view(a, rgba16_, interop_stream);
-            perf_.displayCudaEnd(interop_stream);
-        }
-    }
-    dispSurfRetire_.retire(si, interop_stream);
-    ok = CUDA_OK(cudaGraphicsUnmapResources(1, &back_.res, interop_stream)) && ok;
+    perf_.displayCudaBegin(interop_stream);
+    const bool ok = CUDA_IMG_Proc->display_view(a, rgba16_, interop_stream);
+    perf_.displayCudaEnd(interop_stream);
     if (ok) {
         back_.used = out;
         back_.view = src;
@@ -202,10 +191,8 @@ void VideoEngine::redisplay()
         retryLater(2);
         return;
     }
-    if (!makeCurrent()) return;
-    collectRetiredGl();
+    if (!glCurrent()) return;
     if (!acquireBack()) { retryLater(2); return; }
-    waitBackFree();
 
     // 処理後は変わっていない（最後に処理したコマ）。ヒストグラムは組ごとに持つので積み直す
     back_.histSeq = 0;

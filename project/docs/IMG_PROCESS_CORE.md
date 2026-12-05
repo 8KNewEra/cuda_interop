@@ -12,7 +12,8 @@ QML 版（`--qml`）の `VideoEngine` を中心に書く（Widgets 版 `GLWidget
 >   線形補間の読み 1 回 = 2×2 画素の平均。以前の GL の画面描画と同じ。CUDA_VIEWER_VIEW_TAPS=2〜4 で縦横の読みを増やせる。
 >   全画素の面積平均は 16K で 3ms 余り、読み 2×2 でも帯域を取り合って 240fps に届かなかった）。
 >   1 画素が画面の 1.5px 以上の拡大は最近傍）し、表示ツール（比較 → チャンネル → ゼブラ → タイル境界。式は旧 zebra.frag と同じ）を
->   かけて、組のテクスチャ（表示の大きさ、RGBA16）へ書く（`videoengine_display.cpp`）。
+>   かけて、組のテクスチャ（表示の大きさ。2-2 から D3D11 の RGBA16F で、半精度で書く。`RENDER_CORE.md` 冒頭）へ書く
+>   （`videoengine_display.cpp`）。
 > - ヒストグラム: 全解像度の処理後から CUDA で集計（`histogram_8bit.cu` / `histogram_10bit.cu`）→ 組ごとのピン留めメモリ →
 >   表に入ったコマの度数から HistogramItem が線を描き、統計（histStats）もそのコマのもの。
 > - 画像保存・エンコード・スポイトは全解像度の array から読む（上の行が 0 行目なので反転しない）。

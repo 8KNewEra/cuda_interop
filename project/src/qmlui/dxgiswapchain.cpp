@@ -79,7 +79,7 @@ bool DxgiSwapChain::create(void* hwndPtr, quint64 adapterLuid, bool tenBit, bool
         LUID luid{};
         std::memcpy(&luid, &adapterLuid, sizeof(luid));
         f4->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
-        d_->adapterChoice = QStringLiteral("GL と同じ GPU");
+        d_->adapterChoice = QStringLiteral("engine の CUDA と同じ GPU");
     }
     if (!adapter) {
         adapter = adapterOfWindow(f4.Get(), hwnd);
@@ -220,6 +220,7 @@ unsigned DxgiSwapChain::lastPresentCount() const
 void*            DxgiSwapChain::waitableHandle() const { return d_->waitable; }
 ID3D11Device*    DxgiSwapChain::device() const         { return d_->dev.Get(); }
 ID3D11Texture2D* DxgiSwapChain::canvas() const         { return d_->canvas.Get(); }
+ID3D11DeviceContext* DxgiSwapChain::context() const    { return d_->ctx.Get(); }
 QSize            DxgiSwapChain::size() const           { return d_->size; }
 int              DxgiSwapChain::bits() const           { return d_->fmt == DXGI_FORMAT_R8G8B8A8_UNORM ? 8 : 10; }
 bool             DxgiSwapChain::tearing() const        { return d_->tearing; }

@@ -3,17 +3,16 @@
 
 // ==============================================================
 // PresentHost（Qt Quick 版 UI の表示の窓。Windows のみ）
-//   見える窓を持ち、Qt Quick の UI（映像を含む）を 1 枚ずつ描いて自前のスワップチェーンで出す。いつ描くかを決める。
-//   部品: DxgiSwapChain（D3D11・待ち行列 1 枚・待機ハンドル）、GlDxInterop（canvas を GL で使う）、
-//   DrawOrderFence（描画と処理の順番）、QuickInputForwarder（入力）、QQuickRenderControl（見えない窓を描く）、
+//   見える窓を持ち、Qt Quick の UI（映像を含む）を 1 枚ずつ D3D11 で描いて自前のスワップチェーンで出す。いつ描くかを決める。
+//   部品: DxgiSwapChain（D3D11・待ち行列 1 枚・待機ハンドル）、D3D11FrameSync（描画と engine の CUDA の順番。共有フェンス）、
+//   QuickInputForwarder（入力）、QQuickRenderControl（見えない窓を swapchain と同じ D3D11 のデバイスで描く）、
 //   PresentTimeline（表示の統計）、PresentTrace（診断）。
 //   1 枚の流れ（GUI スレッド）: 合図 → polish → beginFrame → sync → render → endFrame → Present。GUI スレッドは待たない。
 //   理由・経緯は docs/RENDER_CORE.md 1.1
 // ==============================================================
 
 #include "src/qmlui/dxgiswapchain.h"
-#include "src/qmlui/gldxinterop.h"
-#include "src/qmlui/draworderfence.h"
+#include "src/qmlui/d3d11framesync.h"
 #include "src/qmlui/presenttimeline.h"
 #include "src/qmlui/presenttrace.h"
 
@@ -21,8 +20,6 @@
 #include <QPointer>
 #include <QSize>
 
-class QOpenGLContext;
-class QOffscreenSurface;
 class QQuickRenderControl;
 class QQuickWindow;
 class QQuickItem;
@@ -36,7 +33,8 @@ public:
     explicit PresentHost(QWindow* parent = nullptr);
     ~PresentHost() override;
 
-    // GL・スワップチェーン・GL との受け渡し・見えない QQuickWindow を作る（QML を読む前に 1 回）。失敗したら false
+    // スワップチェーン・engine との順番のフェンス・見えない QQuickWindow を作る（QML を読む前に 1 回。engine の初期化の後）。
+    //   失敗したら false
     bool initialize(QString* error);
     // 終わる前に（QML のルートを消す前に）呼ぶ
     void shutdown();
@@ -57,7 +55,6 @@ protected:
 
 private:
     // ---- 作る ----
-    bool createGl(QString* error);
     bool createQuick(QString* error);
     void startSlotNotifier();
 
@@ -82,12 +79,9 @@ private:
     void noteWant();                            // 描くものができた（wantAtNs_）
 
     DxgiSwapChain        swapChain_;
-    GlDxInterop          interop_;
-    DrawOrderFence       drawOrder_;   // 描画と次のコマの処理の順番を GPU で決める（描画の後に合図。VideoEngine::upload が待つ）
+    D3D11FrameSync       frameSync_;   // 描画と engine の CUDA の順番（描画の後に合図・engine が書き終えた合図を描画が待つ）
     PresentTimeline      timeline_;
     PresentTrace         trace_;
-    QOpenGLContext*      ctx_ = nullptr;
-    QOffscreenSurface*   surface_ = nullptr;
     QQuickRenderControl* rc_ = nullptr;
     QQuickWindow*        qw_ = nullptr;
     QPointer<QQuickItem> root_;

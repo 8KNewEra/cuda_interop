@@ -4,9 +4,6 @@
 #include "src/main/__global__.h"
 #include "src/main/renderdebug.h"
 
-#include <QOpenGLContext>
-#include <QOpenGLFunctions>
-#include <QOffscreenSurface>
 #include <QQuickRenderControl>
 #include <QQuickRenderTarget>
 #include <QQuickGraphicsDevice>
@@ -24,8 +21,8 @@
 #include <windows.h>
 
 namespace {
-constexpr unsigned kGL_RGB10_A2 = 0x8059;
-constexpr unsigned kGL_RGBA8    = 0x8058;
+constexpr unsigned kDXGI_R10G10B10A2_UNORM = 24;   // DXGI_FORMAT（canvas の形式。QQuickRenderTarget に渡す）
+constexpr unsigned kDXGI_R8G8B8A8_UNORM    = 28;
 constexpr int      kWatchdogMs  = 250;
 
 // 見えない QQuickWindow の「本当の窓」を PresentHost にする。
@@ -67,7 +64,7 @@ private:
 PresentHost::PresentHost(QWindow* parent)
     : QWindow(parent)
 {
-    // GL の画素形式を付けない素の窓（DXGI のフリップ型スワップチェーンを載せる）
+    // 素の窓（DXGI のフリップ型スワップチェーンを載せる）
     setSurfaceType(QSurface::Direct3DSurface);
 }
 
@@ -76,74 +73,48 @@ PresentHost::~PresentHost()
     shutdown();
     delete slotNotifier_;   // 待機ハンドル（swapChain_ が持つ）を閉じる前に
     slotNotifier_ = nullptr;
-    if (ctx_ && surface_) ctx_->makeCurrent(surface_);
     delete rc_;  rc_ = nullptr;
     delete qw_;  qw_ = nullptr;
-    if (VideoEngine* eng = VideoEngine::instance()) eng->detachDrawOrder();   // engine が読み込んだフェンスを先に外す
-    drawOrder_.destroy(ctx_);   // GL の文脈がカレントのうちに
-    interop_.close();       // GL の文脈がカレントのうちに
-    if (ctx_) ctx_->doneCurrent();
-    delete surface_; surface_ = nullptr;
-    delete ctx_;     ctx_ = nullptr;
+    if (VideoEngine* eng = VideoEngine::instance()) eng->detachDisplay();   // engine の CUDA の仕事を終え、組を放してから
+    frameSync_.destroy();
 }
 
 bool PresentHost::initialize(QString* error)
 {
-    if (!createGl(error)) return false;
-
+    VideoEngine* eng = VideoEngine::instance();
     create();   // HWND
     const bool tenBit = qgetenv("CUDA_VIEWER_DISPLAY_BITS") != "8";   // 8 で従来どおり 8bit（問題が出たとき用）
-    if (!swapChain_.create(reinterpret_cast<void*>(winId()), GlDxInterop::glAdapterLuid(ctx_), tenBit,
+    // engine の CUDA と同じ GPU で作る（組のテクスチャ・フェンスを共有する）
+    if (!swapChain_.create(reinterpret_cast<void*>(winId()), eng ? eng->displayAdapterLuid() : 0, tenBit,
                            g_vsync_swap_interval > 0, pixelSize(), error))
         return false;
-    if (!interop_.open(ctx_, swapChain_.device(), error)) return false;
-    // 描画と次のコマの処理の順番を GPU で決める（DrawOrderFence）。検証用: CUDA_VIEWER_DRAW_ORDER=cpu で CPU が描画の終わりを待つ
-    if (qgetenv("CUDA_VIEWER_DRAW_ORDER") == "cpu") {
-        RENDER_LOG << "[present] 描画の順番: CPU が描画の終わりを待つ（CUDA_VIEWER_DRAW_ORDER=cpu）";
-    } else {
-        QString why;
-        if (drawOrder_.create(ctx_, GlDxInterop::glAdapterLuid(ctx_), &why)) {
-            if (VideoEngine* eng = VideoEngine::instance()) eng->attachDrawOrder(&drawOrder_);   // 結果は engine がログに出す
-        } else {
-            qWarning().noquote() << "[present] 描画の順番を GPU で決められない（CPU が描画の終わりを待つ）:" << why;
-        }
+    // 描画と engine の CUDA の順番（共有フェンス 2 本。CUDA に読み込めなければ表示できない）
+    QString why;
+    if (!frameSync_.create(swapChain_.device(), swapChain_.context(), &why)) {
+        if (error) *error = "描画と CUDA の順番のフェンスを作れない: " + why;
+        return false;
     }
+    if (eng) eng->attachDisplay(&frameSync_);
+    trace_.setFrameSync(&frameSync_);
     if (!createQuick(error)) return false;
     if (!syncTargetSize()) { if (error) *error = "描く先のテクスチャを作れない"; return false; }
     startSlotNotifier();
 
     ready_ = true;
-    RENDER_LOG << QString("[present] 自前の表示: DXGI フリップ（%1bit、待ち行列 1 枚、vsync %2%3）。D3D11: %4（%5）/ GL: %6")
+    RENDER_LOG << QString("[present] 自前の表示: DXGI フリップ（%1bit、待ち行列 1 枚、vsync %2%3）。D3D11: %4（%5）。Qt Quick も D3D11")
                           .arg(swapChain_.bits())
                           .arg(g_vsync_swap_interval > 0 ? "オン" : "オフ")
                           .arg(swapChain_.tearing() ? "・ティアリング可" : "")
-                          .arg(swapChain_.adapterName(), swapChain_.adapterChoice(),
-                               QString::fromLatin1(reinterpret_cast<const char*>(ctx_->functions()->glGetString(GL_RENDERER))));
+                          .arg(swapChain_.adapterName(), swapChain_.adapterChoice());
     return true;
 }
 
-// GL の文脈: engine と同じ既定フォーマットで、共有の文脈とつなぐ（engine のテクスチャをそのまま貼る）
-bool PresentHost::createGl(QString* error)
-{
-    ctx_ = new QOpenGLContext;
-    ctx_->setFormat(QSurfaceFormat::defaultFormat());
-    ctx_->setShareContext(QOpenGLContext::globalShareContext());
-    surface_ = new QOffscreenSurface;
-    if (ctx_->create()) {
-        surface_->setFormat(ctx_->format());
-        surface_->create();
-        if (ctx_->makeCurrent(surface_)) return true;
-    }
-    if (error) *error = "GL の文脈を作れない";
-    return false;
-}
-
-// 見えない QQuickWindow（QQuickRenderControl で GL に描く）
+// 見えない QQuickWindow（QQuickRenderControl で、swapchain と同じ D3D11 のデバイス・immediate context に描く）
 bool PresentHost::createQuick(QString* error)
 {
     rc_ = new HostRenderControl(this);
     qw_ = new HostQuickWindow(rc_, this);
-    qw_->setGraphicsDevice(QQuickGraphicsDevice::fromOpenGLContext(ctx_));
+    qw_->setGraphicsDevice(QQuickGraphicsDevice::fromDeviceAndContext(swapChain_.device(), swapChain_.context()));
     if (!rc_->initialize()) {
         if (error) *error = "QQuickRenderControl::initialize に失敗";
         return false;
@@ -175,7 +146,6 @@ void PresentHost::shutdown()
     ready_ = false;
     if (slotNotifier_) slotNotifier_->setEnabled(false);
     if (watchdog_) watchdog_->stop();
-    if (ctx_ && surface_) ctx_->makeCurrent(surface_);
     if (rc_) rc_->invalidate();
 }
 
@@ -266,10 +236,7 @@ void PresentHost::notifyEngineShown()
 {
     if (!presentOutstanding_) return;
     presentOutstanding_ = false;
-    if (VideoEngine* eng = VideoEngine::instance()) {
-        ctx_->makeCurrent(surface_);   // 描画の GPU の時刻のクエリはこの文脈で作っている
-        eng->onPresentShown(outstandingPresentId_, &timeline_);
-    }
+    if (VideoEngine* eng = VideoEngine::instance()) eng->onPresentShown(outstandingPresentId_, &timeline_);
 }
 
 // 表示の統計は「最後に画面に出た present」しか教えないので、取りこぼさないよう合図のたびと Present の直前に見る
@@ -277,7 +244,7 @@ void PresentHost::sampleDisplayStats()
 {
     const DxgiSwapChain::Stats s = swapChain_.stats();
     timeline_.noteStats(s);
-    if (trace_.enabled() && ctx_ && ctx_->makeCurrent(surface_)) trace_.noteStats(ctx_, s);
+    if (trace_.enabled()) trace_.noteStats(s);
 }
 
 // ==============================================================
@@ -294,8 +261,8 @@ void PresentHost::renderFrame()
     inRender_ = true;
     const qint64 t0 = mono_now_ns();
     sampleDisplayStats();
-    if (trace_.enabled() && ctx_->makeCurrent(surface_))   // 拍が頼んだ描画だけ、その拍から測る
-        trace_.beginDraw(ctx_, t0, kickPending_ ? kickTickVbNs_ : 0, kickPending_ ? kickTickRecvNs_ : 0,
+    if (trace_.enabled())   // 拍が頼んだ描画だけ、その拍から測る
+        trace_.beginDraw(t0, kickPending_ ? kickTickVbNs_ : 0, kickPending_ ? kickTickRecvNs_ : 0,
                          kickPending_ ? kickTickPostNs_ : 0, kickPending_ ? kickGui_ : GuiActivity::Blame{}, kickPending_ && kickWaitedSlot_);
     if (drawScene() && swapChain_.present()) {
         slotAvailable_ = false;
@@ -318,29 +285,29 @@ void PresentHost::renderFrame()
         if (eng) eng->notePresentIssued();   // 次のコマの処理はこの描画の後に積む
     } else {
         dirty_ = true;   // 次の機会にもう一度
-        if (trace_.enabled() && ctx_->makeCurrent(surface_)) trace_.abandon(ctx_);
+        if (trace_.enabled()) trace_.abandon();
     }
     inRender_ = false;
 }
 
-// Qt Quick を canvas へ描く。engine への知らせ（描画の前後）は QQuickWindow のシグナルで出る（qmlapp.cpp）
+// Qt Quick を canvas へ描く（swapchain と同じ immediate context。endFrame で描画のコマンドが出る）。
+//   描画の GPU の時間は endFrame の前後で測り（D3D11FrameSync::beginDraw / endDraw）、endDraw の合図の後に engine の
+//   次のコマの CUDA の仕事が GPU で動く（VideoEngine::noteDrawSubmitted）
 bool PresentHost::drawScene()
 {
-    if (!ctx_->makeCurrent(surface_)) return false;
+    const qint64 cpuBeginNs = mono_now_ns();
     rc_->polishItems();
     dirty_ = false;   // ここより後の変更は次の 1 枚
-    ctx_->makeCurrent(surface_);
-    if (!interop_.lock()) return false;
     rc_->beginFrame();
     rc_->sync();
     trace_.noteSynced();   // 診断: QML の変更をシーングラフへ写し終えた
     rc_->render();
+    frameSync_.beginDraw();
     rc_->endFrame();
-    ctx_->makeCurrent(surface_);
-    trace_.endDraw(ctx_);   // 診断: 描画のコマンドの終わり（endFrame で GL に出た後）
-    drawOrder_.signalAfterDraw();   // この描画の後に合図（次のコマの CUDA の仕事が GPU で待つ。VideoEngine::upload）
-    ctx_->functions()->glFlush();
-    return interop_.unlock();   // ここで D3D11 側に戻る（戻せなければ canvas を Present しない）
+    const quint64 drawn = frameSync_.endDraw();
+    trace_.endDraw(drawn);   // 診断: 描画のコマンドの終わり
+    if (VideoEngine* eng = VideoEngine::instance()) eng->noteDrawSubmitted(drawn, cpuBeginNs);
+    return drawn != 0;
 }
 
 // 窓の大きさ・DPI が変わったら canvas を作り直し、Qt Quick の描く先を差し替える
@@ -349,15 +316,12 @@ bool PresentHost::syncTargetSize()
     const QSize px = pixelSize();
     if (px.width() <= 0 || px.height() <= 0) return false;
     if (!sizeDirty_ && px == targetSize_) return true;
-    if (!ctx_->makeCurrent(surface_)) return false;
 
-    interop_.detach();
-    if (!swapChain_.resize(px) || !interop_.attach(swapChain_.canvas())) return false;
-
-    // GL は 0 行目を下として書き、D3D11 は 0 行目を上として出すので、上下を反転して描かせる
-    QQuickRenderTarget rt = QQuickRenderTarget::fromOpenGLTexture(
-        interop_.glTexture(), swapChain_.bits() == 8 ? kGL_RGBA8 : kGL_RGB10_A2, px);
-    rt.setMirrorVertically(true);
+    // 描く先を外してから作り直す（Qt Quick が古い canvas を持ったまま ResizeBuffers しない）
+    qw_->setRenderTarget(QQuickRenderTarget());
+    if (!swapChain_.resize(px)) return false;
+    QQuickRenderTarget rt = QQuickRenderTarget::fromD3D11Texture(
+        swapChain_.canvas(), swapChain_.bits() == 8 ? kDXGI_R8G8B8A8_UNORM : kDXGI_R10G10B10A2_UNORM, px);
     rt.setDevicePixelRatio(devicePixelRatio());
     qw_->setRenderTarget(rt);
     resizeScene();

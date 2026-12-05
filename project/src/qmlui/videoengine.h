@@ -6,7 +6,9 @@
 //   全解像度の画像は CUDA の array（FrameStore）に置き、処理もすべて CUDA。画面への描画と Present は PresentHost。
 //   1 コマの流れ: upload（デコード結果を変換して全解像度の入力へ）→ FBO_Rendering（処理パス → 全解像度の処理後、
 //     ヒストグラム、表示用の縮小と表示ツール → 表示の大きさの組のテクスチャ）→ 組の輪で表へ。
-//   画像保存・エンコード・スポイトは全解像度から読む。組（表示の大きさ）は GL のテクスチャで、Qt Quick と共有する
+//   画像保存・エンコード・スポイトは全解像度から読む。組（表示の大きさ）は表示の D3D11 のデバイス（PresentHost の
+//   swapchain と同じ）のテクスチャで、CUDA が書き Qt Quick が読む。順番は D3D11FrameSync の共有フェンス（GPU の上）。
+//   GL は使わない（GL 版の処理パスと比べるとき・CUDA_VIEWER_FRAMES=gl のときだけ engine の GL の文脈を作る）
 //   組の輪・GPU 上の順序（フェンス）・拍は docs/RENDER_CORE.md 1・6
 // ==============================================================
 
@@ -16,7 +18,8 @@
 #include "src/imageprocess/d3d11planes.h"  // その置き場を D3D11 のテクスチャにするとき
 #include "src/imageprocess/procparams.h"   // 処理パスの値（GL・CUDA 共用）
 #include "src/main/__global__.h"
-#include "src/main/glwidget.h"          // CudaObjRetireRing を共用する
+#include "src/main/glwidget.h"          // VideoFrame など（GLWidget と共用）
+#include "src/qmlui/displaytexture.h"  // 組のテクスチャ（D3D11 ＋ CUDA の surface）
 #include "cuda_kernels/histogram_10bit.h"   // HIST10_BINS
 #include "src/qmlui/perfmeter.h"       // 性能 HUD の計測
 #include "src/qmlui/recentsamples.h"   // 直近の測り値の百分位
@@ -43,9 +46,9 @@ class QFile;
 class QTextStream;
 class QQuickWindow;
 class PresentTimeline;
-class DrawDoneWaiter;
-class DrawOrderFence;
+class D3D11FrameSync;
 class GlReferenceProc;
+struct ID3D11Texture2D;
 
 class VideoEngine : public QObject, protected QOpenGLFunctions_4_5_Core
 {
@@ -58,8 +61,14 @@ public:
     // QML 側（VideoItem / HistogramItem）が参照する唯一のインスタンス
     static VideoEngine* instance() { return s_instance; }
 
-    // GL コンテキスト作成・CUDA ストリーム。GPU 情報の確定もここ。
+    // 表示用の GPU の決定（メインのモニターの GPU と同じ CUDA のデバイス）・CUDA ストリーム。GPU 情報の確定もここ。
     bool initialize();
+    // 表示用の GPU の DXGI のアダプタ（LUID。PresentHost が swapchain をここに作る。0 = 決められなかった）
+    quint64 displayAdapterLuid() const { return displayLuid_; }
+    // 表示の D3D11（PresentHost の swapchain のデバイスと順番のフェンス）をつなぐ。組のテクスチャはそのデバイスに作る。
+    //   detach は PresentHost が消える前に（CUDA の仕事を終えて組を全部消す）
+    void attachDisplay(D3D11FrameSync* sync);
+    void detachDisplay();
 
     // ---- デコード側からの入口 ----
     //   upload: 新しいコマ、rerender: 停止中の再描画
@@ -111,9 +120,10 @@ public:
     //   syncFront: 出してよく GPU の処理も終わった一番新しいコマを表に入れる。何回呼んでもよい（入れ替えは 1 回）
     bool    syncFront();
     bool    frontValid()       const { return front_.valid; }
-    // 表の組のテクスチャ（RGBA16、上の行が 0 行目）。左上の frontUsed() の範囲に、元画像の frontView() を映してある
-    GLuint  frontTexture()     const { return front_.tex; }
-    QSize   frontTexSize()     const { return front_.texSize; }
+    // 表の組のテクスチャ（D3D11、RGBA16F、上の行が 0 行目）。左上の frontUsed() の範囲に、元画像の frontView() を映してある
+    ID3D11Texture2D* frontTexture() const { return front_.tex.tex; }
+    QSize   frontTexSize()     const { return front_.tex.size; }
+    quint64 frontTexId()       const { return front_.tex.id; }   // 組のテクスチャを作るたびに違う番号（包み直すか）
     QSize   frontUsed()        const { return front_.used; }
     QRectF  frontView()        const { return front_.view; }
     // 表に出ているヒストグラム（R → G → B の順に nb 段ずつ）。表のコマの読み出しが終わっていればそのコマ、
@@ -121,27 +131,24 @@ public:
     //   key はコマが変わると変わる（描き直しの要否）。コマが変わったときに統計（histStats）も更新する。
     //   表のコマにヒストグラムが無ければ false
     bool    frontHistogram(const unsigned int*& bins, int& nb, quint64& key);
+    // 表のコマのヒストグラムの通し番号（frontHistogram の key と比べる。0 = 無し）
+    quint64 frontHistSeq() const { return front_.valid ? front_.histSeq : 0; }
     // 表のコマのヒストグラムをまだ読み出し中（frontHistogram は前のコマのものを返している）
     bool    frontHistPending() const { return front_.valid && front_.histSeq != 0 && front_.histSeq != shownHistKey_; }
 
-    // シーングラフのコンテキスト（PresentHost）がカレントの状態で呼ぶ
-    void waitFrameFence();            // engine の描画完了を GPU 側で待つ（sync）
+    // 描画の sync から（VideoItem）: 表のコマを engine が書き終えるのを、描画（D3D11）が GPU で待つ。表ごとに 1 回
+    void waitFrontWritten();
     // Present した絵が画面に入った（onPresentShown から）。画面に出たフレームの計測を onFrameShown へ渡す
     void recordShownFrame();
     // PresentHost から: Present した絵が画面に入った（待機ハンドルの合図）。timeline でどの vblank に出たかを判定する
     void onPresentShown(unsigned presentId, PresentTimeline* timeline);
     // 取りこぼしを表示の実績（PresentTimeline）で判定しているか（false = 表示の統計が取れない。Present の間隔から推測する）
     bool hasDisplayFeedback() const;
-    // この vblank の描画を Present した。その描画が終わったら（または積んだら）vblankDrawIssued
+    // この vblank の描画を Present した: 次のコマを積んでよい（vblankDrawIssued）。
+    //   順番は GPU が守る（次のコマの CUDA の仕事はこの描画の合図を待つ: upload）
     void notePresentIssued();
-    // 描画と次のコマの処理の順番を GPU で決める（DrawOrderFence を CUDA に読み込む。RENDER_CORE.md 1.3）。
-    //   読み込めなければ CPU が描画の終わりを待つ（DrawDoneWaiter）。detach は PresentHost が消える前に
-    void attachDrawOrder(DrawOrderFence* fence);
-    void detachDrawOrder();
-    // afterRendering（Present の直前）から: 描き終えたフェンスを張り、Present の時間の起点を記録する
-    void noteAfterRendering(QQuickWindow* w);
-    // QQuickWindow::beforeRendering から（計測: 描画が GPU で始まった時刻）
-    void noteBeforeRendering(QQuickWindow* w);
+    // 描画のコマンドを出した（PresentHost::drawScene）。drawn = その描画の合図の値、cpuBeginNs = 描き始めた時刻（計測）
+    void noteDrawSubmitted(quint64 drawn, qint64 cpuBeginNs);
 
     // ---- 表示の計測（画面に出たコマ。性能 HUD と CSV）----
     //   sync で表に入れたコマを、その後の Present が画面に入ったときに「出た」と数える（onFrameShown）
@@ -155,7 +162,7 @@ public:
     // 次のコマを upload してはいけない: この拍の描画がまだ積まれていない・終わっていない、
     //   または処理済みでまだ描いていないコマがある（RENDER_CORE.md 2.2）
     bool   drawPending() const { return awaitingPresent_ || (heartbeat_ && !ready_.empty()); }
-    bool   backFree() const { return back_.tex != 0 || !spare_.empty() || slotsMade_ < ringSize_; }
+    bool   backFree() const { return back_.tex.valid() || !spare_.empty() || slotsMade_ < ringSize_; }
     // 今のファイルの組の数を決め、その数だけ作り終えた
     bool   ringComplete() const { return ringDecided_ && slotsMade_ >= ringSize_; }
     // 計測（診断）: 表示側が持っているメモリ（例「全解像度 2.26 GB ＋ 組 4 個 × 0.07 GB = 0.27 GB・消す待ち 0.00 GB」）
@@ -245,8 +252,12 @@ signals:
 private:
     static VideoEngine* s_instance;
 
-    bool makeCurrent();
-    void doneCurrent();
+    // engine の GL の文脈（GL 版の処理パスと比べるとき・CUDA_VIEWER_FRAMES=gl のときだけ作る: needsGl）。
+    //   glCurrent: 作ってあれば current にする（作れていなければ false）。作っていなければ何もせず true
+    bool needsGl() const;
+    bool createGl();
+    bool glCurrent();
+    void glDoneCurrent();
 
     void FBO_Rendering(const VideoFrame& Frame);
     void encodeFrame(const VideoFrame& Frame);   // 全解像度の処理後をエンコーダへ
@@ -326,12 +337,20 @@ private:
     quint64 shownHistKey_ = 0;            // その通し番号（0 = 無し）
 
     void queryCudaGPUs();
-    void getCudaDeviceIDFromOpenGL();
+    void selectDisplayGpu();          // 表示用の GPU（メインのモニターの GPU）と同じ CUDA のデバイスにする（displayLuid_）
+    quint64 displayLuid_ = 0;
 
-    void waitBackFree();              // 自分のコンテキストで backFreeFence_ を待つ（裏に書く前）
-    GLsync makeFrameFence();          // 書き終えたコマのフェンス（他のコンテキストが待てるよう flush する）
-    void retireGl(GLuint tex, GLuint fb, qint64 bytes = 0);   // 描画が貼っているかもしれない GL の名前は後で消す
-    void collectRetiredGl();                         // 表から外れ、sync を 2 回過ぎたものを消す
+    // ---- 表示の D3D11 との順番（D3D11FrameSync。PresentHost のもの）----
+    D3D11FrameSync* sync_ = nullptr;
+    quint64 backFreeAfter_ = 0;       // 裏の組を描画が読み終える描画の値（書く前に CUDA が待つ: renderDisplay。0 = 待たない）
+    quint64 drawnWaited_ = 0;         // 変換のストリームがもう待った描画の値（同じ値を重ねて待たない）
+    quint64 frontWrote_ = 0;          // 表のコマを engine が書き終えた合図の値（描画が待つ: waitFrontWritten）
+    bool    frontWaited_ = false;
+    quint64 lastDraw_ = 0;            // 最後に出した描画の値（noteDrawSubmitted。計測は画面に入ったときに読む）
+    qint64  drawCpuBeginNs_ = -1;     // その描画を始めた時刻（計測。CSV の rnd_q_ms）
+    void    waitDrawn(quint64 v);     // 変換のストリームのこの後の仕事を、描画 v が GPU で終わるまで待たせる
+    void    destroyAllSlots();        // 組を全部消す（detachDisplay・破棄）
+
     void kickPresent();                              // 待っているコマを sync に拾わせる（GUI スレッド）
     void onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs); // vblank の拍（自前の表示。VblankClock から GUI スレッドへ）
     bool frameDue();                                 // 次の描画で表に入るコマがある（出してよい sync・時刻を過ぎ、GPU の処理も終わった）
@@ -363,20 +382,9 @@ private:
     HostStamp hostStamps_[kHostStamps];
     quint64 uploadSeq_ = 0, curUploadSeq_ = 0;
     ProcGpu takeProcGpu(quint64 upSeq);
-    // 描画の GL のタイムスタンプ（描画だけが触る）
-    bool   rsInit_ = false;
-    QFunctionPointer rsQueryCounter_ = nullptr;
-    QFunctionPointer rsGetQueryUi64_ = nullptr;
-    GLuint rsQs_ = 0, rsQe_ = 0;
-    qint64 rsCpuBeginNs_ = -1, rsOffsetNs_ = 0, rsCalibNs_ = 0;
-    bool   renderStampInit();
-    GLuint renderStamp();
-    qint64 renderStampRead(GLuint q, bool wait = false);
-    std::atomic<bool> renderStampsOn_{true};    // 描画の GPU 計測（表示の間隔に使うので常に。renderGpuMs）
-
     void waitScreenshotSaved();
 
-    // ---- GL（組のテクスチャ・フェンス・GL 版の処理パス）----
+    // ---- GL（GL 版の処理パス・CUDA_VIEWER_FRAMES=gl のときだけ）----
     QOpenGLContext*    ctx_ = nullptr;
     QOffscreenSurface* surface_ = nullptr;
     bool initialize_completed_flag = false;
@@ -395,19 +403,11 @@ private:
     // ヒストグラムの統計（表のコマのもの）
     bool   hist_valid_ = false;
 
-    // ---- フェンス（GLsync は void* 相当の不透明ポインタ）----
-    mutable QMutex fenceMutex_;
-    GLsync frameFence_       = nullptr;
-    bool   frameFenceWaited_ = false;
-    GLsync displayDoneFence_ = nullptr;   // 描画の最後の描画（afterRendering のたび。swap の前）
-    GLsync backFreeFence_    = nullptr;   // 今の裏を描画が読み終えた（表から外した sync の時点の displayDoneFence）
-
     // ---- CUDA ----
     CUDA_ImageProcess* CUDA_IMG_Proc = nullptr;
     cudaStream_t interop_stream = nullptr;
     cudaEvent_t encode_gl_event = nullptr;   // 処理後ができた印（エンコーダのストリームが待つ）
     cudaEvent_t screenshot_event = nullptr;  // 画像保存のコピーが終わった印（保存のストリームが待つ）
-    CudaObjRetireRing dispSurfRetire_;       // 組のテクスチャを map して作った surface（ストリームが使い終えてから消す）
 
     // in-flight クランプ（GLWidget と同じ理由で 2）
     static const int kMaxFramesInFlight = 2;
@@ -460,9 +460,8 @@ private:
     // ---- 組（Slot）の輪（videoengine_ring.cpp。この見出しのコメントは先頭の説明）----
     struct Slot {
         bool   valid = false;                      // 表: 出すコマがある
-        GLuint tex = 0;                            // 表示の大きさのテクスチャ（RGBA16、上の行が 0 行目。CUDA が書く）
-        cudaGraphicsResource* res = nullptr;       // tex の登録（SurfaceLoadStore）
-        QSize  texSize;                            // tex の大きさ（displayCap_）
+        DisplayTexture tex;                        // 表示の大きさのテクスチャ（D3D11 の RGBA16F、上の行が 0 行目。CUDA が
+                                                   //   surface で書く）。大きさ tex.size は作ったときの displayCap_
         QSize  used;                               // 書いた範囲（左上から）
         QRectF view;                               // そこに映した元画像の範囲（元画像の画素）
         quint64 histSeq = 0;                       // このコマのヒストグラム（histReads_ の通し番号。0 = 無し）
@@ -472,39 +471,36 @@ private:
     quint64 commitSeq_ = 0;
     struct ReadyFrame {                            // 処理済みで、まだ表に入っていないコマ
         Slot    slot;
-        GLsync  fence = nullptr;                   // このコマの GPU の処理（engine が書き終えた）
+        quint64 wrote = 0;                         // このコマを engine が書き終えた合図の値（D3D11FrameSync の wrote）
         qint64  releaseAtNs = 0;                   // 出してよい時刻（0 = すぐ）
         quint64 releaseAtGen = 0;                  // 表に入れてよい sync の回数（0 = 数えない）
         bool    heldNotReady = false;              // GPU の処理が終わっておらず見送った sync があった
     };
     struct SpareSlot {                             // 空いている組
-        Slot   slot;
-        GLsync freeFence = nullptr;                // 描画がこの組を読み終えた（表から外したときの displayDoneFence）
+        Slot    slot;
+        quint64 freeAfter = 0;                     // この描画の値が終われば描画は読み終えている（表から外した sync の
+                                                   //   直前の描画。0 = 描画は読んでいない）
     };
     Slot front_;                                   // 表（書くのは syncFront だけ）
     std::deque<ReadyFrame> ready_;                 // 処理済み（出す順）
     std::vector<SpareSlot> spare_;                 // 空き
-    std::vector<GLsync> deadFences_;               // 捨てたフェンス（engine のコンテキストで消す。deleteDeadFences）
     int    ringSize_ = 2;                          // 組の数（decideRingSize）
     int    slotsMade_ = 0;                         // 今ある組の数（表・処理済み・裏・空きの合計）
-    Slot   back_;                                  // 裏（書く組。tex == 0 なら無し）
+    Slot   back_;                                  // 裏（書く組。tex.valid() でなければ無し）
     qint64 nextReleaseNs_ = 0;         // 次に描くコマの出してよい時刻（setNextRelease）
     quint64 nextReleaseGen_ = 0;       // 同・sync の回数（setNextReleaseGen）
-    // 輪の操作（videoengine_ring.cpp。engine のコンテキストで。syncFront だけは描画の sync）
+    // 輪の操作（videoengine_ring.cpp。GUI スレッド。syncFront だけは描画の sync）
     Slot   takeBack();                             // 裏の組を外して返す（裏は空になる）
-    void   putBack(const Slot& s);                 // 組を裏にする
-    bool   createSlot(Slot& s, const QSize& texSize);   // テクスチャと CUDA の登録・ヒストグラムの受け皿を作る
+    void   putBack(const Slot& s, quint64 freeAfter);   // 組を裏にする（freeAfter: 書く前に待つ描画の値。0 = 待たない）
+    bool   createSlot(Slot& s, const QSize& texSize);   // テクスチャを表示の D3D11 のデバイスに作って CUDA に取り込む
     void   requestSlots(int n);                    // 組を n 個作って裏か空きに入れる（表示の大きさなので軽い）
     void   takeSpareToBack();                       // 空きの組を裏にする（acquireBack）
-    void   destroySlot(Slot& s);                   // 組を消す（GL の名前は描画が読み終えてから: retireGl）
+    void   destroySlot(Slot& s);                   // 組を消す（CUDA の仕事を終えてから。描画が読んでいても D3D11 が実体を残す）
     bool   acquireBack();                          // 書く組を用意する（裏 → 空き → 新しく作る → 一番古い処理済みを上書き）
     void   commitBack(const ShownFrame& shown, qint64 releaseAtNs, quint64 releaseAtGen);   // 書き終えた裏を処理済みへ
     void   dropAllReady();                         // 処理済みのコマを出さずに空きへ（reset）
     void   rebuildRing();                          // ファイルを開いた: 組の数を決めてそろえる
     int    decideRingSize(qint64 bytesPerSlot) const;   // 表示用 GPU の空きメモリから（2〜4）
-    void   deleteDeadFences();
-    static qint64 slotBytes(const QSize& texSize);
-    qint64 retiredBytes_ = 0;                      // retireGl でまだ消していない分（空きメモリに足して数える）
     bool   ringDecided_ = false;                   // 今のファイルの組の数を決めた（reset で false）
     bool   ringCompleteSent_ = false;              // ringCompleted を出した（組の数を決め直すと false）
     // ファイルの後始末（releaseFileResources）
@@ -524,27 +520,15 @@ private:
     std::atomic<quint64> syncGen_{0};     // vblank の拍の回数（onVblankTick）
     std::atomic<int> plannedEvery_{1};    // 表示の間隔の予定（vblank の数。setPlannedPresentInterval）
     std::atomic<int> notReadyHolds_{0};   // 裏のコマの GPU の処理が終わっておらず入れ替えなかった sync の数（CSV の not_ready）
-    std::atomic<quint64> renderGen_{0};   // 画面に入った描画の回数（retireGl の消してよい時期）
-    struct RetiredGl { GLuint tex = 0, fb = 0; quint64 gen = 0; qint64 bytes = 0; };
-    std::vector<RetiredGl> retiredGl_;
     QTimer* releaseTimer_ = nullptr;   // 出してよい時刻の 1/4 周期後に、まだ裏に残っていれば kickPresent（拍が止まったときの保険）
     bool   heartbeat_ = false;         // 拍の最中（setHeartbeat）
     bool   inKick_ = false;            // kickPresent が送った UpdateRequest（止めない）
     bool   deferredUpdate_ = false;    // 拍の間に止めた UI の更新がある（holdUiRender・eventFilter）
     int    kicks_ = 0;
-    bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、その描画がまだ GPU で終わっていない（vblankDrawIssued を待たせている）
-    GLsync drawDoneWaitFence_ = nullptr;   // その描画の終わりのフェンス（displayDoneFence_ の写し。比べるだけで消さない）
-    QTimer* drawDoneTimer_ = nullptr;      // その終わりを 1ms ごとに見直す（pollDrawDone。DrawDoneWaiter が使えないときだけ）
-    void   pollDrawDone();
-    DrawDoneWaiter* drawDoneWaiter_ = nullptr;   // 描画の終わりを待つ専用のスレッド（通ったら onDrawDone。GPU で順番を決められないとき）
-    DrawOrderFence* drawOrder_ = nullptr;        // 描画の合図（PresentHost のもの）
-    cudaExternalSemaphore_t drawOrderSem_ = nullptr;   // それを CUDA に読み込んだもの（あれば GPU で順番を決める）
-    GLsync drawWaitFence_ = nullptr;   // DrawDoneWaiter に渡すフェンス（noteAfterRendering が描画の終わりに張る。渡したらそちらのもの）
-    quint64 drawWaitToken_ = 0;        // 拍で描画を頼むたびに進める。古い拍の知らせ（onDrawDone）を捨てる
+    bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、まだ Present していない（vblankDrawIssued を待たせている）
     qint64 drawKickNs_ = 0;            // 拍で描画を頼んだ時刻（onVblankTick → kickPresent。frameCycleMs の起点）
     qint64 drawReleaseOffNs_ = -1;     // 最後に描いた拍で、描画を頼んでから次のコマを積んでよくなるまで（releaseAfterDraw。frameCycleMs）
     void   releaseAfterDraw();         // この拍の描画の後: 次のコマを積んでよい（vblankDrawIssued）
-    void   onDrawDone(quint64 token, qint64 doneNs);
     int    ticksSinceDraw_ = 0;        // 最後に描画を頼んでから何 vblank 経ったか（UI だけの更新をまとめる。onVblankTick）
     double diagTargetFps_ = 0, diagCapFps_ = 0;
     bool   diagOver_ = false;

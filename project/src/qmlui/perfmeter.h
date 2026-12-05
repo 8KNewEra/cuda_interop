@@ -25,7 +25,7 @@ public:
     void setEnabled(bool on);
     bool enabled() const { return on_; }
 
-    // ---- VideoEngine から（GL コンテキストが current の状態で呼ぶ）----
+    // ---- VideoEngine から（gl: engine の GL の文脈。GL 版の処理パスを使わないときは nullptr。あれば current で呼ぶ）----
     void frameBegin(QOpenGLFunctions_4_5_Core* gl);                 // upload の先頭
     void convertBegin(cudaStream_t s);                              // 変換カーネルの前後
     void convertEnd(cudaStream_t s);

@@ -29,7 +29,8 @@ public:
     //   bindUav: UNORDERED_ACCESS を付ける（付けないときは RENDER_TARGET。圧縮のかかり方が変わるかを測る用）
     //   失敗したら false（理由は error）。何も持たない
     bool create(int cudaDevice, int w, int h, bool rgba16, bool bindUav, QString* error);
-    // 取り込みとテクスチャを放す（呼ぶ側は使っている CUDA の仕事を終え、FrameStore を先に放しておく）
+    // 取り込みとテクスチャを放す（呼ぶ側は使っている CUDA の仕事を終え、FrameStore を先に放しておく）。
+    //   D3D11 の遅延破棄を進めるため、放したら immediate context を Flush する
     void release();
 
     cudaArray_t array(int i) const { return planes_[i].array; }

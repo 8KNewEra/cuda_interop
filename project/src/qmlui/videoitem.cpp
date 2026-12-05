@@ -7,12 +7,46 @@
 #include <QSGGeometryNode>
 #include <QSGVertexColorMaterial>
 #include <QTimer>
-#include <QtQuick/qsgtexture_platform.h>
+#include <QDebug>
+#include <rhi/qrhi.h>
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <algorithm>
 #include <cmath>
 #include <vector>
+
+namespace {
+// 組のテクスチャ（D3D11 の RGBA16F）を包んだ QRhiTexture を、そのまま QSGTexture として見せる（中身は engine の CUDA が書く）
+class WrappedTexture : public QSGTexture
+{
+public:
+    explicit WrappedTexture(QRhiTexture* t) : t_(t) {}
+    ~WrappedTexture() override { t_->deleteLater(); }   // 包みだけ消える（D3D11 のテクスチャは engine が消す）
+
+    qint64       comparisonKey() const override   { return qint64(t_); }
+    QRhiTexture* rhiTexture() const override      { return t_; }
+    QSize        textureSize() const override     { return t_->pixelSize(); }
+    bool         hasAlphaChannel() const override { return false; }
+    bool         hasMipmaps() const override      { return false; }
+
+private:
+    QRhiTexture* t_;
+};
+
+// D3D11 のテクスチャを包む（作らずに包むだけ）。失敗したら nullptr
+QSGTexture* wrapD3D11(QQuickWindow* w, void* tex, const QSize& size)
+{
+    QRhi* rhi = w ? w->rhi() : nullptr;
+    if (!rhi || !tex) return nullptr;
+    QRhiTexture* rt = rhi->newTexture(QRhiTexture::RGBA16F, size, 1, {});
+    if (!rt->createFrom({ quint64(reinterpret_cast<quintptr>(tex)), 0 })) {
+        qWarning() << "[VideoItem] 組のテクスチャを包めない（QRhiTexture::createFrom）";
+        delete rt;
+        return nullptr;
+    }
+    return new WrappedTexture(rt);
+}
+} // namespace
 
 // ==============================================================
 // VideoItem
@@ -263,32 +297,32 @@ QSGNode* VideoItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
     VideoEngine* eng = VideoEngine::instance();
     if (eng) eng->syncFront();
     const QRectF dst = videoRect();
-    if (!eng || !eng->frontValid() || !window() || dst.isEmpty() || eng->frontTexture() == 0 || eng->frontUsed().isEmpty()) {
+    if (!eng || !eng->frontValid() || !window() || dst.isEmpty() || !eng->frontTexture() || eng->frontUsed().isEmpty()) {
         delete oldNode;
         texId_ = 0;
         return nullptr;
     }
     pushView();   // 窓の倍率が変わったときなど、ここでしか気づかない変化も engine へ
 
-    // engine がテクスチャを書き終えるのを GPU 側で待つ（CPU は止めない）
-    eng->waitFrameFence();
+    // engine がテクスチャを書き終えるのを描画が GPU で待つ（CPU は止めない）
+    eng->waitFrontWritten();
 
     auto* node = static_cast<QSGImageNode*>(oldNode);
-    if (!node) {
-        node = window()->createImageNode();
-        node->setOwnsTexture(true);
-        node->setFiltering(QSGTexture::Linear);
-        texId_ = 0;
-    }
-
-    const GLuint id = eng->frontTexture();
-    const QSize  sz = eng->frontTexSize();
-    if (id != texId_ || sz != texSize_) {
-        // 組が変わったら包み直す（組のテクスチャは上の行が 0 行目なので反転しない）
-        QSGTexture* t = QNativeInterface::QSGOpenGLTexture::fromNative(id, window(), sz);
+    const quint64 id = eng->frontTexId();
+    if (!node || id != texId_) {
+        // 組が変わったら包み直す（組のテクスチャは上の行が 0 行目なので反転しない）。古い包みはノードが消す
+        QSGTexture* t = wrapD3D11(window(), eng->frontTexture(), eng->frontTexSize());
+        if (!t) {
+            delete oldNode;
+            texId_ = 0;
+            return nullptr;
+        }
+        if (!node) {
+            node = window()->createImageNode();
+            node->setOwnsTexture(true);
+        }
         node->setTexture(t);
         texId_ = id;
-        texSize_ = sz;
     }
 
     // 今の映す範囲 S を、表のコマが映している範囲 V（組のテクスチャの左上 U の範囲）へ読み替える。
@@ -332,9 +366,13 @@ HistogramItem::HistogramItem(QQuickItem* parent)
             emit changed();
             update();
         });
-        // 表のコマが入れ替わったら、そのコマのヒストグラムで描き直す（映像と同じ sync で syncFront を呼ぶ）
+        // 表のコマが入れ替わったら、そのコマのヒストグラムで描き直す。入れ替えるのは VideoItem なので、同じ sync で
+        //   こちらが先に描いたときは前のコマのまま: 入れ替えの知らせ（backFreed）で、描いたものが表のものでなければ描き直す
         connect(eng, &VideoEngine::frameReady,       this, [this, eng] { if (!eng->waitingRelease()) update(); });
         connect(eng, &VideoEngine::presentRequested, this, [this] { update(); });
+        connect(eng, &VideoEngine::backFreed, this, [this, eng] {
+            if (eng->frontHistSeq() != 0 && eng->frontHistSeq() != key_) update();
+        }, Qt::QueuedConnection);
     }
 }
 
@@ -408,7 +446,6 @@ struct LineBuilder
 QSGNode* HistogramItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
     VideoEngine* eng = VideoEngine::instance();
-    if (eng) eng->syncFront();   // 描画の sync。映像の item より先に呼ばれても同じ（入れ替えは 1 回）
     const unsigned int* bins = nullptr;
     int nb = 0;
     quint64 key = 0;

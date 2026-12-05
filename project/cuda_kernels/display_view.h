@@ -7,7 +7,7 @@
 //     拡大は最近傍（1 画素が画面の 1.5px 以上）か線形補間
 //   その上に表示ツールをかける（順番は旧 zebra.frag と同じ）:
 //     比較表示 → チャンネル → ゼブラ → タイル境界の段差
-//   出力は RGBA16（上の行が 0 行目）。起動口は CUDA_ImageProcess::display_view（cuda_imageprocess_display.cpp）
+//   出力は RGBA16F（上の行が 0 行目）。起動口は CUDA_ImageProcess::display_view（cuda_imageprocess_display.cpp）
 // ==============================================================
 #ifndef DISPLAY_VIEW_H
 #define DISPLAY_VIEW_H
@@ -27,7 +27,7 @@ struct ViewArgs
     int   srcW = 0, srcH = 0;
     // 映す範囲（元画像の画素。左上原点。小数でよい）
     float sx = 0, sy = 0, sw = 0, sh = 0;
-    // 出力（表示用の組のテクスチャ。RGBA16。outW × outH だけ書く）
+    // 出力（表示用の組のテクスチャ。RGBA16F = D3D11 の R16G16B16A16_FLOAT。outW × outH だけ書く）
     cudaSurfaceObject_t out = 0;
     int   outW = 0, outH = 0;
     int   nearest = 0;                  // 拡大を最近傍で（元の 1 画素が画面の 1.5px 以上）

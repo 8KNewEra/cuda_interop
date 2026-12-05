@@ -40,7 +40,7 @@ void PerfMeter::create(QOpenGLFunctions_4_5_Core* gl)
 {
     if (created_) return;
     for (Slot& s : slots_) {
-        gl->glGenQueries(kGlMarks, s.query);
+        if (gl) gl->glGenQueries(kGlMarks, s.query);   // GL 版の処理パスを使うときだけ（gl = engine の GL の文脈）
         for (cudaEvent_t& e : s.ev) cudaEventCreate(&e);   // 時間を測るので DisableTiming は付けない
     }
     created_ = true;
@@ -216,7 +216,7 @@ void PerfMeter::collect(QOpenGLFunctions_4_5_Core* gl)
         // GL: 最後に打った点が届いていれば全部届いている（GPU は順に進む）
         int last = -1;
         for (int m = 0; m < kGlMarks; ++m) if (s.mark[m]) last = m;
-        if (last >= 0) {
+        if (last >= 0 && gl) {
             GLint avail = 0;
             gl->glGetQueryObjectiv(s.query[last], GL_QUERY_RESULT_AVAILABLE, &avail);
             if (!avail) continue;
@@ -236,7 +236,7 @@ void PerfMeter::collect(QOpenGLFunctions_4_5_Core* gl)
         elapsed(s.cudaDisplay, 4, 5, display_);
         elapsed(s.cudaHist, 6, 7, hist_);
         auto stamp = [&](int m) { GLuint64 t = 0; gl->glGetQueryObjectui64v(s.query[m], GL_QUERY_RESULT, &t); return t; };
-        if (s.mark[FilterBegin] && s.mark[FilterEnd])
+        if (gl && s.mark[FilterBegin] && s.mark[FilterEnd])
             filter_.add((stamp(FilterEnd) - stamp(FilterBegin)) / 1e6);
         s.used = false;
     }

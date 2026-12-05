@@ -2,8 +2,8 @@
 #include "src/main/__global__.h"
 #include "src/main/renderdebug.h"
 
-#include <QOpenGLContext>
-#include <QOpenGLExtraFunctions>
+#include "src/qmlui/d3d11framesync.h"
+
 #include <QFile>
 #include <QTextStream>
 #include <QDebug>
@@ -11,10 +11,7 @@
 #include <cmath>
 
 namespace {
-constexpr GLenum kGL_TIMESTAMP = 0x8E28;
 constexpr size_t kMaxWaiting   = 64;   // 統計が来ないまま溜まったら古い方を「分からない」で書く
-typedef void (*PfnQueryCounter)(GLuint, GLenum);
-typedef void (*PfnGetQueryObjectui64v)(GLuint, GLenum, GLuint64*);
 }
 
 PresentTrace::PresentTrace()
@@ -40,65 +37,13 @@ PresentTrace::~PresentTrace()
     if (out_) out_->flush();
 }
 
-// ---- GL のタイムスタンプ ----
-
-bool PresentTrace::glInit(QOpenGLContext* ctx)
-{
-    if (glTried_) return pfnQueryCounter_ != nullptr;
-    glTried_ = true;
-    pfnQueryCounter_ = reinterpret_cast<void*>(ctx->getProcAddress("glQueryCounter"));
-    pfnGetQueryUi64_ = reinterpret_cast<void*>(ctx->getProcAddress("glGetQueryObjectui64v"));
-    if (!pfnQueryCounter_ || !pfnGetQueryUi64_) {
-        pfnQueryCounter_ = pfnGetQueryUi64_ = nullptr;
-        qWarning() << "[present] GL のタイムスタンプが使えないので、Present ごとの記録の GPU の時刻は -1";
-    }
-    return pfnQueryCounter_ != nullptr;
-}
-
-// GPU の時計と mono_now_ns の差（1 秒ごと）
-void PresentTrace::calibrate(QOpenGLContext* ctx)
-{
-    const qint64 now = mono_now_ns();
-    if (now - calibNs_ < 1000000000LL) return;
-    GLint64 g = 0;
-    ctx->extraFunctions()->glGetInteger64v(kGL_TIMESTAMP, &g);
-    calibNs_ = mono_now_ns();
-    gpuOffsetNs_ = calibNs_ - qint64(g);
-}
-
-unsigned PresentTrace::stamp(QOpenGLContext* ctx)
-{
-    if (!glInit(ctx)) return 0;
-    GLuint q = 0;
-    ctx->extraFunctions()->glGenQueries(1, &q);
-    reinterpret_cast<PfnQueryCounter>(pfnQueryCounter_)(q, kGL_TIMESTAMP);
-    return q;
-}
-
-// 読めたら時刻（mono_now_ns の時計）を返してクエリを消す。まだなら pending = true
-qint64 PresentTrace::readStamp(QOpenGLContext* ctx, unsigned& q, bool& pending)
-{
-    if (!q) return -1;
-    QOpenGLExtraFunctions* f = ctx->extraFunctions();
-    GLuint avail = 0;
-    f->glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &avail);
-    if (!avail) { pending = true; return -1; }
-    GLuint64 t = 0;
-    reinterpret_cast<PfnGetQueryObjectui64v>(pfnGetQueryUi64_)(q, GL_QUERY_RESULT, &t);
-    GLuint del = q;
-    f->glDeleteQueries(1, &del);
-    q = 0;
-    return qint64(t) + gpuOffsetNs_;
-}
-
 // ---- 1 回の描画 ----
 
-void PresentTrace::beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, qint64 tickPostNs,
+void PresentTrace::beginDraw(qint64 drawBeginNs, qint64 tickVbNs, qint64 tickRecvNs, qint64 tickPostNs,
                              const GuiActivity::Blame& gui, bool waitedSlot)
 {
     if (!enabled_) return;
-    if (drawing_) abandon(ctx);
-    calibrate(ctx);
+    if (drawing_) abandon();
     cur_ = Rec{};
     cur_.beginNs = drawBeginNs;
     cur_.tickVbNs = tickVbNs;
@@ -107,7 +52,6 @@ void PresentTrace::beginDraw(QOpenGLContext* ctx, qint64 drawBeginNs, qint64 tic
     cur_.gui = gui;
     cur_.uiFlushed = GuiActivity::takeUi();
     cur_.waitedSlot = waitedSlot;
-    cur_.qs = stamp(ctx);
     drawing_ = true;
 }
 
@@ -116,10 +60,10 @@ void PresentTrace::noteSynced()
     if (enabled_ && drawing_) cur_.syncedNs = mono_now_ns();
 }
 
-void PresentTrace::endDraw(QOpenGLContext* ctx)
+void PresentTrace::endDraw(quint64 drawValue)
 {
     if (!enabled_ || !drawing_) return;
-    cur_.qe = stamp(ctx);
+    cur_.drawValue = drawValue;
     cur_.submitNs = mono_now_ns();
 }
 
@@ -135,13 +79,10 @@ void PresentTrace::presented(unsigned presentId, qint64 retNs, bool newFrame)
     cur_ = Rec{};
 }
 
-void PresentTrace::abandon(QOpenGLContext* ctx)
+void PresentTrace::abandon()
 {
     if (!enabled_ || !drawing_) return;
     drawing_ = false;
-    QOpenGLExtraFunctions* f = ctx->extraFunctions();
-    if (cur_.qs) { GLuint q = cur_.qs; f->glDeleteQueries(1, &q); }
-    if (cur_.qe) { GLuint q = cur_.qe; f->glDeleteQueries(1, &q); }
     cur_ = Rec{};
 }
 
@@ -161,7 +102,7 @@ void PresentTrace::notePeriod(const DxgiSwapChain::Stats& s)
     vbRefIdx_ = s.shownVblank;
 }
 
-void PresentTrace::noteStats(QOpenGLContext* ctx, const DxgiSwapChain::Stats& s)
+void PresentTrace::noteStats(const DxgiSwapChain::Stats& s)
 {
     if (!enabled_) return;
     if (s.valid && s.shownPresent != 0) {
@@ -172,23 +113,23 @@ void PresentTrace::noteStats(QOpenGLContext* ctx, const DxgiSwapChain::Stats& s)
             else if (int(r.presentId - s.shownPresent) < 0) r.shownQpcNs = -1;   // 統計に出ないまま次の present が出た
         }
     }
-    flushResolved(ctx);
+    flushResolved();
 }
 
-void PresentTrace::flushResolved(QOpenGLContext* ctx)
+// GPU の時刻: 描画が終わった時刻（D3D11FrameSync の終わりを待つスレッドが見た時刻）と、そこから描画の GPU の時間を引いた始まり
+void PresentTrace::flushResolved()
 {
     while (!waiting_.empty()) {
         Rec& r = waiting_.front();
         const bool giveUp = waiting_.size() > kMaxWaiting;
         if (r.shownQpcNs == 0 && !giveUp) break;
-        bool pending = false;
-        if (r.qs) r.gpuStartNs = readStamp(ctx, r.qs, pending);
-        if (r.qe) r.gpuEndNs   = readStamp(ctx, r.qe, pending);
-        if (pending && !giveUp) break;
-        if (r.qs || r.qe) {   // あきらめた: クエリを消す
-            QOpenGLExtraFunctions* f = ctx->extraFunctions();
-            if (r.qs) { GLuint q = r.qs; f->glDeleteQueries(1, &q); }
-            if (r.qe) { GLuint q = r.qe; f->glDeleteQueries(1, &q); }
+        double gpuMs = -1;
+        qint64 doneNs = 0;
+        const bool timed = sync_ && r.drawValue && sync_->drawTimes(r.drawValue, gpuMs, doneNs);
+        if (!timed && r.drawValue && !giveUp) break;   // まだ描画が終わっていない
+        if (timed) {
+            r.gpuEndNs = doneNs;
+            r.gpuStartNs = gpuMs >= 0 ? doneNs - qint64(gpuMs * 1e6) : -1;
         }
         write(r);
         waiting_.pop_front();

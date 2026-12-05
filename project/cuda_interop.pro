@@ -8,8 +8,7 @@ QT += opengl
 QT += openglwidgets
 LIBS += -lopengl32
 win32: LIBS += -lpdh      # GPU の 3D 使用率（info_thread）
-win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp）
-win32: LIBS += -ld3d12          # 描画と処理の順番を決める共有フェンス（draworderfence.cpp）
+win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp・d3d11framesync.cpp・displaytexture.cpp）
 win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine.cpp の表示の計測。DwmGetCompositionTimingInfo）
 
 # ---- 外部ライブラリ（すべて 3rdparty/ に同梱）----
@@ -39,6 +38,7 @@ QT += multimedia
 QT += concurrent
 # Qt Quick 版 UI（--qml で起動）
 QT += quick qml quickcontrols2
+QT += gui-private               # QRhi（VideoItem が D3D11 の組のテクスチャを RGBA16F として包む。rhi/qrhi.h）
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
@@ -102,11 +102,10 @@ SOURCES += \
     $$PWD/src/qmlui/dxgiswapchain.cpp \
     $$PWD/src/qmlui/presenttimeline.cpp \
     $$PWD/src/qmlui/presenttrace.cpp \
-    $$PWD/src/qmlui/drawdonewaiter.cpp \
-    $$PWD/src/qmlui/draworderfence.cpp \
+    $$PWD/src/qmlui/d3d11framesync.cpp \
+    $$PWD/src/qmlui/displaytexture.cpp \
     $$PWD/src/qmlui/guiactivity.cpp \
     $$PWD/src/qmlui/gpumemlog.cpp \
-    $$PWD/src/qmlui/gldxinterop.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
 
@@ -160,11 +159,10 @@ HEADERS += \
     $$PWD/src/qmlui/dxgiswapchain.h \
     $$PWD/src/qmlui/presenttimeline.h \
     $$PWD/src/qmlui/presenttrace.h \
-    $$PWD/src/qmlui/drawdonewaiter.h \
-    $$PWD/src/qmlui/draworderfence.h \
+    $$PWD/src/qmlui/d3d11framesync.h \
+    $$PWD/src/qmlui/displaytexture.h \
     $$PWD/src/qmlui/guiactivity.h \
     $$PWD/src/qmlui/gpumemlog.h \
-    $$PWD/src/qmlui/gldxinterop.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \
     src/main/__global__.h
@@ -230,7 +228,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #                            （rgba8 / rgba16 のカーネルを並べる。引数の構造体は proc_filters.h。パスの並びは
 #                            src/imageprocess/cuda_imageprocess_filters.cpp）
 #       display_view.cu    : 表示用の縮小（面積平均）と表示ツール（比較・チャンネル・ゼブラ・タイル境界）。
-#                            全解像度 → 表示の大きさの組のテクスチャ（RGBA16）。引数の構造体は display_view.h
+#                            全解像度 → 表示の大きさの組のテクスチャ（RGBA16F）。引数の構造体は display_view.h
 #     起動口は src/imageprocess/cuda_imageprocess.cpp
 #   ・.cu を変更しただけなら通常のビルドで、変わったものだけ再コンパイルされる
 #   ・cuda_kernels/ の .cuh / .h を変えると、全カーネルを再コンパイルする

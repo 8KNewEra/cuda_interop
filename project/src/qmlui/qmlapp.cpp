@@ -33,7 +33,8 @@
 
 namespace {
 
-// GL の既定フォーマット。VideoEngine・PresentHost の文脈はすべてこれで作る（テクスチャの共有には同じ形式が要る）
+// GL の既定フォーマット。GL を使うのは engine の GL の文脈だけ（GL 版の処理パスと比べるとき・CUDA_VIEWER_FRAMES=gl。
+//   画面の描画は D3D11）
 QSurfaceFormat defaultSurfaceFormat()
 {
     QSurfaceFormat fmt;
@@ -83,19 +84,10 @@ void exposeToQml(QQmlContext* ctx, PlayerController& player, WindowChrome& chrom
     ctx->setContextProperty("decodeSettings", player.decodeSettings());
 }
 
-// engine への知らせ（GUI スレッド。PresentHost の描画の中）
-//   描画の前: 計測（描画の GPU の時刻。CSV の rnd_*）
-//   描画の後（Present の前）: 表から外した組に engine が書く前に待つフェンス（displayDoneFence）
-//   Present が画面に入った知らせ（onPresentShown）は PresentHost が待機ハンドルの合図で出す
+// engine への知らせ: 拍（kickPresent）の UpdateRequest の宛先。
+//   描画の前後の知らせ（フェンス・GPU の時刻）と Present が画面に入った知らせは PresentHost が直接出す
 void connectEngineHooks(QQuickWindow* w)
 {
-    QObject::connect(w, &QQuickWindow::beforeRendering, w, [w] {
-        if (VideoEngine* eng = VideoEngine::instance()) eng->noteBeforeRendering(w);
-    }, Qt::DirectConnection);
-    QObject::connect(w, &QQuickWindow::afterRendering, w, [w] {
-        if (VideoEngine* eng = VideoEngine::instance()) eng->noteAfterRendering(w);
-    }, Qt::DirectConnection);
-    // 拍（kickPresent）の UpdateRequest の宛先
     if (VideoEngine* eng = VideoEngine::instance()) eng->setPresentWindow(w);
 }
 
@@ -157,13 +149,11 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
 
 void QmlApp::prepare()
 {
-    // VideoEngine とシーングラフのコンテキストでテクスチャを共有するために必須
-    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     applyVsyncPolicy();
     QSurfaceFormat::setDefaultFormat(defaultSurfaceFormat());
 
-    // Windows の Qt 6 は既定で D3D11 なので OpenGL を明示する（Qt Quick は GL で描く。自前の表示でも同じ）
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    // Qt Quick は D3D11 で描く（PresentHost が swapchain のデバイスを渡す。engine の組のテクスチャもそのデバイスに作る）
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
 
     // 表示まわりの環境（環境ごとの挙動の違いを追うため）
     RENDER_LOG << QString("[env] Qt %1、表示 %2、垂直同期 %3、swap interval %4、表示のペース %5")
@@ -182,7 +172,7 @@ int QmlApp::run(QApplication& app)
     PlayerController player;
     if (!player.initialize()) {
         QMessageBox::critical(nullptr, QObject::tr("初期化エラー"),
-                              QObject::tr("OpenGL / CUDA の初期化に失敗しました。\n"
+                              QObject::tr("CUDA の初期化に失敗しました。\n"
                                           "Widgets 版（引数なし）で起動してください。"));
         return 1;
     }
@@ -201,7 +191,7 @@ int QmlApp::run(QApplication& app)
         // 以前は Qt の窓（描画スレッド）に切り替えていたが、その経路は削除した（対象は NVIDIA の GPU の Windows だけ）
         qWarning().noquote() << "[present] 表示を作れない:" << err;
         QMessageBox::critical(nullptr, QObject::tr("表示の初期化エラー"),
-                              QObject::tr("画面への表示（DXGI のスワップチェーンと OpenGL の連携）を作れませんでした。\n"
+                              QObject::tr("画面への表示（DXGI のスワップチェーンと CUDA の連携）を作れませんでした。\n"
                                           "NVIDIA のドライバを最新にしてから、もう一度起動してください。\n\n詳細: %1").arg(err));
         return 1;
     }
