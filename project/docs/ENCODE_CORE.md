@@ -1,9 +1,9 @@
 # エンコード（書き出し）のコア
 
-画像処理を反映したフレーム（GL の FBO）を、NVENC で動画ファイルに書き出すまで。
+画像処理を反映したフレーム（QML 版は全解像度の処理後 = CUDA の array、Widgets 版は GL の FBO）を、NVENC で動画ファイルに書き出すまで。
 1 GPU 1 タイル / 1 GPU マルチタイル / マルチ GPU（圧縮なし・圧縮あり）と 8bit / 10bit の組み合わせをすべて扱う。
 入力側（デコード）は `DECODE_CORE.md`、圧縮転送（`XferCodec`）の中身は `DECODE_CORE.md` の 8.5 / 8.12（デコードと共用）、
-設定画面は `QML_UI_CORE.md` の 4.7、入力の FBO（画像処理）は `IMG_PROCESS_CORE.md`、利用者向けの説明は `manual.html` の「動画の書き出し」。
+設定画面は `QML_UI_CORE.md` の 4.7、入力（画像処理の結果）は `IMG_PROCESS_CORE.md`、利用者向けの説明は `manual.html` の「動画の書き出し」。
 
 ## 1. 全体像
 
@@ -29,10 +29,10 @@ classDiagram
     }
     class VideoEngine {
         encode_mode()
-        downloadToGLTexture_and_Encode()
+        encodeFrame()
     }
     class save_encode {
-        encode(Frame, fboTex)
+        encode(Frame, srcTex)
         encode_video()
         encodeRowsTiles()
         transfer_remote() / transfer_peer()
@@ -74,7 +74,7 @@ classDiagram
 |---|---|
 | `src/qmlui/encodecontroller.*` / `qml/EncodePanel.qml` | 設定画面。タイル分割の可否、GPU の重みとタイルの割り振り、転送の圧縮 |
 | `src/qmlui/playercontroller.cpp` | `openEncodeSettings` / `start_encode`（範囲の先頭へシーク → 自己駆動のデコード → 進捗） |
-| `src/qmlui/videoengine.cpp` | `encode_mode`（`save_encode` の生成・破棄）、`downloadToGLTexture_and_Encode`（FBO を CUDA に見せて渡す） |
+| `src/qmlui/videoengine.cpp` | `encode_mode`（`save_encode` の生成・破棄）、`encodeFrame`（全解像度の処理後の texture object と処理の終わりの印を渡す） |
 | `src/videoprocess/save_encode.*` | エンコーダ本体（初期化・変換・転送・ワーカー・音声・mux） |
 | `cuda_kernels/encode_rows.cuh` / `encode_8bit.cu` / `encode_10bit.cu` | 変換カーネル（5 節） |
 | `src/videoprocess/xfer_codec.*` / `cuda_kernels/xfer_compress.cu` | 圧縮転送（デコードと共用） |
@@ -96,8 +96,8 @@ sequenceDiagram
     P->>D: 範囲の先頭へシーク・再生（自己駆動）
     loop 1 フレームごと
         D->>E: VideoFrame（デコード結果）
-        E->>E: 入力テクスチャ → 画像処理（FBO）
-        E->>S: encode(Frame, FBO のテクスチャ)
+        E->>E: 全解像度の入力 → 画像処理（全解像度の処理後）
+        E->>S: encode(Frame, 処理後の texture object, 処理の終わりの印)
         S->>S: 変換・転送を発行（待たない）
         S->>W: ジョブ（slot）
         W->>W: ready を待つ → NVENC → mux
@@ -107,7 +107,7 @@ sequenceDiagram
     E->>P: encode_finished
 ```
 
-- 書き出すのは**再生範囲（開始〜終了）**、**画像処理を反映した FBO**（表示ツールは入らない）。
+- 書き出すのは**再生範囲（開始〜終了）**、**画像処理を反映した全解像度の処理後**（表示ツールは入らない）。
 - エンコード中はデコードの再生タイマーを切り、「1 枚受け取ったら 1 枚デコード」で進む（コマを落とさない）。
 - `save_encode` のコンストラクタが例外を投げたら（VRAM 不足、エンコーダを開けない、出力ファイルを開けない等）`encode_error` でエラー表示して元に戻る。
   コンストラクタは本体 `init` を try で囲み、失敗したらスレッドを止めて `release_all(false)` で途中まで確保したもの（CUDA のメモリ・ストリーム・イベント、XferCodec、FFmpeg のコンテキスト）を全部返してから投げ直す。
@@ -115,7 +115,7 @@ sequenceDiagram
 - 途中の失敗（ディスクの空き不足・書き込みエラー・NVENC のエラー・転送や変換の失敗）は `save_encode::fail` が記録する（どのスレッドからでも、最初の 1 件）。
   以降の `encode_video` は何もしない。VideoEngine は毎フレーム `failed()` を見て、立っていたら `close()`（吐き切り → trailer）→ delete し、
   `encode_error`（「中断: …」）を出す（Widgets 版の GLWidget も同じ）。終わりの通知はエンコーダを閉じたときの 1 回だけ。
-  VideoEngine 側の FBO の受け渡し（map・配列の取得・テクスチャの作成・unmap）の失敗も中断する（`abortEncode`。黙って戻ると毎コマ同じ失敗を繰り返して終わらない）。途中までのファイルは残す（MP4 / MOV は trailer を書けないと再生できないことがある）。
+  VideoEngine 側の受け渡し（処理の終わりの印を付ける・全解像度の画像が無い）の失敗も中断する（`abortEncode`。黙って戻ると毎コマ同じ失敗を繰り返して終わらない）。途中までのファイルは残す（MP4 / MOV は trailer を書けないと再生できないことがある）。
   開始前は、CBR / VBR なら目標ビットレート × 本数 × 長さで保存先の空き容量を見積もり、足りなければ開始しない（EncodeController::start。CQ / CQP は見ない）。
 - CUDA API・nvCOMP の戻り値はエンコード中も全部見る（`save_encode::ck`、XferCodec の戻り値）。nvCOMP のチャンクごとの結果と展開後の大きさ、
   受け渡しのヘッダは GPU 上で検査して印を立て（`XferCodec::deviceError`、数フレーム遅れて分かる）、見つけたら中断する。
@@ -127,7 +127,7 @@ sequenceDiagram
 
 ### 4.1 8bit / 10bit
 
-| 入力（FBO） | コーデック × プロファイル | NVENC への入力 | 変換カーネル |
+| 入力（全解像度の処理後 / FBO） | コーデック × プロファイル | NVENC への入力 | 変換カーネル |
 |---|---|---|---|
 | RGBA8（8bit 経路。Widgets 版は常に） | すべて | NV12 | `encode_rows_rgba8_to_nv12` |
 | RGBA16（10bit 経路） | H.264、または HEVC / AV1 の 8bit | NV12（ディザあり / なし） | `encode_rows_rgba16_to_nv12` |
@@ -140,7 +140,7 @@ sequenceDiagram
 ### 4.2 大きさとタイル分割
 
 - 書き出す大きさは**偶数に切り下げる**（4:2:0。奇数なら右端 1 列・下端 1 行を捨てる）。`save_encode` の `width_ / height_`
-  が書き出す大きさ、`texW_ / texH_` が FBO の大きさ（テクスチャは元の大きさで読み、上下反転も元の高さで計算）。
+  が書き出す大きさ、`texW_ / texH_` が入力の大きさ（テクスチャは元の大きさで読み、Widgets 版の FBO の上下反転も元の高さで計算。QML 版の入力は上の行が 0 行目なので反転しない: `srcTopDown`）。
   設定画面の情報欄に注記（`EncodeController::sizeNote`）。
 - タイル分割（`encode_tile` = 1 / 2 / 4 / 8 → 1×1 / 2×1 / 2×2 / 4×2）は、1 タイルの幅・高さが偶数になり、かつ NVENC の上限
   （1 本 8192、H.264 は 4096）に収まるものだけ選べる（`EncodeController::tileAllowed`）。
@@ -153,9 +153,9 @@ sequenceDiagram
 ```
 0) wait_slot_free     リングの slot を前に使ったフレームが NVENC から離れるまで待つ（全タイル）
 1) 書き込み先         表示用 GPU のタイル: FrameSlot.d_y/d_uv = NVENC の入力フレームの面
-2) 変換（st）         GL の描画完了を待つ → encode_rows_*（全タイルを 1 回で）→ [ev]
+2) 変換（st）         入力ができた印を待つ（QML 版は処理の終わり、Widgets 版は GL の描画完了）→ encode_rows_*（全タイルを 1 回で）→ [ev]
                       圧縮転送のタイルは XferCodec の詰めた並びへ（encodeRowsTiles）
-3) ev を返す          呼び出し側は ev を待たせてから FBO を unmap する
+3) ev を返す          呼び出し側は ev を変換のストリームに待たせてから、次のコマで入力を書き換える（Widgets 版は FBO を unmap する）
 4) 転送の発行         タイルごと（6 節）。最後に fs.ready を記録
 5) ジョブの投入       submit_job → ワーカーが fs.ready を待って avcodec_send_frame → パケットを mux
 ```

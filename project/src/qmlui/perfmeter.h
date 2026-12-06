@@ -3,7 +3,7 @@
 
 // ==============================================================
 // PerfMeter（性能 HUD の計測。HUD が ON のときだけ動く。OFF の間は各フックが即 return する）
-//   段: decode / convert（CUDA イベント）/ process（CUDA イベント。GL 版で比べるときは GL タイムスタンプ）/
+//   段: decode / convert（CUDA イベント）/ process（CUDA イベント）/
 //   display（表示用の縮小と表示ツール。CUDA イベント）/ histogram（CUDA イベント）/ upload（CPU）/
 //   compress・transfer・expand（マルチ GPU）、受け取り間隔・表示間隔・upload→表示・飛ばしたコマ（画面に出たコマ）。
 //   GPU の結果は後から届くのでリングで受ける。take() までの区間の平均と最大を返す
@@ -14,30 +14,24 @@
 #include <cuda_runtime.h>
 #include <vector>
 
-class QOpenGLFunctions_4_5_Core;
-
 class PerfMeter
 {
 public:
-    // GL 側の計測点（処理パスの GL 版だけ。GlReferenceProc）
-    enum GlMark { FilterBegin = 0, FilterEnd, kGlMarks };
-
     void setEnabled(bool on);
     bool enabled() const { return on_; }
 
-    // ---- VideoEngine から（gl: engine の GL の文脈。GL 版の処理パスを使わないときは nullptr。あれば current で呼ぶ）----
-    void frameBegin(QOpenGLFunctions_4_5_Core* gl);                 // upload の先頭
+    // ---- VideoEngine から ----
+    void frameBegin();                                              // upload の先頭
     void convertBegin(cudaStream_t s);                              // 変換カーネルの前後
     void convertEnd(cudaStream_t s);
-    void filterCudaBegin(cudaStream_t s);                           // 処理パスの前後（CUDA 版。GL 版は glMark）
+    void filterCudaBegin(cudaStream_t s);                           // 処理パスの前後
     void filterCudaEnd(cudaStream_t s);
     void displayCudaBegin(cudaStream_t s);                          // 表示用の縮小と表示ツールの前後
     void displayCudaEnd(cudaStream_t s);
     void histCudaBegin(cudaStream_t s);                             // ヒストグラムの集計の前後
     void histCudaEnd(cudaStream_t s);
-    void glMark(QOpenGLFunctions_4_5_Core* gl, GlMark m);           // シェーダの前後
     void frameEnd();                                                // upload の最後
-    void destroy(QOpenGLFunctions_4_5_Core* gl);                    // 破棄（コンテキスト current で）
+    void destroy();                                                 // 破棄（CUDA のイベント）
 
     // ---- PlayerController から ----
     void addDecode(double ms);
@@ -70,8 +64,6 @@ private:
     static constexpr int kRing = 4;   // GPU の結果待ちを何フレームぶん持つか
     struct Slot {
         bool        used     = false;   // 発行済みで結果待ち
-        bool        mark[kGlMarks] = {};
-        unsigned    query[kGlMarks] = {};
         bool        cuda     = false;   // 変換を測った（ev[0]・ev[1]）
         bool        cudaFilter = false; // 処理パス（CUDA 版）を測った（ev[2]・ev[3]）
         bool        cudaDisplay = false;// 表示用の縮小と表示ツールを測った（ev[4]・ev[5]）
@@ -97,8 +89,8 @@ private:
     struct Part { QString key, label; Acc acc; };
     std::vector<Part> parts_;         // デコード（待ち）の内訳（来た順）
 
-    void create(QOpenGLFunctions_4_5_Core* gl);
-    void collect(QOpenGLFunctions_4_5_Core* gl);   // 届いた結果を集計する
+    void create();
+    void collect();   // 届いた結果を集計する
 };
 
 #endif // PERFMETER_H

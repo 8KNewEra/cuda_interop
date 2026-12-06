@@ -10,10 +10,13 @@
 #include <cstring>
 #include <vector>
 
-// 重み（未設定 = -1 は表示用 GPU だけ 10、ほかは 0）
+// 重みの下限。表示用 GPU は 1（必ずタイルを受け持つ: assignDecodeTiles）、ほかは 0（使わない）
+inline int minDecodeWeight(const GPUInfo& g) { return g.deviceID == g_openglDeviceID ? 1 : 0; }
+
+// 重み（未設定 = -1 は表示用 GPU だけ 10、ほかは 0）。ini に表示用 GPU の 0 が残っていても 1 として扱う
 inline int effectiveDecodeWeight(const GPUInfo& g)
 {
-    if (g.decode_weight >= 0) return std::clamp(g.decode_weight, 0, 10);
+    if (g.decode_weight >= 0) return std::clamp(g.decode_weight, minDecodeWeight(g), 10);
     return g.deviceID == g_openglDeviceID ? 10 : 0;
 }
 
@@ -25,7 +28,8 @@ inline bool gpuCanDecode(const GPUInfo& g, const char* codec)
     return true;   // H.264 / HEVC は対象 GPU（sm_75 以降）すべて
 }
 
-// gpus: 重みを読む GPU の一覧（設定画面は編集中の値を渡す）。使える GPU が無い・1 タイルなら全部を表示用 GPU に
+// gpus: 重みを読む GPU の一覧（設定画面は編集中の値を渡す）。使える GPU が無い・1 タイルなら全部を表示用 GPU に。
+//   表示用 GPU がそのコーデックを扱えるなら、必ず 1 タイル以上を受け持たせる
 inline std::vector<int> assignDecodeTiles(int nTiles, const char* codec,
                                           const std::vector<GPUInfo>& gpus = g_GPUInfo)
 {
@@ -62,6 +66,21 @@ inline std::vector<int> assignDecodeTiles(int nTiles, const char* codec,
         return c[a].id < c[b].id;
     });
     for (size_t k = 0; given < nTiles; k = (k + 1) % order.size()) { ++cnt[order[k]]; ++given; }
+
+    // 表示用 GPU は必ず 1 タイル以上受け持つ（重みの比で 0 に丸められたとき）。全部を別 GPU に回すと、
+    //   全タイルが転送・展開を通って表示用 GPU に届くのを待つことになり、表示用 GPU の NVDEC も遊ぶ。
+    //   1 つ減らすのは一番多く受け持つ GPU（同じなら重みの小さい方 → 番号の大きい方）
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (!c[i].primary || cnt[i] > 0) continue;
+        size_t donor = c.size();
+        for (size_t j = 0; j < c.size(); ++j) {
+            if (j == i || cnt[j] <= 0) continue;
+            if (donor == c.size() || cnt[j] > cnt[donor]
+                || (cnt[j] == cnt[donor] && (c[j].w < c[donor].w || (c[j].w == c[donor].w && c[j].id > c[donor].id))))
+                donor = j;
+        }
+        if (donor < c.size()) { --cnt[donor]; ++cnt[i]; }
+    }
 
     for (size_t i = 0; i < c.size(); ++i) if (c[i].primary)  out.insert(out.end(), cnt[i], c[i].id);
     for (size_t i = 0; i < c.size(); ++i) if (!c[i].primary) out.insert(out.end(), cnt[i], c[i].id);

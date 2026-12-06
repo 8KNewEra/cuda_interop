@@ -660,7 +660,7 @@ void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
 
     showFrame(Frame);
 
-    // OpenGL へ画像を渡して描画。一時停止中は再描画だけ（フィルタ変更・画像保存用）。すぐ出す（出してよい時刻なし）
+    // engine へ渡して処理・描画。一時停止中は再描画だけ（フィルタ変更・画像保存用）。すぐ出す（出してよい時刻なし）
     engine_->setNextRelease(0);
     if (!pause_flag && encode_state != STATE_ENCODE_READY) {
         engine_->upload(Frame);

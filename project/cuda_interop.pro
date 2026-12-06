@@ -86,7 +86,6 @@ SOURCES += \
     $$PWD/src/qmlui/videoengine.cpp \
     $$PWD/src/qmlui/videoengine_ring.cpp \
     $$PWD/src/qmlui/videoengine_display.cpp \
-    $$PWD/src/qmlui/glreferenceproc.cpp \
     $$PWD/src/qmlui/videoitem.cpp \
     $$PWD/src/qmlui/displayprobe.cpp \
     $$PWD/src/qmlui/perfmeter.cpp \
@@ -142,7 +141,6 @@ HEADERS += \
     $$PWD/src/main/mainwindow.h \
     $$PWD/src/main/driverprofile.h \
     $$PWD/src/qmlui/videoengine.h \
-    $$PWD/src/qmlui/glreferenceproc.h \
     $$PWD/src/qmlui/recentsamples.h \
     $$PWD/src/qmlui/videoitem.h \
     $$PWD/src/qmlui/displayprobe.h \
@@ -229,7 +227,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       decode_rows.cuh    : NVDEC のタイル → RGBA の行ごとの共通部（decode_8bit / decode_10bit。デコードの本線）
 #       encode_rows.cuh    : RGBA → NV12 / P010 のタイルの行ごとの共通部（encode_8bit / encode_10bit。エンコードの本線）
 #       xfer_compress.cu   : マルチ GPU の圧縮転送（差分・詰め直し・圧縮チャンクの受け渡し。xfer_codec.cpp から）
-#       proc_filters.cu    : 処理パス（補正・ガウシアン・ソーベル・平均化と GL 版との比べ）。8bit / 10bit 両方
+#       proc_filters.cu    : 処理パス（補正・ガウシアン・ソーベル・平均化）。8bit / 10bit 両方
 #                            （rgba8 / rgba16 のカーネルを並べる。引数の構造体は proc_filters.h。パスの並びは
 #                            src/imageprocess/cuda_imageprocess_filters.cpp）
 #       display_view.cu    : 表示用の縮小（面積平均）と表示ツール（比較・チャンネル・ゼブラ・タイル境界）。

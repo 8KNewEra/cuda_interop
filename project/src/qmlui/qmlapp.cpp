@@ -16,7 +16,6 @@
 
 #include <QApplication>
 #include <QMessageBox>
-#include <QSurfaceFormat>
 #include <QQmlEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -33,28 +32,6 @@
 #pragma comment(lib, "dwmapi.lib")
 
 namespace {
-
-// GL の既定フォーマット。GL を使うのは engine の GL の文脈だけ（GL 版の処理パスと比べるとき・CUDA_VIEWER_FRAMES=gl。
-//   画面の描画は D3D11）
-QSurfaceFormat defaultSurfaceFormat()
-{
-    QSurfaceFormat fmt;
-    fmt.setRenderableType(QSurfaceFormat::OpenGL);
-    fmt.setVersion(4, 5);
-    fmt.setProfile(QSurfaceFormat::CompatibilityProfile);   // ヒストグラムの描画が固定機能（glBegin など）を使う
-    fmt.setDepthBufferSize(24);
-    fmt.setStencilBufferSize(8);
-    fmt.setSwapInterval(g_vsync_swap_interval);
-    // 文脈の既定の色バッファ: 10:10:10:2（以前の Qt の窓の 10bit 化の名残。文脈の形式を揃えるため変えていない）。
-    //   画面に出る深さはスワップチェーンの形式で決まる（DxgiSwapChain）。CUDA_VIEWER_DISPLAY_BITS=8 で 8bit（問題が出たとき用）
-    if (qgetenv("CUDA_VIEWER_DISPLAY_BITS") != "8") {
-        fmt.setRedBufferSize(10);
-        fmt.setGreenBufferSize(10);
-        fmt.setBlueBufferSize(10);
-        fmt.setAlphaBufferSize(2);
-    }
-    return fmt;
-}
 
 // vsync は NVIDIA ドライバの「垂直同期」設定に合わせる（DisplayProbe::vsyncPolicy。設定の変更は再起動で反映）
 //   オン: 表示のペース（docs/RENDER_CORE.md 2）がどのコマをどの vblank に出すかを決める
@@ -152,7 +129,6 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
 void QmlApp::prepare()
 {
     applyVsyncPolicy();
-    QSurfaceFormat::setDefaultFormat(defaultSurfaceFormat());
 
     // Qt Quick は D3D11 で描く（PresentHost が swapchain のデバイスを渡す。engine の組のテクスチャもそのデバイスに作る）
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);

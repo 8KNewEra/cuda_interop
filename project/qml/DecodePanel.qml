@@ -105,6 +105,7 @@ Item {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     text: decodeSettings.weightsEnabled ? "タイルを重みの比で GPU に割り振ってデコードします。重み 0 の GPU は使いません。"
+                                                          + "表示用 GPU は必ず 1 タイル以上を受け持ちます（重みは 1 以上）。"
                                                         : decodeSettings.weightsNote
                     color: Theme.muted; font.family: Theme.font; font.pixelSize: 13
                     lineHeight: 1.25
@@ -165,7 +166,7 @@ Item {
                                 visible: cell.col === 2
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 150
-                                from: 0; to: 10
+                                from: cell.g.minWeight || 0; to: 10
                                 value: cell.g.weight || 0
                                 enabled: cell.g.canDecode !== false && decodeSettings.weightsEnabled
                                 onMoved: (v) => decodeSettings.setWeight(cell.g.id, v)
@@ -187,9 +188,10 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: root.hasFile
-                          ? "このファイル: " + decodeSettings.fileTiles + " タイル。開き直すと反映されます。"
-                          : "次に開いたファイルから反映されます。"
+                    text: !root.hasFile ? "次に開いたファイルから反映されます。"
+                          : decodeSettings.fileTiles === 1
+                            ? "このファイル: タイル分割されていないので表示用 GPU だけでデコードします。重みは次に開くタイル分割の動画から使います。"
+                            : "このファイル: " + decodeSettings.fileTiles + " タイル。開き直すと反映されます。"
                     color: Theme.faint; font.family: Theme.font; font.pixelSize: 12
                 }
 

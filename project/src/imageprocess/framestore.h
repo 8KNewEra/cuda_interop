@@ -2,8 +2,8 @@
 #define FRAMESTORE_H
 
 // ==============================================================
-// FrameStore: 全解像度の画像の置き場（CUDA の array。自分で確保する（ensure）か、GL のテクスチャを map したものを
-//   使う（adopt。既定。VideoEngine::framesOnGl_）。このクラス自体は GL を使わない）
+// FrameStore: 全解像度の画像の置き場（CUDA の array。自分で確保する（ensure）か、外で作った array を使う
+//   （adopt。既定は D3D11 のテクスチャを CUDA に取り込んだもの: D3D11Planes。VideoEngine::framesOn_））
 //   入力（in）  : デコード結果を変換した画像（処理前）。変換のカーネルが surface で書く
 //   処理後（proc）: 処理パスの結果。処理パスが全部 OFF のときは作らず、入力をそのまま使う（VideoEngine::procIsInput_）
 //   どちらも上の行が 0 行目。形式は 8bit 経路 RGBA8 / 10bit 経路 RGBA16。
@@ -36,7 +36,7 @@ public:
     // w × h・形式（rgba16）の入力と処理後を用意する（同じなら何もしない）。確保できなければ false（何も持たない）。
     //   作り直すときは前のものを放す（release と同じ約束）
     bool ensure(int w, int h, bool rgba16);
-    // 外で確保した array（GL のテクスチャを map したものなど）を使う。array を放すのは持ち主（release は object だけ消す）
+    // 外で確保した array（D3D11Planes が取り込んだものなど）を使う。array を放すのは持ち主（release は object だけ消す）
     bool adopt(cudaArray_t in, cudaArray_t proc, int w, int h, bool rgba16);
     // 全部放す。呼ぶ側は、これを読み書きするストリームの仕事を終えてから呼ぶ（texture object は使用中に消せない）
     void release();

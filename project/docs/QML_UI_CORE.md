@@ -1,6 +1,7 @@
 # QML 版 UI のコア
 
-CUDA + OpenGL + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.9）の、Qt Quick 版 UI（`--qml`）。
+CUDA + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.9）の、Qt Quick 版 UI（`--qml`）。
+表示は D3D11（Qt Quick を D3D11 で描き、自前の DXGI スワップチェーンで出す）。GL を使うのは Widgets 版だけ。
 UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ごとの実装・表示の 10bit・機能を足す手順・注意点をまとめる。
 細部は各ファイル先頭のコメント（現状に合わせて更新済み）。
 
@@ -9,7 +10,8 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 | 資料 | 内容 |
 |---|---|
 | `QML_UI_CORE.md`（これ） | UI: 構成・スレッド・QML と C++ の窓口・画面・表示の 10bit・手順・注意点 |
-| `IMG_PROCESS_CORE.md` | 画像処理: VideoEngine の GL / CUDA 資源、処理パスと各シェーダの計算、表示ツール、ヒストグラム、スポイト、画像保存 |
+| `IMG_PROCESS_CORE.md` | 画像処理: VideoEngine の CUDA の資源、処理パスの計算、表示用の縮小と表示ツール、ヒストグラム、スポイト、画像保存 |
+| `RENDER_CORE.md` | 描画（表示）: 表示の経路（D3D11・DXGI）、拍、表示のペース、組の輪、画面に出たコマの計測、診断 |
 | `DECODE_CORE.md` | デコード: デコーダの選択、スレッドと受け渡し、AVI / CPU / NVDEC（1 タイル・マルチタイル・マルチ GPU）、YUV → RGBA。8 節がマルチ GPU デコードの詳細 |
 | `ENCODE_CORE.md` | 書き出し: 出力の形、大きさとタイル分割、1 フレームの流れ、別 GPU への転送、NVENC とリング、音声 |
 | `manual.html` | 利用者向けの操作マニュアル |
@@ -25,13 +27,13 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
   中身は `RENDER_CORE.md` 2・8・9 章。
 - `--qml` 引数、または環境変数 `CUDA_VIEWER_UI=qml` で Qt Quick 版。なしなら従来の Widgets 版（`MainWindow` / `GLWidget`）。
 - ファイルを追加・削除したら **qmake を実行してから再ビルド**（`cuda_interop.pro`・`qml.qrc`・`qml/qmldir` の 3 か所に登録が要る）。
-- Windows 専用のリンク: `opengl32`、`nvml`、`pdh`（GPU の 3D / CUDA 使用率）、`dxgi` / `d3d11`（表示の深さ。5 節）、`nvapi64`。
+- Windows 専用のリンク: `opengl32`（Widgets 版）、`nvml`、`pdh`（GPU の 3D / CUDA 使用率）、`dxgi` / `d3d11`（表示・表示の深さ。5 節）、`dwmapi`、`nvapi64`、`dbghelp` / `winmm`（GUI の止まりの診断）。
 - CUDA カーネル（`cuda_kernels/*.cu`）は qmake の extra compiler で nvcc に通す。nvcc は同梱の
   `3rdparty/NVIDIAGPUComputingToolkit/CUDA/v13.0/bin` を優先、対象は sm_75 / 86 / 89 / 90 / 120。対象ファイルは `.pro` の `CUDA_SOURCES`。
   起動口は `src/imageprocess/cuda_imageprocess.cpp`（`cudaLaunchKernel`）。出力はビルドフォルダの `cuda_obj/debug|release/`。
 - 外部ライブラリは `3rdparty/` に同梱（.pro の `THIRDPARTY_DIR`）: CUDA Toolkit（NVML の `nvml.lib` も）、`ffmpeg`、`gpuimg`、`nvapi`、`nvcomp`。
   実行時の DLL（各 bin/）は PATH か exe と同じフォルダに置く（nvCOMP の DLL はビルド後に exe の横へコピー）。
-- シェーダ（`shaders/*`）は実行時にファイルから読む（作業フォルダからの相対パス `../project/shaders/`。`IMG_PROCESS_CORE.md` 2 節）。
+- シェーダ（`shaders/*`）は Widgets 版だけが実行時にファイルから読む（QML 版は使わない。`IMG_PROCESS_CORE.md` 15 節）。
 - 対象 GPU は NVIDIA のみ（CUDA 必須）。UI 上の GPU 名からは先頭の "NVIDIA " を省いている。
 
 ## 2. 全体構成
@@ -42,7 +44,7 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 classDiagram
     direction LR
     class main_cpp["qmlapp.cpp"] {
-        QSurfaceFormat（10:10:10:2）
+        Qt Quick を D3D11 で（setGraphicsApi）
         context property 登録
     }
     class PlayerController {
@@ -52,10 +54,11 @@ classDiagram
         デコード / fps / info スレッドの段取り
     }
     class VideoEngine {
-        GL コンテキスト（GUI スレッド）
+        CUDA（GUI スレッドから積む）
         upload / FBO_Rendering
         ヒストグラム・スポイト・画像保存
     }
+    class PresentHost
     class VideoItem
     class HistogramItem
     class EncodeController
@@ -82,8 +85,9 @@ classDiagram
     PlayerController --> fps_thread : 再生の刻み
     PlayerController --> info_thread : GPU 使用率
     VideoEngine *-- PerfMeter
+    main_cpp --> PresentHost : 表示の窓
     VideoItem ..> VideoEngine : syncFront / frontTexture
-    HistogramItem ..> VideoEngine : syncFront / frontHistTexture
+    HistogramItem ..> VideoEngine : frontHistogram
     DisplayProbe ..> PlayerController : 表示の深さ
 ```
 
@@ -97,7 +101,7 @@ flowchart LR
     subgraph GUI[GUI スレッド]
         QML[QML]
         PC[PlayerController]
-        VE[VideoEngine<br/>自前の GL コンテキスト]
+        VE[VideoEngine<br/>CUDA を積む]
     end
     VC[VblankClock<br/>WaitForVBlank]
     VC -->|拍（onVblankTick。Queued）| VE
@@ -118,10 +122,10 @@ flowchart LR
     VE -->|エンコード中| ET
 ```
 
-- **GUI スレッド**: QML、PlayerController、VideoEngine（GL・CUDA の変換と処理）。
+- **GUI スレッド**: QML、PlayerController、VideoEngine（CUDA の変換と処理を積む）。
 - **描画スレッドは無い**（`presenthost.*`）。UI と映像の描画（`QQuickRenderControl`。sync・`updatePaintNode` も）と Present も GUI スレッド。
-  PresentHost の GL の文脈は VideoEngine と共有。engine は「裏」の組だけに書き、描画は「表」だけを読む。GPU 上の順序はフェンスで渡す
-  （`RENDER_CORE.md` 1・6 章）。Present は待機ハンドルの合図（`QWinEventNotifier`）で次を描くので GUI スレッドは止まらない。
+  Qt Quick は swapchain と同じ D3D11 のデバイスで描く。engine は「裏」の組だけに書き、描画は「表」だけを読む。GPU 上の順序は
+  共有フェンスで渡す（`D3D11FrameSync`。`RENDER_CORE.md` 1・6 章）。Present は待機ハンドルの合図（`QWinEventNotifier`）で次を描くので GUI スレッドは止まらない。
 - **VblankClock**（`vblankclock.*`）: ウィンドウのモニターで `WaitForVBlank` を回し、vblank のたびに GUI スレッドへ拍を届ける（`RENDER_CORE.md` 2）。
 - **デコードスレッド**: ファイルごとに作る（`start_decode_thread`）。受け渡しのハンドシェイクは `DECODE_CORE.md` 3.2。
 - **fps_thread**: 目標 fps（素材の fps × 再生速度）で `processFrame` を叩く。エンコード中は切り離す（`set_fps_driving(false)`）。
@@ -148,15 +152,18 @@ flowchart LR
 | sparklineitem | 推移グラフ `SparklineItem`（シーングラフの三角形で描く。`qml/Sparkline.qml` の中身） |
 | displayprobe | 画面に出るまでの深さ（モニター出力・画面合成・独立フリップ・NVIDIA Deep color。5 節） |
 | windowchrome | フレームレスでもスナップ・影・角丸を残すための WM_NCCALCSIZE / WM_NCHITTEST 処理（Windows） |
-| qmlapp | Qt Quick 版の起動（`QmlApp::prepare` / `run`）。GL の既定フォーマット・vsync の方針、QML の読み込み、PresentHost の初期化（失敗したら理由を出して終了）と engine へのつなぎ（`connectEngineHooks`） |
+| qmlapp | Qt Quick 版の起動（`QmlApp::prepare` / `run`）。Qt Quick の描画 API（D3D11）・vsync の方針、QML の読み込み、PresentHost の初期化（失敗したら理由を出して終了）と engine へのつなぎ（`connectEngineHooks`） |
 | presenthost | 表示の窓。いつ 1 枚描いて出すか（待機ハンドルの合図・UI の変更・engine の拍）。`QQuickRenderControl` で見えない `QQuickWindow` を描く（`RENDER_CORE.md` 1） |
 | vblankclock | ウィンドウのモニターの vblank の時刻と周期（`WaitForVBlank` の専用スレッド）。vblank ごとに GUI スレッドへ拍を届ける（`setTick`） |
-| dxgiswapchain | 自前の DXGI フリップ型スワップチェーン（D3D11 デバイス・待ち行列 1 枚・待機ハンドル・描く先の canvas・Present・表示の統計）。GL は知らない |
+| dxgiswapchain | 自前の DXGI フリップ型スワップチェーン（D3D11 デバイス・待ち行列 1 枚・待機ハンドル・描く先の canvas・Present・表示の統計） |
+| d3d11framesync | 描画（D3D11）と engine の CUDA の順番（共有フェンス 2 本: wrote / drawn）と描画の GPU の時間（`RENDER_CORE.md` 1.4） |
+| displaytexture | 組のテクスチャ（D3D11 の RGBA16F を CUDA に取り込み、surface で書く） |
+| videoengine_display | 映す範囲・表示用の縮小と表示ツール・描き直し・ヒストグラム（`IMG_PROCESS_CORE.md` 8・9） |
+| guiactivity / guistallwatch | 診断: GUI スレッドの主な処理の印 / GUI スレッドが止まったときの呼び出し履歴（`RENDER_CORE.md` 9） |
 | videoengine_ring | VideoEngine の組の輪（表・処理済み・裏・空き）。どの組に書くか、どのコマを表に入れるか、組の数（表示用 GPU の空きメモリで 2〜4）（`RENDER_CORE.md` 6） |
 | recentsamples | 直近 N 個の測り値の百分位（表示の計測） |
 | presenttrace | 診断（`RENDER_DEBUG=1` で `render_present.csv`）。Present ごとに、締め切りの vblank に出たか・遅れたならどの段で越えたか（描き始め / GPU の描画 / 画面に入るまで）を実測で分ける |
 | presenttimeline | 表示の実績（どの present がどの vblank に出たか）。映像のコマが予定の vblank に出たかを、前のコマとの vblank の差と予定の sync の差で判定する（`RENDER_CORE.md` 1） |
-| gldxinterop | D3D11 のテクスチャを GL のテクスチャとして使う（WGL_NV_DX_interop2。lock / unlock） |
 | quickinputforwarder | 見える窓の入力（マウス・ホイール・キー・フォーカス）を見えない `QQuickWindow` へ渡す |
 
 ほかに `src/main/main.cpp`（起動。ログのファイル出力、Widgets 版と Qt Quick 版の振り分け）、`src/main/fps_thread.*`、`src/info/info_thread.*`、
@@ -209,7 +216,7 @@ flowchart LR
 - 細かい値は個別のプロパティにせず `QVariantMap`（`filterParams` / `videoInfo` / `perf` / `pick`）でまとめて渡し、書き込みは
   `setFilterParam(key, v)`（エンコード設定は `encoder.setValue(key, v)`）。キーを足すときは読み（`filterParams`）と書き（`setFilterParam`）をそろえる。
 - 設定の本体は `g_AppSettings` / `EncodeSettings` / `g_GPUInfo`（`__global__.h`）。QML 側は値を持たない（表示用の一時状態だけ）。
-  画像処理の値を変えたら `engine_->filter_change_flag = true`（次の描画で uniform を送り直す）。
+  画像処理の値を変えたら `engine_->filter_change_flag = true`（次の描画で処理パスの値を作り直す）。
 - ini（`setting.ini`）は起動時に読み、終了時に `logfile_control` のデストラクタがまとめて保存する（画像処理は `[Filter]`、
   エンコードは `[Encodesetting]`、画像保存は `[Screenshot]`、デコードは `[Decode]`、GPU ごとの重みは GPU のグループ）。
 
@@ -236,20 +243,21 @@ flowchart LR
 ダイアログ … EncodePanel / ScreenshotPanel / DecodePanel / PropertiesPanel
 ```
 
-- 映像（VideoItem）: engine の表の組（`frontTexture()`。sync の最初に `syncFront` で出してよいコマを表へ入れる）を
-  `QSGOpenGLTexture::fromNative` で包むだけ（コピーなし。GL の実体は engine が持つ）。
-  FBO は下の行から並ぶので表示時に上下反転。左 / 中ドラッグ = 移動、ホイール = 拡大縮小（カーソル位置固定）、ダブルクリック = 等倍、最大 1 画素 = 32px。
-  描く前に engine の `frameFence` を待ち、描き終えるたびに（Present の前）`displayDoneFence` を出す（PresentHost の `afterRendering`。`beginExternalCommands` で Qt がためた描画を先に GL へ出してから）。
+- 映像（VideoItem）: engine の表の組（`frontTexture()`。D3D11 の RGBA16F。sync の最初に `syncFront` で出してよいコマを表へ入れる）を
+  QRhiTexture（`createFrom`）で包むだけ（コピーなし。実体は engine が持つ。テクスチャが変わったときだけ包み直す: `DisplayTexture::id`）。
+  組のテクスチャは表示の大きさで、映す範囲だけが入っている（`setView` で engine に頼む。`IMG_PROCESS_CORE.md` 8）。新しい範囲のコマが来るまでは
+  表のコマの範囲から読み替えて貼る。左 / 中ドラッグ = 移動、ホイール = 拡大縮小（カーソル位置固定）、ダブルクリック = 等倍、最大 1 画素 = 32px。
+  貼る前に表のコマを engine が書き終えるのを GPU で待つ（`waitFrontWritten`。`RENDER_CORE.md` 1.4）。
 - ファイルのドロップで開ける（`isSupportedFile` で判定）。
 
 ### 4.2 画像処理パネル（FilterPanel）
 
 - **画像処理タブ**（映像そのものを変える。ヒストグラム・画像保存・エンコードに入る）: 画像補正、色補正、トーンカーブ、ガウシアン、ソーベル、平均化。
 - **表示ツールタブ**（画面表示だけ。ヒストグラム・画像保存・エンコードには入らない）: 比較表示、チャンネル表示、タイル境界チェック、スポイト、ゼブラ。
-- 処理の中身・設定値と uniform の対応は `IMG_PROCESS_CORE.md` の 5〜10 節。
+- 処理の中身・設定値とカーネルの値の対応は `IMG_PROCESS_CORE.md` の 5〜10 節。
 - 共通仕様: 大項目が OFF の間は小項目を触れない。スライダーのダブルクリックで既定値。係数の直接編集は保存しない（サイズ・σ・正規化だけ ini に残る）。
 - トーンカーブの編集画面は C++ の表（`player.curveLut(ch)`）をそのまま描く。点は `setCurvePoints(ch, [{x,y},...])`。
-- 比較表示の境目は画面上でドラッグ（0.1% 単位）。タイル境界の線と番号は QML が描く（段差の強調はシェーダ）。
+- 比較表示の境目は画面上でドラッグ（0.1% 単位）。タイル境界の線と番号は QML が描く（段差の強調は表示用の縮小のカーネル）。
 
 ### 4.3 動画情報（InfoPanel）
 
@@ -270,6 +278,10 @@ flowchart LR
 - Presented frames: Present interval（画面に入った合図の間隔）・Upload→present・Jitter (σ)（budget の 10% 超で橙、25% 超で赤）・
   Skipped / shown（画面に出たコマの番号の飛びの累計 / 画面に出した枚数。ファイルごと）・└ overwritten（そのうち表に入る前に上書きした枚数）と Present interval の推移。
   リフレッシュより速い再生では、デコーダが送らずに捨てたコマも番号の飛びに入る（意図どおりの間引き）。
+  範囲の終わりから始めへ戻る（ループ）ときは、終わりまでと始めからの分だけを数える（`VideoEngine::frameStepSince`。以前は番号の差を
+  そのまま使い、一周するたびに範囲の長さぶん増えていた）。
+  数えるのは、前に出たコマと同じ安定した再生（`steadySession_`。順方向の再生が始まるたびに変わる）の中で描いたコマどうしだけ。
+  逆再生から戻った直後に、逆再生中に描いたコマが画面に出ると、その番号の差を飛ばしとして数えていた。
   受け取り間隔が一定でも表示間隔がばらつけばカクついて見える。測り方は `RENDER_CORE.md` 8・9（CSV ログもそこ）。
 - 段と測り方は `IMG_PROCESS_CORE.md` 13 節。デコード = `decode_thread::decode_time_ms`（`get_decode_image` の実時間）。
   GPU の結果は 4 フレームのリングで待たずに回収。
@@ -284,9 +296,9 @@ flowchart LR
   |---|---|
   | Decode (wait) | デコードスレッドが `get_decode_image` で待った時間（NVDEC は先読みで並行するので限界ではない）。内訳: Read / GPUn send・recv / Issue copies / Other |
   | Convert (YUV→RGB) | NV12 / P010 / YUV → RGBA の CUDA カーネル（`interop_stream` の CUDA イベント） |
-  | Filters | 画像処理のシェーダ（全パス。GL タイムスタンプ） |
-  | Display tools | 表示専用パス（比較・チャンネル・ゼブラ・タイル境界。GL タイムスタンプ） |
-  | Histogram | ヒストグラムの集計と描画 |
+  | Filters | 処理パス（全パス。CUDA イベント） |
+  | Display tools | 表示用の縮小と表示ツール（比較・チャンネル・ゼブラ・タイル境界。CUDA イベント） |
+  | Histogram | ヒストグラムの集計（CUDA イベント） |
   | Upload (CPU) | `VideoEngine::upload` 全体の CPU 時間（GUI スレッド。GPU 待ちを含む） |
   | Compress / Transfer / Decompress | マルチ GPU デコードの圧縮・転送・展開（内訳: Fetch / nvCOMP decompress / Delta decode + write） |
   | Upload interval | 新しいコマを upload した間隔（画面に出た間隔ではない） |
@@ -306,7 +318,9 @@ flowchart LR
 ### 4.6 デコード設定（DecodePanel / DecodeSettings。ファイル → デコード設定…）
 
 - GPU ごとの重み（0〜10）と転送の圧縮。反映は次に開いたとき（「OK して開き直す」で今の位置から開き直す）。
-- GPU が 1 基、または今のファイルがタイル分割されていなければ重みを変えられない（`weightsNote`）。使う GPU が 1 枚なら圧縮は「なし」表示。
+- GPU が 1 基なら重みを変えられない（`weightsNote`）。表示用 GPU の重みは 1 以上（必ず 1 タイル以上を受け持つ）。
+  今のファイルがタイル分割されていなくても変えられる（そのファイルは表示用 GPU だけでデコードし、重みは次に開くタイル分割の動画から使う）。
+  使う GPU が 1 枚なら圧縮は「なし」表示。
 - 中身は `DECODE_CORE.md` の 8 節。
 
 ### 4.7 エンコード設定（EncodePanel / EncodeController）
@@ -327,24 +341,21 @@ flowchart LR
 
 ### 5.1 仕組み
 
-- `main.cpp` の既定サーフェス形式で色バッファ 10:10:10:2 を要求（アルファ 2bit も指定しないと WGL が 8bit 形式を選ぶ）。
-  VideoEngine・共有コンテキスト・ウィンドウで同じ形式にそろえる（共有には同じ形式が要る）。取れなければ 8bit に落ちる。
-  10bit 経路の RGBA16 をシーングラフがそのまま描くので 10bit で出る。`CUDA_VIEWER_DISPLAY_BITS=8` で従来の 8bit。
-- 自前の表示（既定）では、スワップチェーンと共有テクスチャの形式（R10G10B10A2 / `CUDA_VIEWER_DISPLAY_BITS=8` なら R8G8B8A8）で決まる
-  （`PresentHost::displayBits`）。ウィンドウ表示でも SDR 10bit のまま出る（`tools/dxgi10_test` で確認）。
-- 従来の経路では、実際の深さは `sceneGraphInitialized` で読んで `PlayerController::setDisplayBits`。
+- 表示の深さはスワップチェーンと canvas の形式（R10G10B10A2 / `CUDA_VIEWER_DISPLAY_BITS=8` なら R8G8B8A8）で決まる
+  （`PresentHost::displayBits` → `PlayerController::setDisplayBits`）。組のテクスチャは RGBA16F（半精度）なので、10bit 経路の値は
+  そのまま canvas まで届く。ウィンドウ表示でも SDR 10bit のまま出る（`tools/dxgi10_test` で確認）。
 - 画面に出るまでの深さは `displayprobe.*` が読む:
   - モニター出力 = `IDXGIOutput6::GetDesc1().BitsPerColor`（`setOutputBits`）
   - 画面合成 = `DuplicateOutput1` の形式（SDR デスクトップは 8bit、HDR / 自動カラー管理なら FP16。`setCompositionBits`）
   - 全画面で合成を通るか = 描き直しても Desktop Duplication に新しいフレームが来なければ直接出している（独立フリップ。`setComposed`）
   - NVIDIA の「Deep color for 3D applications」（`OGL_DEEP_COLOR_SCANOUT`、既定で有効）: 有効なら OpenGL の 10bit ウィンドウは
-    ドライバが合成の外で 10bit のまま出す。公開 API で取れないので NVAPI の DRS でアプリのプロファイル → ベースプロファイルの順に読む
+    ドライバが合成の外で 10bit のまま出す（OpenGL 向けの名前だが、D3D11 の表示（自前の DXGI スワップチェーン）でも効く: 2026-12、ウィンドウ表示・SDR・画面合成 8bit で `ramp10_narrow.avi` の上半分が滑らかに見えることを確認。下の 5.2 の表は GL の表示の頃の結果）。公開 API で取れないので NVAPI の DRS でアプリのプロファイル → ベースプロファイルの順に読む
     （`nvDeepColorScanout`、`setDeepColorScanout`）。
   - 起動時・`screenChanged`・`visibilityChanged`・アクティブになったときに読み直す。
 - 表示: Process/Render Depth = 処理（`engine_->highBitDepth()` で 16 / 8）/ 表示（min(色バッファ, 素材 10 / 8)）。
   `→ 8bit` は画面に出るまでの一番浅い段（合成を通るときの画面合成、モニター出力）が表示より浅いときだけ付ける。
 
-### 5.2 実機の結果（RTX 5000 Ada、2026-11）
+### 5.2 実機の結果（RTX 5000 Ada、2026-11。表示が GL だった頃）
 
 テスト動画（RGB 10bit、FFV1 / gbrp10le の AVI。CPU デコードの GBRP10 経路で RGB の値がそのまま入る）:
 - `ramp10.avi`: 4096×4096、上半分 0..1023 の 1024 段（4px 幅）、下半分 256 段（16px 幅）。検証コマンドの段数を数える用
@@ -382,7 +393,7 @@ flowchart LR
 
 ### 7.1 画像処理・表示ツールを 1 つ足す
 
-`IMG_PROCESS_CORE.md` の 14 節（設定 → シェーダ → PlayerController → *Params.qml → 登録 → 確認）。
+`IMG_PROCESS_CORE.md` の 14 節（設定 → 処理パス / 表示ツールのカーネル → PlayerController → *Params.qml → 登録 → 確認）。
 
 ### 7.2 ダイアログを 1 つ足す
 

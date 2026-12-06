@@ -12,13 +12,15 @@
 class DecodeSettings : public QObject
 {
     Q_OBJECT
-    // [{id, name, sm, weight, canDecode, primary, dec, tiles}]（tiles = 今のファイルで受け持つ本数の見込み、-1 = なし）
+    // [{id, name, sm, weight, minWeight, canDecode, primary, dec, tiles}]（tiles = 今のファイルで受け持つ本数の見込み、-1 = なし。
+    //   minWeight = 重みの下限: 表示用 GPU は 1、ほかは 0）
     Q_PROPERTY(QVariantList gpus     READ gpus     NOTIFY changed)
     Q_PROPERTY(int     fileTiles READ fileTiles NOTIFY changed)   // 0 = GPU デコードのタイル動画を開いていない
     Q_PROPERTY(bool    dirty     READ dirty     NOTIFY changed)
     // 編集中の重みで 2 枚以上の GPU を使うか（1 枚なら転送が無いので圧縮の設定は使わない）
     Q_PROPERTY(bool    multiGpu  READ multiGpu  NOTIFY changed)
-    // 重みを変えられるか（GPU が 1 基・今のファイルが 1 タイルなら不可）と、不可のときの理由
+    // 重みを変えられるか（GPU が 1 基なら不可）と、不可のときの理由。1 タイルの動画を開いていても変えられる
+    //   （その動画は表示用 GPU だけでデコードし、重みは次に開くタイル分割の動画から効く）
     Q_PROPERTY(bool    weightsEnabled READ weightsEnabled NOTIFY changed)
     Q_PROPERTY(QString weightsNote    READ weightsNote    NOTIFY changed)
     // 転送の圧縮: "none" / "cascaded" / "bitcomp" / "ans"、差分

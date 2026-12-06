@@ -5,14 +5,13 @@
 //   convolve: gaussian.frag / averaging.frag（係数の畳み込み。ガウシアンはシャープ化も）
 //   sobel   : sobel.frag（エッジのみ / ピーキング）
 //   copy    : 素通し（全部 OFF のとき。averaging.frag の u_filterEnabled = 0 と同じ）
-//   diff    : 2 枚の差の集計（GL 版と CUDA 版の比べ。CUDA_VIEWER_PROC=compare）
 //   中身は画素の型（uchar4 = RGBA8 / ushort4 = RGBA16）のテンプレート（*Body）にして、ファイルの最後で
 //   8bit 経路・10bit 経路ごとに extern "C" のカーネルを並べる（他の .cu と同じく名前をそのまま公開）
 //   計算の順番・式はシェーダと同じにしてある（足す順番も同じ。差は pow などの精度の違いだけになる）
 //   速さのために:
 //   ・畳み込み・ソーベルは、ブロックが使う範囲（周り R 画素込み）を 1 回だけ読んで共有メモリへ置いてから計算する
 //   ・補正（color）が次のパスの前にあるときは、次のパスが読むときに補正をかける（補正だけのパスを作らない）。
-//     補正の結果はパスの間と同じ形式（RGBA8 / RGBA16）へ丸めてから使うので、GL 版（パスごとに FBO へ書く）と同じ値になる
+//     補正の結果はパスの間と同じ形式（RGBA8 / RGBA16）へ丸めてから使うので、パスごとに書いたのと同じ値になる
 // ==============================================================
 #include "proc_filters.h"
 
@@ -28,26 +27,24 @@ struct F3 { float r, g, b; };
 __device__ __forceinline__ float clamp01(float v) { return fminf(fmaxf(v, 0.0f), 1.0f); }
 __device__ __forceinline__ int   clampi(int v, int lo, int hi) { return min(max(v, lo), hi); }
 
-// ---- 読み書き（flipY は行を数える向き）----
+// ---- 読み書き ----
 __device__ __forceinline__ uchar4 ldg(const uchar4* p)   { return __ldg(p); }
 __device__ __forceinline__ ushort4 ldg(const ushort4* p) { return __ldg(p); }
 
 template <typename P>
-__device__ __forceinline__ P loadRaw(const Image& im, int x, int y, int h)
+__device__ __forceinline__ P loadRaw(const Image& im, int x, int y)
 {
-    const int yy = im.flipY ? (h - 1 - y) : y;
-    if (im.ptr) return ldg(reinterpret_cast<const P*>(static_cast<const char*>(im.ptr) + size_t(yy) * im.pitch) + x);
+    if (im.ptr) return ldg(reinterpret_cast<const P*>(static_cast<const char*>(im.ptr) + size_t(y) * im.pitch) + x);
     P v;
-    surf2Dread(&v, im.surf, x * int(sizeof(P)), yy);
+    surf2Dread(&v, im.surf, x * int(sizeof(P)), y);
     return v;
 }
 
 template <typename P>
-__device__ __forceinline__ void storeRaw(const Image& im, int x, int y, int h, P v)
+__device__ __forceinline__ void storeRaw(const Image& im, int x, int y, P v)
 {
-    const int yy = im.flipY ? (h - 1 - y) : y;
-    if (im.ptr) reinterpret_cast<P*>(static_cast<char*>(im.ptr) + size_t(yy) * im.pitch)[x] = v;
-    else        surf2Dwrite(v, im.surf, x * int(sizeof(P)), yy);
+    if (im.ptr) reinterpret_cast<P*>(static_cast<char*>(im.ptr) + size_t(y) * im.pitch)[x] = v;
+    else        surf2Dwrite(v, im.surf, x * int(sizeof(P)), y);
 }
 
 template <typename P>
@@ -73,7 +70,7 @@ __device__ __forceinline__ ushort4 fromF(F3 c, ushort4*)
 template <typename P>
 __device__ __forceinline__ F3 loadClamped(const Image& im, int x, int y, int w, int h)
 {
-    return toF(loadRaw<P>(im, clampi(x, 0, w - 1), clampi(y, 0, h - 1), h));
+    return toF(loadRaw<P>(im, clampi(x, 0, w - 1), clampi(y, 0, h - 1)));
 }
 
 // GLSL の smoothstep / mix
@@ -140,7 +137,7 @@ __device__ __forceinline__ void colorBody(const Image& src, const Image& dst, in
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= w || y >= h) return;
-    storeRaw(dst, x, y, h, fromF(applyColor(toF(loadRaw<P>(src, x, y, h)), a), (P*)nullptr));
+    storeRaw(dst, x, y, fromF(applyColor(toF(loadRaw<P>(src, x, y)), a), (P*)nullptr));
 }
 
 // ---- 共有メモリの窓（畳み込み・ソーベル共用）----
@@ -216,7 +213,7 @@ __device__ __forceinline__ void convolveBody(const Image& src, const Image& dst,
             out.g = clamp01(c.y + a.amount * (c.y - out.g));
             out.b = clamp01(c.z + a.amount * (c.z - out.b));
         }
-        storeRaw(dst, x, y, h, fromF(out, (P*)nullptr));
+        storeRaw(dst, x, y, fromF(out, (P*)nullptr));
     }
 }
 
@@ -260,7 +257,7 @@ __device__ __forceinline__ void sobelBody(const Image& src, const Image& dst, in
             out = center;
             if (mag > a.threshold) out = { mixf(center.r, a.color[0], t), mixf(center.g, a.color[1], t), mixf(center.b, a.color[2], t) };
         }
-        storeRaw(dst, x, y, h, fromF(out, (P*)nullptr));
+        storeRaw(dst, x, y, fromF(out, (P*)nullptr));
     }
 }
 
@@ -271,56 +268,7 @@ __device__ __forceinline__ void copyBody(const Image& src, const Image& dst, int
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= w || y >= h) return;
-    storeRaw(dst, x, y, h, loadRaw<P>(src, x, y, h));
-}
-
-// ---- 差の集計: スレッドごとに数え、ブロックで足してから全体へ（atomic を減らす）----
-__device__ __forceinline__ unsigned int ch(const uchar4& v, int c)  { return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
-__device__ __forceinline__ unsigned int ch(const ushort4& v, int c) { return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
-
-template <typename P>
-__device__ __forceinline__ void diffBody(const Image& a, const Image& b, int w, int h, DiffStats* out)
-{
-    __shared__ unsigned int       sMax[4];
-    __shared__ unsigned long long sCnt[12];
-    __shared__ unsigned long long sWorst;
-    const int tid = threadIdx.x;
-    if (tid < 4) sMax[tid] = 0;
-    if (tid < 12) sCnt[tid] = 0;
-    if (tid == 0) sWorst = 0;
-    __syncthreads();
-
-    unsigned int mx[4] = {0, 0, 0, 0};
-    unsigned int c1[4] = {0, 0, 0, 0}, c2[4] = {0, 0, 0, 0}, c3[4] = {0, 0, 0, 0};
-    unsigned long long worst = 0;
-    const size_t total  = size_t(w) * size_t(h);
-    const size_t stride = size_t(gridDim.x) * blockDim.x;
-    for (size_t i = size_t(blockIdx.x) * blockDim.x + tid; i < total; i += stride) {
-        const int x = int(i % size_t(w)), y = int(i / size_t(w));
-        const P pa = loadRaw<P>(a, x, y, h), pb = loadRaw<P>(b, x, y, h);
-#pragma unroll
-        for (int c = 0; c < 4; ++c) {
-            const unsigned int va = ch(pa, c), vb = ch(pb, c);
-            const unsigned int d = va > vb ? va - vb : vb - va;
-            mx[c] = max(mx[c], d);
-            c1[c] += d >= 1; c2[c] += d >= 2; c3[c] += d >= 3;
-            const unsigned long long key = (static_cast<unsigned long long>(d) << 40) | (static_cast<unsigned long long>(c) << 32)
-                                         | (static_cast<unsigned long long>(y & 0xffff) << 16) | static_cast<unsigned long long>(x & 0xffff);
-            if (d > 0 && key > worst) worst = key;
-        }
-    }
-#pragma unroll
-    for (int c = 0; c < 4; ++c) {
-        atomicMax(&sMax[c], mx[c]);
-        if (c1[c]) atomicAdd(&sCnt[c * 3 + 0], static_cast<unsigned long long>(c1[c]));
-        if (c2[c]) atomicAdd(&sCnt[c * 3 + 1], static_cast<unsigned long long>(c2[c]));
-        if (c3[c]) atomicAdd(&sCnt[c * 3 + 2], static_cast<unsigned long long>(c3[c]));
-    }
-    if (worst) atomicMax(&sWorst, worst);
-    __syncthreads();
-    if (tid < 4) atomicMax(&out->maxDiff[tid], sMax[tid]);
-    if (tid < 12 && sCnt[tid]) atomicAdd(&out->atLeast[tid / 3][tid % 3], sCnt[tid]);
-    if (tid == 0 && sWorst) atomicMax(&out->worst, sWorst);
+    storeRaw(dst, x, y, loadRaw<P>(src, x, y));
 }
 
 } // namespace
@@ -329,7 +277,7 @@ __device__ __forceinline__ void diffBody(const Image& a, const Image& b, int w, 
 // ==============================================================
 // カーネル（8bit 経路 = rgba8 / 10bit 経路 = rgba16）。起動口は CUDA_ImageProcess::proc_*（cuda_imageprocess.cpp）
 //   ブロック: color / copy は 32×8 で 1 画素ずつ、convolve / sobel は kTileBX×kTileBY で kTileBX×（kTileBY×kTileRows）、
-//   diff は 256 スレッドの grid-stride。convolve は係数の大きさ（r1..r4 = 3×3..9×9）ごとに展開した別のカーネル
+//   convolve は係数の大きさ（r1..r4 = 3×3..9×9）ごとに展開した別のカーネル
 // ==============================================================
 #define PROC_FILTER_KERNELS(SUF, P)                                                                                         \
 extern "C" __global__ void proc_color_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h,                \
@@ -356,10 +304,7 @@ proc_sobel_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, 
                           procgpu::ColorArgs pre)                                                                         \
 { procgpu::sobelBody<P>(src, dst, w, h, a, usePre, pre); }                                                                \
 extern "C" __global__ void proc_copy_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h)                 \
-{ procgpu::copyBody<P>(src, dst, w, h); }                                                                                 \
-extern "C" __global__ void proc_diff_##SUF##_kernel(procgpu::Image a, procgpu::Image b, int w, int h,                     \
-                                                    procgpu::DiffStats* out)                                              \
-{ procgpu::diffBody<P>(a, b, w, h, out); }
+{ procgpu::copyBody<P>(src, dst, w, h); }
 
 PROC_FILTER_KERNELS(rgba8, uchar4)
 PROC_FILTER_KERNELS(rgba16, ushort4)

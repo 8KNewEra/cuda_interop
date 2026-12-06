@@ -191,7 +191,6 @@ void VideoEngine::redisplay()
         retryLater(2);
         return;
     }
-    if (!glCurrent()) return;
     if (!acquireBack()) { retryLater(2); return; }
 
     // 処理後は変わっていない（最後に処理したコマ）。ヒストグラムは組ごとに持つので積み直す

@@ -1,13 +1,12 @@
 // ==============================================================
-// CUDA_ImageProcess の処理パス（並び・パスの間のバッファ・トーンカーブの表・GL 版との比べ）
-//   カーネルの起動は cuda_imageprocess.cpp の proc_color / proc_convolve / proc_sobel / proc_copy / proc_diff、
+// CUDA_ImageProcess の処理パス（並び・パスの間のバッファ・トーンカーブの表）
+//   カーネルの起動は cuda_imageprocess.cpp の proc_color / proc_convolve / proc_sobel / proc_copy、
 //   カーネルは cuda_kernels/proc_filters.cu。使う VideoEngine の流れは docs/IMG_PROCESS_CORE.md 5.5
 // ==============================================================
 #include "src/imageprocess/cuda_imageprocess.h"
 #include "src/main/apicheck.h"
 
 #include <QDebug>
-#include <QStringList>
 #include <algorithm>
 #include <cstring>
 
@@ -53,17 +52,6 @@ void CUDA_ImageProcess::proc_release()
     procCurveSerial_ = ~0ull;
 }
 
-void CUDA_ImageProcess::proc_free_compare()
-{
-    for (ProcCmp& c : procCmp_) {
-        if (c.dev)  cudaFree(c.dev);
-        if (c.host) cudaFreeHost(c.host);
-        if (c.done) cudaEventDestroy(c.done);
-        c = ProcCmp{};
-    }
-    procCmpReady_ = false;
-}
-
 procgpu::Image CUDA_ImageProcess::proc_buf_image(int i) const
 {
     procgpu::Image im;
@@ -75,16 +63,6 @@ procgpu::Image CUDA_ImageProcess::proc_buf_image(int i) const
 bool CUDA_ImageProcess::proc_is_identity(const ProcParams& p)
 {
     return !p.colorPass() && !p.gaussianOn && !p.sobelOn && !p.averagingOn;
-}
-
-QString CUDA_ImageProcess::proc_pass_names(const ProcParams& p)
-{
-    QStringList n;
-    if (p.colorPass())   n << "color";
-    if (p.gaussianOn)    n << (p.gaussianMode == 1 ? "sharpen" : "gaussian");
-    if (p.sobelOn)       n << (p.sobelMode == 2 ? "peaking" : "sobel");
-    if (p.averagingOn)   n << "averaging";
-    return n.isEmpty() ? QStringLiteral("copy") : n.join(' ');
 }
 
 // i 番のバッファを w×h の大きさ・形式で用意する（大きさか形式が変わったら全部作り直す）
@@ -133,7 +111,7 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
     enum Pass { Color, Gaussian, Sobel, Averaging, Copy };
     Pass passes[4];
     int n = 0;
-    // 並びは GL 版と同じ: 補正 → ガウシアン → ソーベル → 平均化（補正後の画でエッジ・ぼかしを見る）
+    // 並びは Widgets 版と同じ: 補正 → ガウシアン → ソーベル → 平均化（補正後の画でエッジ・ぼかしを見る）
     if (p.colorPass())  passes[n++] = Color;
     if (p.gaussianOn)   passes[n++] = Gaussian;
     if (p.sobelOn)      passes[n++] = Sobel;
@@ -199,94 +177,4 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
         in = out;
     }
     return true;
-}
-
-// ==============================================================
-// 比べ（CUDA_VIEWER_PROC=compare）
-// ==============================================================
-
-bool CUDA_ImageProcess::proc_init_compare()
-{
-    if (procCmpReady_) return true;
-    for (ProcCmp& c : procCmp_) {
-        if (!CUDA_OK(cudaMalloc(&c.dev, sizeof(procgpu::DiffStats)))
-            || !CUDA_OK(cudaMallocHost(&c.host, sizeof(procgpu::DiffStats)))
-            || !CUDA_OK(cudaEventCreateWithFlags(&c.done, cudaEventDisableTiming)))
-            return false;
-    }
-    procWinTimer_.start();
-    procCmpReady_ = true;
-    return true;
-}
-
-bool CUDA_ImageProcess::proc_compare(const procgpu::Image& ref, const procgpu::Image& out, int w, int h, bool rgba16,
-                                     const ProcParams& p, cudaStream_t s)
-{
-    if (!proc_init_compare()) return false;
-    ProcCmp& c = procCmp_[procCmpNext_];
-    if (c.busy) {   // まだ前の結果を読み出せていない（待たずにこのコマは比べない）
-        ++procWin_.skipped;
-        return true;
-    }
-    if (!CUDA_OK(cudaMemsetAsync(c.dev, 0, sizeof(procgpu::DiffStats), s))) return false;
-    if (!proc_diff(ref, out, w, h, rgba16, c.dev, s)) return false;
-    if (!CUDA_OK(cudaMemcpyAsync(c.host, c.dev, sizeof(procgpu::DiffStats), cudaMemcpyDeviceToHost, s))) return false;
-    if (!CUDA_OK(cudaEventRecord(c.done, s))) return false;
-    c.busy = true;
-    c.w = w; c.h = h; c.rgba16 = rgba16;
-    c.passes = proc_pass_names(p);
-    procCmpNext_ = (procCmpNext_ + 1) % kProcCmp;
-    return true;
-}
-
-void CUDA_ImageProcess::proc_collect_compare()
-{
-    if (!procCmpReady_) return;
-    for (int k = 0; k < kProcCmp; ++k) {
-        ProcCmp& c = procCmp_[(procCmpNext_ + k) % kProcCmp];   // 古い順
-        if (!c.busy) continue;
-        const cudaError_t q = cudaEventQuery(c.done);
-        if (q == cudaErrorNotReady) break;      // 後のものも終わっていない
-        c.busy = false;
-        if (!CUDA_OK(q)) continue;
-        const procgpu::DiffStats& d = *c.host;
-        if (procWin_.frames > 0 && (c.w != procWin_.w || c.h != procWin_.h || c.rgba16 != procWin_.rgba16)) proc_log_compare();   // 素材が変わった
-        ++procWin_.frames;
-        procWin_.w = c.w; procWin_.h = c.h; procWin_.rgba16 = c.rgba16; procWin_.passes = c.passes;
-        procWin_.pixels += (unsigned long long)c.w * c.h;
-        for (int ch = 0; ch < 4; ++ch) {
-            procWin_.maxDiff[ch] = std::max(procWin_.maxDiff[ch], d.maxDiff[ch]);
-            for (int t = 0; t < 3; ++t) procWin_.atLeast[ch][t] += d.atLeast[ch][t];
-        }
-        procWin_.worst = std::max(procWin_.worst, d.worst);
-    }
-    if (procWinTimer_.isValid() && procWinTimer_.elapsed() >= 1000) {
-        if (procWin_.frames > 0 || procWin_.skipped > 0) proc_log_compare();
-        procWinTimer_.restart();
-    }
-}
-
-// 例: [proc-compare] 60 frames 3840x2160 8bit [color gaussian] max R1 G1 B0 A0 | >=1 R 0.0123% G 0.0101% B 0% A 0% |
-//     >=2 0 px | >=3 0 px | worst 1 (R) at 1920,1080
-void CUDA_ImageProcess::proc_log_compare()
-{
-    static const char* kCh = "RGBA";
-    const double px = double(std::max<unsigned long long>(1, procWin_.pixels));
-    QString pct;
-    for (int ch = 0; ch < 4; ++ch)
-        pct += QString(" %1 %2%").arg(QLatin1Char(kCh[ch])).arg(100.0 * double(procWin_.atLeast[ch][0]) / px, 0, 'g', 3);
-    unsigned long long ge2 = 0, ge3 = 0;
-    for (int ch = 0; ch < 4; ++ch) { ge2 += procWin_.atLeast[ch][1]; ge3 += procWin_.atLeast[ch][2]; }
-    QString worst = QStringLiteral("none");
-    if (procWin_.worst) {
-        const unsigned d = unsigned(procWin_.worst >> 40), ch = unsigned((procWin_.worst >> 32) & 0xff);
-        const unsigned y = unsigned((procWin_.worst >> 16) & 0xffff), x = unsigned(procWin_.worst & 0xffff);
-        worst = QString("%1 (%2) at %3,%4").arg(d).arg(QLatin1Char(kCh[ch & 3])).arg(x).arg(y);
-    }
-    qInfo().noquote() << QString("[proc-compare] %1 frames %2x%3 %4 [%5] max R%6 G%7 B%8 A%9 | >=1%10 | >=2 %11 px | >=3 %12 px | worst %13%14")
-                             .arg(procWin_.frames).arg(procWin_.w).arg(procWin_.h).arg(procWin_.rgba16 ? QStringLiteral("16bit") : QStringLiteral("8bit")).arg(procWin_.passes)
-                             .arg(procWin_.maxDiff[0]).arg(procWin_.maxDiff[1]).arg(procWin_.maxDiff[2]).arg(procWin_.maxDiff[3])
-                             .arg(pct).arg(ge2).arg(ge3).arg(worst)
-                             .arg(procWin_.skipped ? QString(" | skipped %1").arg(procWin_.skipped) : QString());
-    procWin_ = ProcCmpWindow{};
 }

@@ -9,7 +9,6 @@
 #include "src/qmlui/videoengine.h"
 #include "src/main/renderdebug.h"
 #include "src/main/apicheck.h"
-#include "src/qmlui/glreferenceproc.h"
 #include "src/qmlui/d3d11framesync.h"
 
 #include <QDebug>
@@ -49,7 +48,7 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
 QString VideoEngine::ringMemoryText() const
 {
     const qint64 one = DisplayTexture::bytes(displayCap_);
-    const qint64 full = frames_.bytes() + (glRef_ ? glRef_->bytes() : 0);
+    const qint64 full = frames_.bytes();
     return QString("全解像度 %1 GB ＋ 組 %2 個 × %3 GB = %4 GB")
         .arg(full / 1e9, 0, 'f', 2).arg(slotsMade_).arg(one / 1e9, 0, 'f', 3)
         .arg(one * slotsMade_ / 1e9, 0, 'f', 2);
@@ -281,15 +280,14 @@ void VideoEngine::releaseFileResources()
     releaseRenders_ = 0;
     releaseFreedBytes_ = 0;
     releaseDeleteMs_ = 0;
-    // 全解像度の画像・GL 版のテクスチャ・画像保存用（大きさはファイルごと。次のファイルの最初のコマで作り直す:
+    // 全解像度の画像・画像保存用（大きさはファイルごと。次のファイルの最初のコマで作り直す:
     //   forceInputReinit_）。読み書きしている CUDA の仕事を終えてから放す
     waitScreenshotSaved();
     const qint64 t0 = mono_now_ns();
     if (interop_stream) CUDA_OK(cudaStreamSynchronize(interop_stream));
-    releaseFreedBytes_ += frames_.bytes() + (glRef_ ? glRef_->bytes() : 0);
+    releaseFreedBytes_ += frames_.bytes();
     releaseFrameStore();
     procIsInput_ = true;
-    if (glRef_ && glCurrent()) glRef_->releaseTextures();
     if (d_cudaScreenshot) {
         releaseFreedBytes_ += qint64(d_cudaScreenshotPitch) * height_;
         cudaFree(d_cudaScreenshot);

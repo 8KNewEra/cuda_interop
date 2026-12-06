@@ -67,7 +67,7 @@ class PlayerController : public QObject
     Q_PROPERTY(bool perfVisible READ perfVisible WRITE setPerfVisible NOTIFY displayChanged)
     Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)
 
-    // ---- 画像処理（GLSL）----
+    // ---- 画像処理（CUDA の処理パス）----
     Q_PROPERTY(bool gaussian  READ gaussian  WRITE setGaussian  NOTIFY filterChanged)
     // 係数（サイズ・σ・直接編集）。中身は FilterKernel を参照
     Q_PROPERTY(QObject* gaussianKernel  READ gaussianKernel  CONSTANT)
@@ -109,7 +109,7 @@ public:
     explicit PlayerController(QObject* parent = nullptr);
     ~PlayerController() override;
 
-    // GL / CUDA の初期化。QML を読み込む前に呼ぶ
+    // CUDA の初期化（engine）。QML を読み込む前に呼ぶ
     bool initialize();
     // 表示（ウィンドウの色バッファ）の色深度。main がシーングラフの初期化後に渡す（10 / 8）
     void setDisplayBits(int bits) { displayBits_ = bits; emit infoChanged(); }

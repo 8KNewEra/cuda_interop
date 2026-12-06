@@ -13,7 +13,6 @@
 #include "src/qmlui/presenttimeline.h"
 #include "src/qmlui/d3d11framesync.h"
 #include "src/qmlui/guiactivity.h"
-#include "src/qmlui/glreferenceproc.h"
 #include "src/main/gpuworklog.h"
 #include "src/main/renderdebug.h"
 #include "src/main/apicheck.h"
@@ -29,7 +28,6 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QRunnable>
-#include <QOpenGLExtraFunctions>
 #include <QVariantList>
 #include <stdexcept>
 #include <cmath>
@@ -66,9 +64,7 @@ VideoEngine::~VideoEngine()
     // CUDA の仕事を終えてから放す（全解像度の画像・組のテクスチャを読み書きしている）
     if (interop_stream) cudaStreamSynchronize(interop_stream);
 
-    const bool current = ctx_ && glCurrent();
-    perf_.destroy(current ? this : nullptr);   // GL のクエリと CUDA のイベント
-    glRef_.reset();                            // GL 版の処理パス（GL の名前はコンテキストが current のときだけ消せる）
+    perf_.destroy();   // 計測の CUDA のイベント
 
     // 組（ふつうは PresentHost が detachDisplay で先に消している）
     destroyAllSlots();
@@ -83,7 +79,7 @@ VideoEngine::~VideoEngine()
     sync_ = nullptr;
     if (pickEvent_) { cudaEventDestroy(pickEvent_); pickEvent_ = nullptr; }
     if (h_pick_)    { cudaFreeHost(h_pick_);        h_pick_ = nullptr; }
-    if (encode_gl_event)  { cudaEventDestroy(encode_gl_event);  encode_gl_event = nullptr; }
+    if (encode_ready_event)  { cudaEventDestroy(encode_ready_event);  encode_ready_event = nullptr; }
     if (screenshot_event) { cudaEventDestroy(screenshot_event); screenshot_event = nullptr; }
     for (HostStamp& h : hostStamps_) {
         for (cudaEvent_t& e : h.histEv) if (e) { cudaEventDestroy(e); e = nullptr; }
@@ -97,55 +93,10 @@ VideoEngine::~VideoEngine()
 
     if (d_cudaScreenshot) { cudaFree(d_cudaScreenshot); d_cudaScreenshot = nullptr; }
 
-    if (current) glDoneCurrent();
-
     delete CUDA_IMG_Proc;
     CUDA_IMG_Proc = nullptr;
 
     if (s_instance == this) s_instance = nullptr;
-}
-
-// GL の文脈が要るか: GL 版の処理パス（CUDA_VIEWER_PROC = gl / compare）か、全解像度を GL のテクスチャに置く（CUDA_VIEWER_FRAMES=gl）
-bool VideoEngine::needsGl() const
-{
-    return procBackend_ != ProcBackend::Cuda || framesOn_ == FramesOn::Gl;
-}
-
-// engine だけの GL の文脈（他の文脈とは共有しない。画面の描画は D3D11）
-bool VideoEngine::createGl()
-{
-    ctx_ = new QOpenGLContext(this);
-    ctx_->setFormat(QSurfaceFormat::defaultFormat());
-    if (!ctx_->create()) {
-        qWarning() << "[VideoEngine] QOpenGLContext::create failed";
-        return false;
-    }
-    surface_ = new QOffscreenSurface(nullptr, this);
-    surface_->setFormat(ctx_->format());
-    surface_->create();
-    if (!ctx_->makeCurrent(surface_)) {
-        qWarning() << "[VideoEngine] makeCurrent failed";
-        return false;
-    }
-    if (!initializeOpenGLFunctions()) {
-        qWarning() << "[VideoEngine] OpenGL 4.5 の関数を取得できません。format =" << ctx_->format();
-        return false;
-    }
-    RENDER_LOG << "[VideoEngine] GL の文脈（GL 版の処理パス・GL のテクスチャの置き場のため）:" << ctx_->format();
-    return true;
-}
-
-bool VideoEngine::glCurrent()
-{
-    if (!ctx_) return true;   // GL を使わない
-    if (QOpenGLContext::currentContext() == ctx_) return true;
-    return surface_ && ctx_->makeCurrent(surface_);
-}
-
-void VideoEngine::glDoneCurrent()
-{
-    if (ctx_ && QOpenGLContext::currentContext() == ctx_)
-        ctx_->doneCurrent();
 }
 
 bool VideoEngine::initialize()
@@ -158,39 +109,21 @@ bool VideoEngine::initialize()
 
     // 最初は blocking。consumed 付きのコマが来たら non-blocking へ（setInteropNonBlocking）
     if (!CUDA_OK(cudaStreamCreateWithPriority(&interop_stream, cudaStreamDefault, displayStreamPriority()))
-        || !CUDA_OK(cudaEventCreateWithFlags(&encode_gl_event, cudaEventDisableTiming))
+        || !CUDA_OK(cudaEventCreateWithFlags(&encode_ready_event, cudaEventDisableTiming))
         || !CUDA_OK(cudaEventCreateWithFlags(&screenshot_event, cudaEventDisableTiming))
         || !CUDA_OK(cudaMalloc(&d_hist_, std::max(sizeof(HistData), sizeof(HistData10))))) {
         qWarning() << "[VideoEngine] CUDA のストリーム・イベント・ヒストグラムの集計先を作れません";
         return false;
     }
 
-    // 処理パスを CUDA / GL のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）。GL 版は比べるときだけ作る
+    // 全解像度の画像の置き場（videoengine.h の framesOn_。d3d 以外は速さを比べる用）
     {
         const QString v = qEnvironmentVariable("CUDA_VIEWER_FRAMES").trimmed().toLower();
-        if      (v == "gl")     framesOn_ = FramesOn::Gl;
-        else if (v == "d3duav") framesOn_ = FramesOn::D3d11Uav;
+        if      (v == "d3duav") framesOn_ = FramesOn::D3d11Uav;
         else if (v == "cuda")   framesOn_ = FramesOn::Cuda;
         else {
-            if (!v.isEmpty() && v != "d3d") qWarning() << "[VideoEngine] CUDA_VIEWER_FRAMES の値が分からない（d3d / gl / d3duav / cuda）:" << v;
+            if (!v.isEmpty() && v != "d3d") qWarning() << "[VideoEngine] CUDA_VIEWER_FRAMES の値が分からない（d3d / d3duav / cuda）:" << v;
             framesOn_ = FramesOn::D3d11;
-        }
-    }
-    procBackend_ = procBackendFromEnv();
-    // GL を使うときだけ engine の GL の文脈を作る（作れなければ GL を使わない設定に戻す）
-    if (needsGl() && !createGl()) {
-        qWarning() << "[VideoEngine] GL の文脈を作れないので、GL 版の処理パス・GL のテクスチャの置き場は使わない";
-        delete surface_; surface_ = nullptr;
-        delete ctx_;     ctx_ = nullptr;
-        procBackend_ = ProcBackend::Cuda;
-        if (framesOn_ == FramesOn::Gl) framesOn_ = FramesOn::D3d11;
-    }
-    if (procBackend_ != ProcBackend::Cuda) {
-        glRef_ = std::make_unique<GlReferenceProc>();
-        if (!glRef_->init()) {
-            qWarning() << "[VideoEngine] GL 版の処理パスを使えないので CUDA 版だけで処理する";
-            glRef_.reset();
-            procBackend_ = ProcBackend::Cuda;
         }
     }
     updateDisplayCap();
@@ -203,8 +136,6 @@ bool VideoEngine::initialize()
         frameDoneValid[i] = false;
     }
     if (!CUDA_OK(cudaStreamCreate(&screenshotStream))) screenshotStream = nullptr;   // 作れなければ画像保存だけ使えない
-
-    glDoneCurrent();
 
     // 出してよい時刻を待つコマの保険（vblank の拍が来ないとき、時刻の少し後に sync へ拾わせる）
     releaseTimer_ = new QTimer(this);
@@ -395,7 +326,6 @@ void VideoEngine::upload(const VideoFrame& Frame)
 {
     GuiActivity::Scope gui("upload");
     if (!initialize_completed_flag) return;
-    if (!glCurrent()) return;
 
     // 変換のストリーム: デコーダが枠の使い回しを待つコマ（consumed 付き）なら non-blocking、そうでなければ blocking
     setInteropNonBlocking(Frame.consumed != nullptr);
@@ -442,7 +372,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     }
 
     // 性能 HUD: ここから upload の終わりまでを 1 フレームとして測る（OFF なら何もしない）
-    perf_.frameBegin(ctx_ ? this : nullptr);
+    perf_.frameBegin();
     pendingUploadNs_ = mono_now_ns();   // 表示の計測: upload → 画面に出るまで
     const qint64 pendingStartNs = pendingUploadNs_;
 
@@ -536,10 +466,6 @@ void VideoEngine::initFrameStore(int width, int height)
     bool ok = false;
     const char* where = "";
     switch (framesOn_) {
-    case FramesOn::Gl:
-        ok = makeFramesOnGl(width, height);
-        where = "GL のテクスチャ: CUDA_VIEWER_FRAMES=gl";
-        break;
     case FramesOn::D3d11:
     case FramesOn::D3d11Uav: {
         const bool uav = framesOn_ == FramesOn::D3d11Uav;
@@ -566,53 +492,11 @@ void VideoEngine::initFrameStore(int width, int height)
                               .arg(QString::fromUtf8(where));
 }
 
-// GL のテクスチャを 2 枚作り（旧版の入力テクスチャと同じ作り方）、CUDA に登録して map したままにする（framesOn_ の理由は videoengine.h）。
-//   GL からは触らないので map したままでよい（放すとき releaseFrameStore が unmap する）。engine の文脈が current で
-bool VideoEngine::makeFramesOnGl(int width, int height)
-{
-    while (glGetError() != GL_NO_ERROR) {}
-    cudaArray_t arr[2] = {};
-    for (int i = 0; i < 2; ++i) {
-        glGenTextures(1, &framesGlTex_[i]);
-        glBindTexture(GL_TEXTURE_2D, framesGlTex_[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, rgba16_ ? GL_RGBA16 : GL_RGBA8, width, height, 0, GL_RGBA,
-                     rgba16_ ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        if (glGetError() == GL_OUT_OF_MEMORY) {
-            qWarning() << "[VideoEngine] 全解像度の画像（GL のテクスチャ）を作れない（表示用 GPU のメモリ不足）";
-            releaseFrameStore();
-            return false;
-        }
-        if (!CUDA_OK(cudaGraphicsGLRegisterImage(&framesGlRes_[i], framesGlTex_[i], GL_TEXTURE_2D,
-                                                 cudaGraphicsRegisterFlagsSurfaceLoadStore))
-            || !(framesGlMapped_[i] = CUDA_OK(cudaGraphicsMapResources(1, &framesGlRes_[i], interop_stream)))
-            || !CUDA_OK(cudaGraphicsSubResourceGetMappedArray(&arr[i], framesGlRes_[i], 0, 0))) {
-            releaseFrameStore();
-            return false;
-        }
-    }
-    if (!frames_.adopt(arr[0], arr[1], width, height, rgba16_)) {
-        releaseFrameStore();
-        return false;
-    }
-    return true;
-}
-
-// 全解像度の画像を放す。呼ぶ側は、読み書きしているストリームの仕事を終えておく（GL のテクスチャは文脈が current のときだけ消せる）
+// 全解像度の画像を放す。呼ぶ側は、読み書きしているストリームの仕事を終えておく
 void VideoEngine::releaseFrameStore()
 {
     frames_.release();
     d3dPlanes_.release();
-    for (int i = 0; i < 2; ++i) {
-        if (framesGlMapped_[i]) { CUDA_OK(cudaGraphicsUnmapResources(1, &framesGlRes_[i], interop_stream)); framesGlMapped_[i] = false; }
-        if (framesGlRes_[i])    { CUDA_OK(cudaGraphicsUnregisterResource(framesGlRes_[i])); framesGlRes_[i] = nullptr; }
-        if (framesGlTex_[i] && glCurrent()) glDeleteTextures(1, &framesGlTex_[i]);
-        framesGlTex_[i] = 0;
-    }
 }
 
 // NVDEC のタイルを行ごとのカーネル（decode_rows.cuh）に渡す形にする。行ごとに使えるか・詰めたタイルがあるかも返す
@@ -817,17 +701,14 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     HostStamp* hs = curUploadSeq_ > 0 ? &hostStamps_[curUploadSeq_ % kHostStamps] : nullptr;
     if (hs) hs->procCpuNs = mono_now_ns();
 
-    // 処理パスの値（CUDA・GL 共用）: 設定・係数が変わったら作り直す。ON/OFF は毎コマ読む（パスの並びは設定どおり）
-    const bool paramsChanged = filter_change_flag || kernel_change_flag;
-    if (paramsChanged) procParams_.update(g_AppSettings, gaussKernel_, avgKernel_);
+    // 処理パスの値: 設定・係数が変わったら作り直す。ON/OFF は毎コマ読む（パスの並びは設定どおり）
+    if (filter_change_flag || kernel_change_flag) procParams_.update(g_AppSettings, gaussKernel_, avgKernel_);
     procParams_.readSwitches(g_AppSettings);
-    if (paramsChanged && glRef_) glRef_->setParams(procParams_);   // GL 版の uniform（比べるときだけ）
     filter_change_flag = false;
     kernel_change_flag = false;
 
-    // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。GL 版で比べるときは GL も。docs/IMG_PROCESS_CORE.md 5.5）----
+    // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
     process();
-    CUDA_IMG_Proc->proc_collect_compare();
 
     if (screenshot_flag) {
         screenshot_flag = false;
@@ -843,6 +724,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     // ---- 表示モード ----
     // ヒストグラム（全解像度の処理後から。結果は裏の組のピン留めメモリへ。統計は表に入ってから: frontHistogram）
     back_.histSeq = 0;
+    histRendered_ = g_AppSettings.histgram_flag;
     if (g_AppSettings.histgram_flag) {
         histogramToBack();
     } else if (hist_valid_) {
@@ -873,6 +755,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     rendered_.decodeBeginNs = Frame.t_decode_begin_ns;
     rendered_.emitNs        = Frame.t_emit_ns;
     rendered_.upSeq         = curUploadSeq_;   // upload の時だけ（rerender は 0）
+    rendered_.steadySession = steady_ ? steadySession_ : 0;
     curUploadSeq_           = 0;
     rendered_.recvNs        = Frame.t_recv_ns;
     rendered_.paced         = Frame.paced;
@@ -906,15 +789,8 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
 }
 
 // 処理パス: 全解像度の入力 → 処理後。ON のパスが無ければ処理後を作らず入力をそのまま使う（procIsInput_）
-//   CUDA_VIEWER_PROC = gl は GL 版で処理後を作り、compare は CUDA 版で作ってから GL 版との差を数える
 bool VideoEngine::process()
 {
-    if (procBackend_ == ProcBackend::Gl && glRef_) {
-        procIsInput_ = false;
-        if (processWithGl(false)) return true;
-        static int glFails = 0;   // 失敗したコマは CUDA でかける（画面を空にしない）。理由は CUDA_OK が出す
-        if (++glFails <= 5) qWarning() << "[VideoEngine] GL 版の処理パスに失敗。このコマは CUDA でかける";
-    }
     bool ok = true;
     if (CUDA_ImageProcess::proc_is_identity(procParams_)) {
         procIsInput_ = true;
@@ -930,45 +806,30 @@ bool VideoEngine::process()
             procIsInput_ = true;
         }
     }
-    if (procBackend_ == ProcBackend::Compare && glRef_) processWithGl(true);
     return ok;
 }
 
-// GL 版の処理パス（GlReferenceProc）。入力を GL へ写してシェーダでかけ、結果を CUDA で読む:
-//   compareOnly = false: 全解像度の処理後へ写す（GL の向きなので上下を戻す）
-//   compareOnly = true : 処理後（CUDA 版）との差を数える（結果は proc_collect_compare がログへ）
-bool VideoEngine::processWithGl(bool compareOnly)
-{
-    if (!glRef_->upload(frames_.in().array, width_, height_, rgba16_, interop_stream)) return false;
-    glRef_->process(procParams_, perf_);
-    procgpu::Image ref;
-    if (!glRef_->mapResult(interop_stream, ref)) return false;
-    const bool ok = compareOnly
-        ? CUDA_IMG_Proc->proc_compare(ref, procPlane().image(), width_, height_, rgba16_, procParams_, interop_stream)
-        : CUDA_IMG_Proc->proc_copy(ref, frames_.proc().image(), width_, height_, rgba16_, interop_stream);
-    glRef_->unmapResult(interop_stream);
-    return ok;
-}
-
-// CUDA_VIEWER_PROC = cuda（既定）/ gl / compare
-VideoEngine::ProcBackend VideoEngine::procBackendFromEnv()
-{
-    const QString v = qEnvironmentVariable("CUDA_VIEWER_PROC").trimmed().toLower();
-    ProcBackend b = ProcBackend::Cuda;
-    if (v == "gl") b = ProcBackend::Gl;
-    else if (v == "compare") b = ProcBackend::Compare;
-    else if (!v.isEmpty() && v != "cuda") qWarning() << "[VideoEngine] CUDA_VIEWER_PROC の値が分からない（cuda / gl / compare）:" << v;
-    qInfo().noquote() << "[VideoEngine] 処理パス:"
-                      << (b == ProcBackend::Cuda ? "CUDA" : b == ProcBackend::Compare ? "CUDA（GL 版と比べる）" : "GL");
-    return b;
-}
-
+// 一時停止中の再描画（PlayerController::decode_view）。デコーダは止まっている間も、同じコマを再生の刻みごとに送り直してくる
+//   （受け渡しのハンドシェイクを回すため。decode_thread::processFrame）。以前はそのたびに描き直していて、一時停止中も
+//   リフレッシュの回数だけ処理・表示・Present が走り、表示用 GPU の使用率が再生中と変わらなかった（2026-12）。
+//   描き直すのは前に描いたコマから何か変わったときだけ（rerenderNeeded）。映す範囲の変更は redisplay が描き直す。
+//   スポイトは描き直さずに読む（全解像度の画像は変わっていない）
 void VideoEngine::rerender(const VideoFrame& Frame)
 {
     // 裏の組がまだ無い（入れ替えた直後の空の組）ときは FBO_Rendering が作る
     if (!initialize_completed_flag || width_ <= 0 || height_ <= 0 || !frames_.valid()) return;
-    if (!glCurrent()) return;
+    if (!rerenderNeeded(Frame)) {
+        if (pickX_ >= 0) pickIssue(Frame.FrameNo);
+        return;
+    }
     FBO_Rendering(Frame);
+}
+
+bool VideoEngine::rerenderNeeded(const VideoFrame& Frame) const
+{
+    return !frame_valid_ || Frame.FrameNo != rendered_.frameNo
+        || filter_change_flag || kernel_change_flag || screenshot_flag
+        || g_AppSettings.histgram_flag != histRendered_;
 }
 
 void VideoEngine::reset()
@@ -1275,8 +1136,21 @@ int VideoEngine::classifyMiss(double intervalMs, const ShownFrame& painted)
     return swapToGuiMaxMs_ * 1e6 > per * 0.5 ? 2 : 1;
 }
 
+// 前に画面に出たコマから今のコマまで、再生の順で何コマ進んだか（1 = 飛ばしなし）。
+//   再生は範囲の終わりの次に範囲の始めへ戻る（ループ）。番号が戻ったらその折り返しとみなし、
+//   範囲の終わりまでと始めからの分を足す（そのまま引くと負になり、飛ばしたコマとして範囲の長さぶん数えていた）
+int VideoEngine::frameStepSince(int prevFrameNo, int frameNo) const
+{
+    const int step = frameNo - prevFrameNo;
+    if (step >= 0) return step;
+    const int start = VideoInfo.start_range_framesNo, end = VideoInfo.end_range_framesNo;
+    if (end < start || prevFrameNo > end || frameNo < start) return step;   // 範囲の外: 折り返しではない（シークなど）
+    return (end - prevFrameNo) + (frameNo - start) + 1;
+}
+
 void VideoEngine::setSteadyPlayback(bool on)
 {
+    if (on && !steady_) ++steadySession_;   // 安定した再生の始まり（ここから描くコマを 1 つの区切りとして数える）
     steady_ = on;
     if (!on) {
         // 一時停止・シーク・逆再生の間は起点を捨てる（再開直後の長い間隔を数えない）
@@ -1356,7 +1230,10 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     const double uploadIvMs = (lastPresentNs_ >= 0 && presented_.uploadNs >= 0 && painted.uploadNs >= 0)
                               ? (painted.uploadNs - presented_.uploadNs) / 1e6 : -1.0;
     const double latencyMs  = painted.uploadNs >= 0 ? (now - painted.uploadNs) / 1e6 : -1.0;
-    const int    step       = lastPresentFrame_ >= 0 ? painted.frameNo - lastPresentFrame_ : 1;
+    // 飛ばしたコマは、前に出たコマと同じ安定した再生の中で描いたコマどうしでだけ数える（逆再生から戻った直後に
+    //   逆再生中に描いたコマが出ても、その番号の差を飛ばしとして数えない）
+    const bool   sameRun    = lastPresentFrame_ >= 0 && painted.steadySession != 0 && painted.steadySession == lastPresentSession_;
+    const int    step       = sameRun ? frameStepSince(lastPresentFrame_, painted.frameNo) : 1;
     const int    overwritten = overwrittenSince_;
 
     if (steady_) perf_.addPresent(intervalMs, latencyMs, step, overwritten);
@@ -1470,6 +1347,7 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     presented_        = painted;
     lastPresentNs_    = now;
     lastPresentFrame_ = painted.frameNo;
+    lastPresentSession_ = painted.steadySession;
     overwrittenSince_ = 0;
 }
 
@@ -1783,7 +1661,7 @@ void VideoEngine::encodeFrame(const VideoFrame& Frame)
         return;
     }
     // このコマの処理の後の印をエンコーダのストリームへ渡す（付けられなければ処理の前を読むので中断する）
-    const cudaError_t err = cudaEventRecord(encode_gl_event, interop_stream);
+    const cudaError_t err = cudaEventRecord(encode_ready_event, interop_stream);
     if (err != cudaSuccess) {
         qWarning() << "cudaEventRecord error:" << cudaGetErrorString(err);
         abortEncode("全解像度の画像の受け渡し（処理の終わりの印）", err);
@@ -1794,7 +1672,7 @@ void VideoEngine::encodeFrame(const VideoFrame& Frame)
     cudaEvent_t convertDone = nullptr;
     // 途中で失敗（ディスクの空き不足・エンコーダのエラー等）していたら、そこで終える
     if (save_encoder != nullptr && !save_encoder->failed() && encode_FrameCount <= (MaxFrame - MinFrame)) {
-        save_encoder->encode(Frame, procPlane().tex, encode_gl_event, &convertDone);
+        save_encoder->encode(Frame, procPlane().tex, encode_ready_event, &convertDone);
         encode_FrameCount++;
     } else {
         finished = true;

@@ -8,7 +8,7 @@
 //     ヒストグラム、表示用の縮小と表示ツール → 表示の大きさの組のテクスチャ）→ 組の輪で表へ。
 //   画像保存・エンコード・スポイトは全解像度から読む。組（表示の大きさ）は表示の D3D11 のデバイス（PresentHost の
 //   swapchain と同じ）のテクスチャで、CUDA が書き Qt Quick が読む。順番は D3D11FrameSync の共有フェンス（GPU の上）。
-//   GL は使わない（GL 版の処理パスと比べるとき・CUDA_VIEWER_FRAMES=gl のときだけ engine の GL の文脈を作る）
+//   GL は使わない（処理は CUDA、表示は D3D11）
 //   組の輪・GPU 上の順序（フェンス）・拍は docs/RENDER_CORE.md 1・6
 // ==============================================================
 
@@ -16,26 +16,20 @@
 #include "src/imageprocess/cuda_imageprocess.h"
 #include "src/imageprocess/framestore.h"   // 全解像度の入力・処理後（CUDA の array）
 #include "src/imageprocess/d3d11planes.h"  // その置き場を D3D11 のテクスチャにするとき
-#include "src/imageprocess/procparams.h"   // 処理パスの値（GL・CUDA 共用）
+#include "src/imageprocess/procparams.h"   // 処理パスの値
 #include "src/main/__global__.h"
-#include "src/main/glwidget.h"          // VideoFrame など（GLWidget と共用）
 #include "src/qmlui/displaytexture.h"  // 組のテクスチャ（D3D11 ＋ CUDA の surface）
 #include "cuda_kernels/histogram_10bit.h"   // HIST10_BINS
 #include "src/qmlui/perfmeter.h"       // 性能 HUD の計測
 #include "src/qmlui/recentsamples.h"   // 直近の測り値の百分位
 
 #include <QObject>
-#include <QOpenGLContext>
-#include <QOffscreenSurface>
-#include <QOpenGLFunctions_4_5_Core>
-#include <QOpenGLShaderProgram>
 #include <QElapsedTimer>
 #include <QMutex>
 #include <QTimer>
 #include <QVariantMap>
 #include <QRectF>
 #include <cuda_runtime.h>
-#include <cuda_gl_interop.h>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -47,10 +41,9 @@ class QTextStream;
 class QQuickWindow;
 class PresentTimeline;
 class D3D11FrameSync;
-class GlReferenceProc;
 struct ID3D11Texture2D;
 
-class VideoEngine : public QObject, protected QOpenGLFunctions_4_5_Core
+class VideoEngine : public QObject
 {
     Q_OBJECT
 
@@ -71,7 +64,7 @@ public:
     void detachDisplay();
 
     // ---- デコード側からの入口 ----
-    //   upload: 新しいコマ、rerender: 停止中の再描画
+    //   upload: 新しいコマ、rerender: 停止中の再描画（前に描いたコマから何か変わったときだけ描く: rerenderNeeded）
     void upload(const VideoFrame& Frame);
     void rerender(const VideoFrame& Frame);
 
@@ -95,7 +88,7 @@ public:
     int MaxFrame = 0;
     int encode_FrameCount = 0;
 
-    double fps = 0.0;            // OpenGL Rendering FPS（表示用）
+    double fps = 0.0;            // 処理したコマの FPS（表示用）
 
     // 性能 HUD の計測（PlayerController が ON/OFF・集計の取り出し・デコード時間の追加をする）
     PerfMeter& perf() { return perf_; }
@@ -190,7 +183,7 @@ public:
     double uploadCpuMs() const { return uploadCpuEmaMs_; }
     // upload の始めからそのコマの GPU の処理の終わりまで（ms。直近 32 枚の最大。-1 = 未測定）。CSV の ready_lat_ms
     double readyLatencyMs() const { return readyLat_.percentile(1.0, 1); }
-    // 1 コマの GPU の仕事（ms。変換＋GL の処理。待ちを含まない。直近 32 枚の 9 割の値）
+    // 1 コマの GPU の仕事（ms。変換＋処理。待ちを含まない。直近 32 枚の 9 割の値）
     double gpuWorkMs() const { return gpuWork_.percentile(0.9, 8); }
     // 同じく中央値（表示の間隔の下限に使う。外れ値で上げない）
     double gpuWorkMedianMs() const { return gpuWork_.percentile(0.5, 8); }
@@ -252,13 +245,6 @@ signals:
 private:
     static VideoEngine* s_instance;
 
-    // engine の GL の文脈（GL 版の処理パスと比べるとき・CUDA_VIEWER_FRAMES=gl のときだけ作る: needsGl）。
-    //   glCurrent: 作ってあれば current にする（作れていなければ false）。作っていなければ何もせず true
-    bool needsGl() const;
-    bool createGl();
-    bool glCurrent();
-    void glDoneCurrent();
-
     void FBO_Rendering(const VideoFrame& Frame);
     void encodeFrame(const VideoFrame& Frame);   // 全解像度の処理後をエンコーダへ
     void finishEncode();                  // エンコーダを閉じて結果を通知（完了 / 中断）
@@ -267,15 +253,9 @@ private:
     FilterTaps gaussKernel_, avgKernel_;  // ガウシアン / 平均化の係数（FilterKernel から）
     bool kernel_change_flag = false;
 
-    // ---- 処理パス（全解像度の入力 → 処理後）を CUDA / GL のどちらでかけるか（docs/IMG_PROCESS_CORE.md 5.5）----
-    //   CUDA_VIEWER_PROC = cuda（既定）/ gl（GL 版で作る）/ compare（CUDA 版で作り、GL 版との差をログへ）
-    enum class ProcBackend { Gl, Cuda, Compare };
-    static ProcBackend procBackendFromEnv();
-    ProcBackend procBackend_ = ProcBackend::Cuda;
+    // ---- 処理パス（全解像度の入力 → 処理後。CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
     ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
-    std::unique_ptr<GlReferenceProc> glRef_;   // GL 版（gl / compare のときだけ。glreferenceproc.h）
-    bool process();                       // 処理パス（procBackend_ に従う。処理後を決める: procIsInput_）
-    bool processWithGl(bool compareOnly); // GL 版でかける（compareOnly: 処理後は CUDA 版のまま、差だけ数える）
+    bool process();                       // 処理パスをかける（処理後を決める: procIsInput_）
 
     // ---- 全解像度（FrameStore）。処理パスが全部 OFF のコマは処理後を作らず入力をそのまま使う ----
     FrameStore frames_;
@@ -283,20 +263,15 @@ private:
     const FrameStore::Plane& procPlane() const { return procIsInput_ ? frames_.in() : frames_.proc(); }
 
     void initFrameStore(int width, int height);
-    void releaseFrameStore();             // 全解像度の画像を放す（GL のテクスチャに置いたときはそれも）
+    void releaseFrameStore();             // 全解像度の画像を放す
     // 全解像度の画像の置き場（CUDA_VIEWER_FRAMES）:
     //   d3d（既定）: D3D11 のテクスチャ（BindFlags に RENDER_TARGET）を CUDA に取り込む（D3D11Planes）
-    //   gl         : GL のテクスチャ（登録して map したまま）。2-2 で GL を外すまで比べる用
     //   d3duav     : D3D11 のテクスチャ（UNORDERED_ACCESS）。cuda: cudaMallocArray。どちらも比べる用
-    //   16K 8bit・フィルタ OFF の変換: d3d 1.30 / gl 1.36 / d3duav 1.76 / cuda 2.02 ms（fps 237 / 238 / 228 / 229）。
+    //   16K 8bit・フィルタ OFF の変換: d3d 1.30 / d3duav 1.76 / cuda 2.02 ms（fps 237 / 228 / 229。GL のテクスチャは 1.36 ms だった）。
     //   描画先にできるテクスチャはドライバがメモリを圧縮して持つため速いと見ている（UNORDERED_ACCESS だと圧縮されない）
-    enum class FramesOn { Gl, D3d11, D3d11Uav, Cuda };
+    enum class FramesOn { D3d11, D3d11Uav, Cuda };
     FramesOn framesOn_ = FramesOn::D3d11;
     D3D11Planes d3dPlanes_;
-    GLuint framesGlTex_[2] = {};
-    cudaGraphicsResource* framesGlRes_[2] = {};
-    bool   framesGlMapped_[2] = {};
-    bool   makeFramesOnGl(int width, int height);
     void initCudaScreenshot(int width, int height);
     void doScreenshot(const VideoFrame& Frame);
 
@@ -364,6 +339,8 @@ private:
                         const RenderGpu& rg, unsigned presentId);
     // 取りこぼしの判定と分類（onFrameShown）: 予定の vblank に出なかったか、なぜか（missCls。framePresented の説明）
     int  classifyMiss(double intervalMs, const ShownFrame& painted);
+    // 前に出たコマから何コマ進んだか（範囲の終わりから始めへの折り返しを含む。onFrameShown・性能 HUD の Skipped）
+    int  frameStepSince(int prevFrameNo, int frameNo) const;
     // engine の処理の GPU の時刻（計測）: FBO_Rendering の始め（CPU）、処理の始め（変換の終わり）と終わり（GPU）。-1 = なし
     struct ProcGpu { qint64 cpuStartNs = -1, gpuStartNs = -1, gpuEndNs = -1;
                      double histGpuMs = -1; };   // ヒストグラムの集計の GPU の時間
@@ -384,9 +361,6 @@ private:
     ProcGpu takeProcGpu(quint64 upSeq);
     void waitScreenshotSaved();
 
-    // ---- GL（GL 版の処理パス・CUDA_VIEWER_FRAMES=gl のときだけ）----
-    QOpenGLContext*    ctx_ = nullptr;
-    QOffscreenSurface* surface_ = nullptr;
     bool initialize_completed_flag = false;
 
     // スポイト（フレームごとの非同期コピー）
@@ -402,11 +376,14 @@ private:
 
     // ヒストグラムの統計（表のコマのもの）
     bool   hist_valid_ = false;
+    bool   histRendered_ = false;   // 最後に描いたコマでヒストグラムを集計したか（一時停止中に ON にしたら描き直す）
+    // 一時停止中の再描画が要るか: 別のコマ・処理の設定や係数の変更・画像保存の要求・ヒストグラムの ON/OFF
+    bool   rerenderNeeded(const VideoFrame& Frame) const;
 
     // ---- CUDA ----
     CUDA_ImageProcess* CUDA_IMG_Proc = nullptr;
     cudaStream_t interop_stream = nullptr;
-    cudaEvent_t encode_gl_event = nullptr;   // 処理後ができた印（エンコーダのストリームが待つ）
+    cudaEvent_t encode_ready_event = nullptr;   // 処理後ができた印（エンコーダのストリームが待つ）
     cudaEvent_t screenshot_event = nullptr;  // 画像保存のコピーが終わった印（保存のストリームが待つ）
 
     // in-flight クランプ（GLWidget と同じ理由で 2）
@@ -453,6 +430,7 @@ private:
         bool    heldNotReady = false;   // GPU の処理が終わっておらず、入れ替えを見送った sync があった
         qint64  syncNs = 0;      // 表に入れた sync の時刻
         quint64 upSeq = 0;       // upload の通し番号（計測の hostStamps_。rerender は 0）
+        quint32 steadySession = 0;   // 描いたときの安定した再生の区切り（steadySession_。0 = 安定した再生の外で描いた）
         // upload の内訳（計測。ms、-1 = なし）: 2 つ前のコマの GPU 待ち・入力テクスチャの map・FBO_Rendering・全体
         double  upWaitMs = -1, upMapMs = -1, upFboMs = -1, upTotalMs = -1;
     };
@@ -565,6 +543,10 @@ private:
     ShownFrame presented_;              // 最後に画面に出たフレーム
     qint64     lastPresentNs_ = -1;     // 前に出た時刻（-1 = 起点なし）
     int        lastPresentFrame_ = -1;
+    // 安定した順方向の再生が始まるたびに増やす（setSteadyPlayback）。飛ばしたコマ（Skipped）を数えるのは、前に出たコマと今のコマが
+    //   同じ区切りの中で描かれたときだけ（逆再生・一時停止・シークの間に描いたコマが、再開した後に画面に出ても比べない）
+    quint32    steadySession_ = 0;
+    quint32    lastPresentSession_ = 0;   // 前に画面に出たコマの steadySession
     int        overwrittenSince_ = 0;   // 前に出てから、出る前に上書きした枚数
     bool       steady_ = false;
     std::unique_ptr<QFile>       presentLogFile_;

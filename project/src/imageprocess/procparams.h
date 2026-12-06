@@ -3,9 +3,8 @@
 
 // ==============================================================
 // 処理パス（画像補正・色補正・トーンカーブ / ガウシアン / ソーベル / 平均化）の値
-//   設定（g_AppSettings）と係数（FilterKernel）から、シェーダの uniform と CUDA のカーネルの引数に
-//   そのまま渡せる値を作る。CUDA 版（CUDA_ImageProcess::proc_run）と GL 版（比べる用。GlReferenceProc::setParams）が同じ値を使う
-//   （値の作り方を 1 か所にして、GL と CUDA の結果がずれないようにする）。式は docs/IMG_PROCESS_CORE.md 6 節
+//   設定（g_AppSettings）と係数（FilterKernel）から、CUDA のカーネルの引数にそのまま渡せる値を作る
+//   （CUDA_ImageProcess::proc_run が使う）。式は docs/IMG_PROCESS_CORE.md 6 節
 // ==============================================================
 
 #include <QString>

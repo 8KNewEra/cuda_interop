@@ -56,7 +56,6 @@ bool DecodeSettings::multiGpu() const
 QString DecodeSettings::weightsNote() const
 {
     if (g_GPUInfo.size() <= 1) return QStringLiteral("GPU が 1 基のため使用できません");
-    if (fileTiles_ == 1)       return QStringLiteral("タイル分割されていない動画は表示用 GPU でデコードします");
     return QString();
 }
 
@@ -84,6 +83,7 @@ QVariantList DecodeSettings::gpus() const
         m["name"]      = shortGpuName(g->deviceName);
         m["sm"]        = QString("sm_%1%2").arg(g->CC_major).arg(g->CC_minor);
         m["weight"]    = effectiveDecodeWeight(*g);
+        m["minWeight"] = minDecodeWeight(*g);
         m["canDecode"] = gpuCanDecode(*g, codec);
         m["primary"]   = (g->deviceID == g_openglDeviceID);
         m["dec"]       = g->Decoder_Usage;
@@ -139,9 +139,12 @@ void DecodeSettings::open(int tiles, const QString& codec)
 
 void DecodeSettings::setWeight(int deviceId, int weight)
 {
-    weight = qBound(0, weight, 10);
     auto it = weights_.find(deviceId);
-    if (it == weights_.end() || it->second == weight) return;
+    if (it == weights_.end()) return;
+    int lo = 0;
+    for (const GPUInfo& g : g_GPUInfo) if (g.deviceID == deviceId) lo = minDecodeWeight(g);
+    weight = qBound(lo, weight, 10);
+    if (it->second == weight) return;
     it->second = weight;
     emit changed();
 }

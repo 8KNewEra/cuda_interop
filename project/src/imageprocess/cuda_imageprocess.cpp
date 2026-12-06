@@ -13,7 +13,7 @@
 
 // CUDA カーネル（cuda_kernels/*.cu。extern "C" で名前をそのまま公開）
 extern "C"{
-    // ---- decode_8bit.cu: デコード結果 → GL テクスチャ（RGBA8、surface に直接書く） ----
+    // ---- decode_8bit.cu: デコード結果 → RGBA の surface（RGBA8、surface に直接書く） ----
     __global__ void nv12_to_rgba_8bit_surf_kernel(
         cudaSurfaceObject_t out,
         const uint8_t* y_plane, size_t y_pitch,
@@ -88,7 +88,7 @@ extern "C"{
     __global__ void histgram_status_kernel(HistData* Histdata,HistStats* out_stats);
     __global__ void histgram_normalize_kernel(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats);
 
-    // ---- decode_10bit.cu: デコード結果 → GL テクスチャ（RGBA16） ----
+    // ---- decode_10bit.cu: デコード結果 → RGBA の surface（RGBA16） ----
     __global__ void p010_tiles_to_rgba16_surf_kernel(cudaSurfaceObject_t out, P010Tiles t, int outW, int outH);
     __global__ void decode_rows_p010_to_rgba16_kernel(cudaSurfaceObject_t out, P010Tiles t, int outW, int outH);
     __global__ void decode_rows_nv12_to_rgba8_kernel(cudaSurfaceObject_t out, P010Tiles t, int outW, int outH);
@@ -111,14 +111,14 @@ extern "C"{
         const uint8_t* b_plane, size_t b_pitch,
         int width, int height);
 
-    // ---- encode_10bit.cu: RGBA16 の FBO → NV12 / P010（エンコード入力）/ RGBA8（画像保存） ----
+    // ---- encode_10bit.cu: RGBA16 の画像 → NV12 / P010（エンコード入力）/ RGBA8（画像保存） ----
     __global__ void rgba16_to_rgba8_tex_kernel(cudaTextureObject_t In, uint8_t* out, size_t pitch, int width, int height, int dither);
     __global__ void encode_rows_rgba16_to_nv12_kernel(cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip, int dither);
     __global__ void encode_rows_rgba16_to_p010_kernel(cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip);
-    // ---- encode_8bit.cu: RGBA8 の FBO → NV12（エンコード入力。行ごとの本線）----
+    // ---- encode_8bit.cu: RGBA8 の画像 → NV12（エンコード入力。行ごとの本線）----
     __global__ void encode_rows_rgba8_to_nv12_kernel(cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip);
 
-    // ---- histogram_10bit.cu: RGBA16 の FBO からヒストグラム（1024 段） ----
+    // ---- histogram_10bit.cu: RGBA16 の画像 からヒストグラム（1024 段） ----
     __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height);
     __global__ void histgram10_status_kernel(const HistData10* Histdata, HistStats* out_stats);
     __global__ void histgram10_normalize_kernel(float* vbo, const HistData10* Histdata, const HistStats* input_stats);
@@ -138,8 +138,6 @@ extern "C"{
     __global__ void proc_sobel_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre, procgpu::ColorArgs pre);
     __global__ void proc_copy_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h);
     __global__ void proc_copy_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h);
-    __global__ void proc_diff_rgba8_kernel (procgpu::Image a, procgpu::Image b, int w, int h, procgpu::DiffStats* out);
-    __global__ void proc_diff_rgba16_kernel(procgpu::Image a, procgpu::Image b, int w, int h, procgpu::DiffStats* out);
 
     // ---- display_view.cu: 表示用の縮小と表示ツール（出力は RGBA16）----
     __global__ void display_view_rgba8_kernel (dispgpu::ViewArgs a);
@@ -166,12 +164,11 @@ CUDA_ImageProcess::CUDA_ImageProcess(){
 
 CUDA_ImageProcess::~CUDA_ImageProcess(){
     proc_release();        // 処理パスのバッファ（cudaFree は GPU の仕事が終わるのを待ってから放す）
-    proc_free_compare();
     qDebug() << "CUDA_ImageProces: Destructor called";
 }
 
 // ==============================================================
-// NVDEC の NV12 → GL テクスチャ（RGBA8。surface に直接書く。decode_8bit.cu）
+// NVDEC の NV12 → RGBA の surface（RGBA8。surface に直接書く。decode_8bit.cu）
 // ==============================================================
 
 //NV12→RGBA 8bit (surface)
@@ -291,7 +288,7 @@ bool CUDA_ImageProcess::nv12x8_to_rgba_merge_surf(cudaSurfaceObject_t out,
 }
 
 // ==============================================================
-// CPU デコードの YUV / RGB プレーン → GL テクスチャ（RGBA8。decode_8bit.cu）
+// CPU デコードの YUV / RGB プレーン → RGBA の surface（RGBA8。decode_8bit.cu）
 // ==============================================================
 
 //YUV420P 8bit → RGBA(surface)
@@ -411,7 +408,7 @@ bool CUDA_ImageProcess::rgb_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
 }
 
 // ==============================================================
-// ヒストグラム（RGBA8 の FBO から。histogram_8bit.cu）
+// ヒストグラム（RGBA8 の画像 から。histogram_8bit.cu）
 // ==============================================================
 
 // 集計のグリッド: ブロック 32×8、x は画面の幅を覆い、y は「GPU が同時に動かせるブロック数」に収まる分だけ
@@ -498,7 +495,7 @@ bool CUDA_ImageProcess::histgram_normalize(float* vbo,int num_bins,HistData* His
 // 10bit 経路（RGBA16 テクスチャ）
 // ##############################################################
 
-// NVDEC の P010 → GL テクスチャ（RGBA16。タイル分割 x1 / x2 / x4 / x8 共通。decode_10bit.cu）
+// NVDEC の P010 → RGBA の surface（RGBA16。タイル分割 x1 / x2 / x4 / x8 共通。decode_10bit.cu）
 bool CUDA_ImageProcess::p010_tiles_to_rgba16_surf(cudaSurfaceObject_t out, const P010Tiles& tiles,
                                                   int outW, int outH, cudaStream_t stream)
 {
@@ -624,7 +621,7 @@ bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(cudaTextureObject_t in, const
     return launch_encode_rows((const void*)encode_rows_rgba16_to_p010_kernel, "encode_rows_rgba16_to_p010_kernel", args, t, stream);
 }
 
-// RGBA16 の FBO → RGBA8（画像保存用）
+// RGBA16 の画像 → RGBA8（画像保存用）
 bool CUDA_ImageProcess::rgba16_to_rgba8_tex(cudaTextureObject_t in, uint8_t* out, size_t pitch,
                                             int width, int height, bool dither, cudaStream_t stream)
 {
@@ -639,7 +636,7 @@ bool CUDA_ImageProcess::rgba16_to_rgba8_tex(cudaTextureObject_t in, uint8_t* out
     return launch_check(err, "rgba16_to_rgba8_tex_kernel");
 }
 
-// RGBA16 の FBO からヒストグラム（histogram_10bit.cu。1024 段）
+// RGBA16 の画像 からヒストグラム（histogram_10bit.cu。1024 段）
 bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height, cudaStream_t stream)
 {
     void* args[] = { &Histdata, &texObj, &width, &height };
@@ -748,12 +745,3 @@ bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, cu
     return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), "display_view");
 }
 
-// 差の集計は grid-stride（1024 ブロック × 256 スレッド。ブロックで足してから全体へ）
-bool CUDA_ImageProcess::proc_diff(const procgpu::Image& a, const procgpu::Image& b, int w, int h, bool rgba16,
-                                  procgpu::DiffStats* out, cudaStream_t stream)
-{
-    procgpu::Image ia = a, ib = b;
-    void* args[] = { &ia, &ib, &w, &h, &out };
-    const void* k = rgba16 ? (const void*)proc_diff_rgba16_kernel : (const void*)proc_diff_rgba8_kernel;
-    return launch_check(cudaLaunchKernel(k, dim3(1024), dim3(256), args, 0, stream), "proc_diff");
-}
