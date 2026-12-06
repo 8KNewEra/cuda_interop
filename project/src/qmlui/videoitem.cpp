@@ -102,7 +102,7 @@ void VideoItem::onFrameReady()
     if (!eng || !eng->waitingRelease()) update();
 }
 
-// 表示枠（アスペクト比を保って中央寄せ）
+// 表示枠（アスペクト比を保って中央寄せ）。端は画面の物理画素の格子に合わせる（snapToPixels）
 QRectF VideoItem::videoRect() const
 {
     const QSize s = sourceSize();
@@ -113,10 +113,27 @@ QRectF VideoItem::videoRect() const
     const double dstAspect = width() / height();
     if (srcAspect > dstAspect) {
         const double h = width() / srcAspect;
-        return QRectF(0, (height() - h) * 0.5, width(), h);
+        return snapToPixels(QRectF(0, (height() - h) * 0.5, width(), h));
     }
     const double w = height() * srcAspect;
-    return QRectF((width() - w) * 0.5, 0, w, height());
+    return snapToPixels(QRectF((width() - w) * 0.5, 0, w, height()));
+}
+
+// 左上と大きさを、ウィンドウの物理画素の整数に丸める（item の位置の小数も含めて。返すのは item 座標）。
+//   engine は表示枠の物理画素の大きさで組のテクスチャを書き、updatePaintNode はそれを Nearest で 1:1 に貼る。
+//   端が物理画素の途中だと、画面の画素の中心がテクスチャの画素の境目にかかり、同じ列（行）を 2 回拾う所が縦（横）の
+//   線になる（画像処理のパネルを開くと左端が 0.5px の位置に来て出た）。大きさが 0.5px ずれると Linear になり全体が
+//   半画素ぼける（パネルを閉じたとき）。丸めればどちらも起きない（アスペクト比の誤差は 0.5px 以内）
+QRectF VideoItem::snapToPixels(const QRectF& r) const
+{
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 0.0;
+    if (dpr <= 0 || r.isEmpty()) return r;
+    const QPointF o = mapToScene(QPointF(0, 0)) * dpr;   // item の左上（物理画素。小数のこともある: 論理 13 × 1.5 = 19.5）
+    const double x = std::round(o.x() + r.x() * dpr) - o.x();
+    const double y = std::round(o.y() + r.y() * dpr) - o.y();
+    const double w = std::max(1.0, std::round(r.width()  * dpr));
+    const double h = std::max(1.0, std::round(r.height() * dpr));
+    return QRectF(x / dpr, y / dpr, w / dpr, h / dpr);
 }
 
 QRectF VideoItem::viewRect() const
@@ -196,6 +213,16 @@ void VideoItem::pushView()
     double sx, sy, sw, sh;
     visibleSrcRect(sx, sy, sw, sh);
     eng->setView(QRectF(sx, sy, sw, sh), QSize(std::max(1, qRound(dst.width() * dpr)), std::max(1, qRound(dst.height() * dpr))));
+}
+
+// 表示枠は窓の倍率と item の画面上の位置でも変わる（物理画素に合わせるため）。QML の重ね物（タイルの線など）も描き直させる
+void VideoItem::itemChange(ItemChange change, const ItemChangeData& value)
+{
+    QQuickItem::itemChange(change, value);
+    if (change == ItemDevicePixelRatioHasChanged || change == ItemSceneChange) {
+        emit viewChanged();
+        update();
+    }
 }
 
 void VideoItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry)

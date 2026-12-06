@@ -22,7 +22,7 @@ class VideoItem : public QQuickItem
     Q_PROPERTY(bool   hasVideo    READ hasVideo    NOTIFY frameChanged)
     Q_PROPERTY(QSize  sourceSize  READ sourceSize  NOTIFY frameChanged)
     Q_PROPERTY(double zoom        READ zoom        NOTIFY viewChanged)
-    Q_PROPERTY(QRectF videoRect   READ videoRect   NOTIFY viewChanged)  // 表示枠（item 座標）
+    Q_PROPERTY(QRectF videoRect   READ videoRect   NOTIFY viewChanged)  // 表示枠（item 座標。端は画面の物理画素の格子の上）
     Q_PROPERTY(QRectF viewRect    READ viewRect    NOTIFY viewChanged)  // 表示中の範囲（元画像に対する 0..1）
     Q_PROPERTY(bool   interactive READ interactive WRITE setInteractive NOTIFY interactiveChanged)
 
@@ -47,6 +47,7 @@ signals:
 protected:
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override;
     void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
+    void itemChange(ItemChange change, const ItemChangeData& value) override;
 
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -61,6 +62,7 @@ private:
     void   visibleSrcRect(double& sx, double& sy, double& sw, double& sh) const;
     QPointF itemToDisplayUV(const QPointF& pos) const;
     void   pushView();             // 映す範囲と画面の画素数を engine へ（setView）
+    QRectF snapToPixels(const QRectF& r) const;   // 左上と大きさを画面の物理画素の整数に丸める（item 座標のまま返す）
 
     // ズーム（viewCx/viewCy は元画像座標の表示中心、左上原点）
     double zoomFactor = 1.0;
