@@ -1,6 +1,6 @@
 # QML 版 UI のコア
 
-CUDA + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.9）の、Qt Quick 版 UI（`--qml`）。
+CUDA + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.10）の、Qt Quick 版 UI（`--qml`）。
 表示は D3D11（Qt Quick を D3D11 で描き、自前の DXGI スワップチェーンで出す）。GL を使うのは Widgets 版だけ。
 UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ごとの実装・表示の 10bit・機能を足す手順・注意点をまとめる。
 細部は各ファイル先頭のコメント（現状に合わせて更新済み）。
@@ -15,6 +15,9 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 | `DECODE_CORE.md` | デコード: デコーダの選択、スレッドと受け渡し、AVI / CPU / NVDEC（1 タイル・マルチタイル・マルチ GPU）、YUV → RGBA。8 節がマルチ GPU デコードの詳細 |
 | `ENCODE_CORE.md` | 書き出し: 出力の形、大きさとタイル分割、1 フレームの流れ、別 GPU への転送、NVENC とリング、音声 |
 | `manual.html` | 利用者向けの操作マニュアル |
+| `engineer_manual.html` | 開発者向けの概要（構成・データの流れ・計測の見方を 1 枚で） |
+
+作業の約束・開発環境・今の状態と残りの作業は、リポジトリ直下の `README.md`。
 
 ---
 
@@ -310,7 +313,7 @@ flowchart LR
   | Decode (wait) | デコードスレッドが `get_decode_image` で待った時間（NVDEC は先読みで並行するので限界ではない）。内訳: Read / GPUn send・recv / Issue copies / Other |
   | Convert (YUV→RGB) | NV12 / P010 / YUV → RGBA の CUDA カーネル（`interop_stream` の CUDA イベント） |
   | Filters | 処理パス（全パス。CUDA イベント） |
-  | Display tools | 表示用の縮小と表示ツール（比較・チャンネル・ゼブラ・タイル境界。CUDA イベント） |
+  | Display | 表示用の縮小と表示ツール（比較・チャンネル・ゼブラ・タイル境界。CUDA イベント） |
   | Histogram | ヒストグラムの集計（CUDA イベント） |
   | Upload (CPU) | `VideoEngine::upload` 全体の CPU 時間（GUI スレッド。GPU 待ちを含む） |
   | Compress / Transfer / Decompress | マルチ GPU デコードの圧縮・転送・展開（内訳: Fetch / nvCOMP decompress / Delta decode + write） |

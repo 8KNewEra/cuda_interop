@@ -612,7 +612,7 @@ GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA �
   `paced` = 表示のペース（2 章）を通ったコマ。待ち行列で待った時間は `recv_to_upload_ms` に入る。
   続けて `swaps, swap_ms, swap_max_ms, sync_late_ms, pend_waits`:
   `swaps` = 前のコマが出てからこのコマが出るまでの描画（Present）の回数（1 が理想。2 以上は UI の更新などで同じ内容を描き直している）、
-  `swap_ms` = このコマの描画の終わりから画面に入った合図まで（`afterRendering` → 待機ハンドルの合図）、
+  `swap_ms` = このコマの描画の終わりから画面に入った合図まで（PresentHost の描画の終わり `afterRenderNs_` → 待機ハンドルの合図）、
   `swap_max_ms` = その間の描画で一番長かったもの、
   `sync_late_ms` = 出してよい時刻から、表に入れた sync までの時間（表示のペース。拍の sync は vblank の直後なので 0.5〜数 ms に
   揃うのが狙い。周期ぶん（16.7ms など）足されていれば 1 vblank 遅れて出ている）、
