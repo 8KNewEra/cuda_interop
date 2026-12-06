@@ -43,6 +43,8 @@ public:
     // QML のルート（MainView）を載せる。大きさは窓に合わせる
     void setRootItem(QQuickItem* item);
     int displayBits() const { return swapChain_.bits(); }
+    // swapchain の D3D11 のデバイス（DisplayProbe が画面合成を調べるのに使い回す）
+    ID3D11Device* d3dDevice() const { return swapChain_.device(); }
 
     // engine の拍（kickPresent の UpdateRequest。見えない QQuickWindow が受けて呼ぶ）: 描けるならその場で 1 枚
     void kick();
@@ -73,6 +75,7 @@ private:
     bool syncTargetSize();          // 窓の大きさ・DPI に canvas と描く先を合わせる
     void resizeScene();             // 見えない QQuickWindow・その中身（contentItem）・QML のルートを窓の大きさ（論理）に合わせる
     QSize pixelSize() const;
+    void logSizes(const char* where) const;   // 診断: Win32 の実寸と Qt の大きさを並べて出す（全画面から戻ったときの下の白い帯）
 
     void logStats();
     void noteSlotToPresent(qint64 presentNs);   // 描けるようになってから Present までの時間（診断。logStats が出す）
@@ -103,6 +106,7 @@ private:
     bool sizeDirty_ = true;
     bool inRender_ = false;
     QSize targetSize_;                  // 描く先（canvas）の大きさ（物理画素）
+    mutable int lastSizeLogKey_ = -1;   // 診断: logSizes が最後に出したときの visibility と一致/食い違い
 
     // 計測（5 秒ごとのログ）
     qint64 statsAtNs_ = 0;

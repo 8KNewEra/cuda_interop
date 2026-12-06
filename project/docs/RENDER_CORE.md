@@ -592,9 +592,14 @@
   `gui_child` / `gui_child_ms`（その中で一番長かった 1 つ下の印。`tryPresent` の中の `upload` など）、`gui_other_ms`（印のない処理 =
   Qt の内部・QML のタイマー・入力などで塞がっていた時間）、`draw_sync_ms`（Qt Quick の sync = QML の変更をシーングラフへ写し終えた時刻。
   描く CPU の時間のうち sync と描画のどちらが長いかを分ける）、`ui_flushed`（この描画が写した UI の定期更新: 1 = 性能 HUD /
-  2 = 動画情報 / 4 = 推移の記録の和。0 = なし）。5 秒ごとの `[present] GUI スレッド:` の行に、印ごとの回数・平均・最大を出す
+  2 = 動画情報 / 4 = 推移の記録の和。0 = なし）、`copy_gpu_ms`（canvas → バックバッファのコピーの GPU の時間。D3D11 の timestamp。
+  読めなければ -1。5 秒ごとの `[present]` の行に平均・最大）。5 秒ごとの `[present] GUI スレッド:` の行に、印ごとの回数・平均・最大を出す
   （`emitPerf` / `emitInfo` / `emitSample` = その通知の QML の評価、`perfTake` = 性能 HUD の集計のうち PerfMeter::take）。
   5 秒ごとの `[present]` の行に映像のコマの内訳を出す。
+- GUI スレッドの止まり（`render_stalls.txt`。`GuiStallWatch`）: GUI スレッドがイベントループに戻らないまま 20ms を越えたら、
+  見張りのスレッドが GUI スレッドを一瞬止めて呼び出し履歴を取る（止まりの間 5ms ごと、最大 40 回）。止まりが終わったら同じ履歴を
+  まとめ、多い順に関数名（PDB / エクスポート。リリースでも `force_debug_info` で PDB を出す）で書く。ログにも 1 行
+  （`[stall] GUI スレッドが … ms 止まった（始まり t=…）`。t は CSV の t_ms と同じ時計）。
 - GPU の仕事の CSV（`render_gpu.csv`。`GpuWorkLog`）: 表示用 GPU の重い仕事が走った時間を
   1 回 1 行。`kind`（`fetch` = デコーダが別 GPU のタイルを表示用 GPU へ取り込む（詰めたまま渡すとき）/ `expand` = デコーダが取り込みと解凍まで行う
   （それ以外）/ `decompress` = engine が upload で詰めたタイルを解凍（`DECODE_CORE.md` 8.5.3）/ `convert` = 変換 / `process` = GL の処理）、`id`、`start_ms` / `end_ms`

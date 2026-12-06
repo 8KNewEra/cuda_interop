@@ -15,6 +15,19 @@
 #pragma comment(lib, "user32.lib")
 #endif
 
+#ifdef Q_OS_WIN
+namespace {
+// 窓に OS の枠（タイトルバー）のスタイルが付いているか。
+//   全画面にするとき Qt は WS_CAPTION を外し、戻すときは SetWindowPos の前に付け直す。
+//   QWindow::visibility() は SetWindowPos が終わった後で変わるので、戻る途中の WM_NCCALCSIZE では
+//   まだ FullScreen のまま。窓そのもののスタイルを見れば、途中でも今の状態と食い違わない
+bool hasCaptionStyle(HWND hwnd)
+{
+    return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
+}
+} // namespace
+#endif
+
 WindowChrome::WindowChrome(QObject* parent)
     : QObject(parent)
 {
@@ -89,8 +102,8 @@ long WindowChrome::hitTest(long screenX, long screenY) const
     HWND hwnd = static_cast<HWND>(hwnd_);
     if (!window_) return HTCLIENT;
 
-    // 全画面中は普通のクライアント
-    if (window_->visibility() == QWindow::FullScreen) return HTCLIENT;
+    // 全画面中（枠のスタイルが無い）は普通のクライアント
+    if (!hasCaptionStyle(hwnd)) return HTCLIENT;
 
     RECT wr;
     GetWindowRect(hwnd, &wr);
@@ -143,7 +156,12 @@ bool WindowChrome::nativeEventFilter(const QByteArray& eventType, void* message,
     switch (msg->message) {
     case WM_NCCALCSIZE: {
         if (msg->wParam != TRUE) break;
-        if (window_ && window_->visibility() == QWindow::FullScreen) break;   // Qt に任せる
+        // 全画面中（Qt が枠のスタイルを外している）は Qt に任せる。
+        //   QWindow::visibility() で判断すると、全画面から戻る途中（スタイルは戻ったが visibility はまだ FullScreen）の
+        //   WM_NCCALCSIZE だけ既定処理になり、Qt はタイトルバーの分だけ低いクライアントで大きさを覚える。
+        //   その後この処理でタイトルバーが消えてクライアントが伸びても Qt の大きさは戻らず、
+        //   Qt Quick の場面が覆わない canvas の下端が白く残っていた（[size] の ★食い違い（0, 45））
+        if (!hasCaptionStyle(hwnd)) break;
 
         // タイトルバー（上辺）だけをクライアントにする。左右と下の枠は透明なリサイズ用の帯で
         //   影もここに出るので既定処理に任せる（Windows Terminal と同じやり方）

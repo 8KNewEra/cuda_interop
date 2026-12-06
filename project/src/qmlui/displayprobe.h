@@ -16,7 +16,10 @@
 //                 有効なら OpenGL の 10bit ウィンドウはドライバが合成の外で 10bit のまま出す
 //                 （実機 RTX 5000 Ada・SDR・ウィンドウ表示で、8bit 起動との見比べで確認済み）→ setDeepColorScanout
 //
-//   調べるのは 起動時・別モニターへの移動・アプリに戻ったとき・全画面の切り替え のときだけ
+//   調べるのは 起動時・別モニターへの移動・アプリに戻ったとき・全画面の切り替え のときだけ（続けて来たきっかけは
+//   50ms まとめて 1 回）。Desktop Duplication には表示の D3D11 のデバイス（swapchain のもの）を使い回す
+//   （調べるたびにデバイスを作って捨てると、ドライバの中で 30〜70ms GUI スレッドが止まり、再生が数コマ飛んでいた）。
+//   窓が別の GPU のモニターにあるときだけ、その GPU にデバイスを作る
 //   限界: Deep color は「設定が有効か」までしか分からない（そのウィンドウが実際にその経路で出ているかは
 //         公開 API では取れない）。設定が有効で色バッファが 10bit なら、その経路で出ているとみなす
 // ==============================================================
@@ -25,9 +28,11 @@
 
 class QWindow;
 class PlayerController;
+struct ID3D11Device;
 
 namespace DisplayProbe {
-void install(QWindow* window, PlayerController* player);
+// device: 表示の D3D11 のデバイス（窓が出ている間ずっとあるもの）。nullptr なら調べるたびに作る
+void install(QWindow* window, PlayerController* player, ID3D11Device* device);
 
 // vsync の方針（NVIDIA ドライバの「垂直同期」= DRS の VSYNCMODE から決める。起動時に 1 回）
 //   このアプリのプロファイルに設定があればそれ、なければ全体（ベース）プロファイル、それもなければ既定（アプリに任せる）

@@ -14,6 +14,7 @@
 #include <QScreen>
 #include <QDebug>
 #include <algorithm>
+#include <cstdlib>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -96,6 +97,7 @@ bool PresentHost::initialize(QString* error)
     }
     if (eng) eng->attachDisplay(&frameSync_);
     trace_.setFrameSync(&frameSync_);
+    trace_.setSwapChain(&swapChain_);
     if (!createQuick(error)) return false;
     if (!syncTargetSize()) { if (error) *error = "描く先のテクスチャを作れない"; return false; }
     startSlotNotifier();
@@ -325,6 +327,7 @@ bool PresentHost::syncTargetSize()
     rt.setDevicePixelRatio(devicePixelRatio());
     qw_->setRenderTarget(rt);
     resizeScene();
+    logSizes("canvas");
     targetSize_ = px;
     sizeDirty_ = false;
     return true;
@@ -346,6 +349,43 @@ QSize PresentHost::pixelSize() const
     if (handle() && GetClientRect(reinterpret_cast<HWND>(winId()), &r))
         return QSize(int(r.right - r.left), int(r.bottom - r.top));
     return size() * devicePixelRatio();
+}
+
+// 診断: canvas（GetClientRect の実寸）と Qt Quick の場面（size() × DPR）が食い違うと、
+//   場面が覆わない canvas の端は QQuickWindow の既定色（白）で塗られる。
+//   全画面の出入りで Qt が持つ大きさ・枠の幅と Win32 の実寸がずれていないかを並べて出す
+void PresentHost::logSizes(const char* where) const
+{
+    if (!handle()) return;
+    HWND hwnd = reinterpret_cast<HWND>(winId());
+    RECT cr{}, wr{};
+    GetClientRect(hwnd, &cr);
+    GetWindowRect(hwnd, &wr);
+    const qreal dpr = devicePixelRatio();
+    const QSize client(int(cr.right - cr.left), int(cr.bottom - cr.top));
+    const QSize scene = (QSizeF(size()) * dpr).toSize();
+    const QRect g = geometry(), fg = frameGeometry();
+    const QMargins m = frameMargins();
+    static const char* const kVis[] = { "Hidden", "AutomaticVisibility", "Windowed", "Minimized", "Maximized", "FullScreen" };
+    const int v = int(visibility());
+    // 表示倍率が 1.5 などのとき、Qt の大きさは論理の整数なので物理画素では 1px の端数が出る（Qt の窓ならどれも同じ）。
+    //   これは食い違いとみなさない。出すのは 2px 以上ずれている間と、表示状態（全画面など）か一致/食い違いが変わったときだけ
+    const bool off = std::abs(client.width() - scene.width()) > 1 || std::abs(client.height() - scene.height()) > 1;
+    const int key = v * 2 + (off ? 1 : 0);
+    if (!off && key == lastSizeLogKey_) return;
+    lastSizeLogKey_ = key;
+    qInfo().noquote() << QString("[size] %1: %2 / client %3x%4 / Qt %5x%6（論理 %7x%8 × %9）%10 / "
+                                 "窓 (%11,%12) %13x%14 / Qt geometry (%15,%16) %17x%18・frame (%19,%20) %21x%22・枠 %23,%24,%25,%26 / zoomed %27")
+        .arg(QLatin1String(where), QLatin1String(v >= 0 && v < 6 ? kVis[v] : "?"))
+        .arg(client.width()).arg(client.height())
+        .arg(scene.width()).arg(scene.height())
+        .arg(width()).arg(height()).arg(dpr)
+        .arg(!off ? QString("一致") : QString("★食い違い（%1, %2）").arg(client.width() - scene.width()).arg(client.height() - scene.height()))
+        .arg(wr.left).arg(wr.top).arg(wr.right - wr.left).arg(wr.bottom - wr.top)
+        .arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height())
+        .arg(fg.x()).arg(fg.y()).arg(fg.width()).arg(fg.height())
+        .arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom())
+        .arg(IsZoomed(hwnd) ? 1 : 0);
 }
 
 void PresentHost::noteWant()
@@ -421,6 +461,7 @@ void PresentHost::resizeEvent(QResizeEvent*)
 {
     sizeDirty_ = true;
     resizeScene();
+    logSizes("resizeEvent");
     requestFrame();
 }
 

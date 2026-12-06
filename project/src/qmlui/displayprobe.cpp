@@ -62,20 +62,50 @@ int outputBits(HWND hwnd)
     return SUCCEEDED(ref.output->GetDesc1(&d)) ? int(d.BitsPerColor) : 0;
 }
 
+// 使い回す D3D11 のデバイス（install で受け取る。表示の swapchain のもの）とそのアダプタの LUID
+ID3D11Device* g_device = nullptr;
+LUID          g_deviceLuid = {};
+
+bool adapterLuidOf(ID3D11Device* dev, LUID& luid)
+{
+    IDXGIDevice* dx = nullptr;
+    if (!dev || FAILED(dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dx)))) return false;
+    IDXGIAdapter* a = nullptr;
+    DXGI_ADAPTER_DESC d = {};
+    const bool ok = SUCCEEDED(dx->GetAdapter(&a)) && SUCCEEDED(a->GetDesc(&d));
+    if (a) a->Release();
+    dx->Release();
+    if (ok) luid = d.AdapterLuid;
+    return ok;
+}
+
 // Desktop Duplication（画面合成の複製）。作れなければ dup == nullptr
+//   デバイスは使い回し（g_device）。窓のモニターが別の GPU にあるときだけ、その GPU に作る（作る・捨てるのが重い）
 struct Dup {
-    ID3D11Device*           dev = nullptr;
-    ID3D11DeviceContext*    dc  = nullptr;
+    ID3D11Device*           dev = nullptr;   // 参照を 1 つ持つ
     IDXGIOutputDuplication* dup = nullptr;
-    ~Dup() { if (dup) dup->Release(); if (dc) dc->Release(); if (dev) dev->Release(); }
+    ~Dup() { if (dup) dup->Release(); if (dev) dev->Release(); }
 
     bool create(HWND hwnd)
     {
         OutputRef ref;
         if (!findOutput(hwnd, ref)) return false;
-        if (FAILED(D3D11CreateDevice(ref.adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
-                                     D3D11_SDK_VERSION, &dev, nullptr, &dc)))
-            return false;
+        DXGI_ADAPTER_DESC1 ad = {};
+        const bool same = g_device && SUCCEEDED(ref.adapter->GetDesc1(&ad))
+                          && ad.AdapterLuid.LowPart == g_deviceLuid.LowPart && ad.AdapterLuid.HighPart == g_deviceLuid.HighPart;
+        if (same) {
+            dev = g_device;
+            dev->AddRef();
+        } else {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                RENDER_LOG << "[display] 窓のモニターが表示用とは別の GPU にある: 画面合成を調べるたびに D3D11 のデバイスを作る";
+            }
+            if (FAILED(D3D11CreateDevice(ref.adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                         D3D11_SDK_VERSION, &dev, nullptr, nullptr)))
+                return false;
+        }
         // 合成が FP16 / 10bit ならその形式、通常の SDR なら 8bit で返ってくる
         const DXGI_FORMAT fmts[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM,
                                      DXGI_FORMAT_B8G8R8A8_UNORM };
@@ -335,9 +365,11 @@ DisplayProbe::VsyncPolicy DisplayProbe::vsyncPolicy()
     return p;
 }
 
-void DisplayProbe::install(QWindow* window, PlayerController* player)
+void DisplayProbe::install(QWindow* window, PlayerController* player, ID3D11Device* device)
 {
 #ifdef _WIN32
+    g_device = device;
+    if (!adapterLuidOf(g_device, g_deviceLuid)) g_device = nullptr;
     // モニター出力と画面合成の深さ（イベントのときだけ読み直す）
     auto refresh = [window, player] {
         const HWND hwnd = reinterpret_cast<HWND>(window->winId());
@@ -361,15 +393,19 @@ void DisplayProbe::install(QWindow* window, PlayerController* player)
 
     refresh();
     player->setComposed(1);
-    QObject::connect(window, &QWindow::screenChanged, window, [refresh, checkFullScreen] { refresh(); checkFullScreen(); });
-    QObject::connect(window, &QWindow::visibilityChanged, window, [refresh, checkFullScreen] { refresh(); checkFullScreen(); });
-    QObject::connect(window, &QWindow::activeChanged, window, [window, refresh, checkFullScreen] {
-        if (!window->isActive()) return;
-        refresh();          // 設定（HDR / 自動カラー管理 / 出力の色深度）を変えて戻ってきたとき
-        checkFullScreen();
+    // きっかけは続けて来る（全画面の切り替えで visibilityChanged と activeChanged）ので、最後のきっかけから 50ms 後に 1 回だけ調べる
+    auto* settle = new QTimer(window);
+    settle->setSingleShot(true);
+    settle->setInterval(50);
+    QObject::connect(settle, &QTimer::timeout, window, [refresh, checkFullScreen] { refresh(); checkFullScreen(); });
+    QObject::connect(window, &QWindow::screenChanged, settle, [settle] { settle->start(); });
+    QObject::connect(window, &QWindow::visibilityChanged, settle, [settle] { settle->start(); });
+    QObject::connect(window, &QWindow::activeChanged, settle, [window, settle] {
+        if (window->isActive()) settle->start();   // 設定（HDR / 自動カラー管理 / 出力の色深度）を変えて戻ってきたとき
     });
 #else
     Q_UNUSED(window);
     Q_UNUSED(player);
+    Q_UNUSED(device);
 #endif
 }

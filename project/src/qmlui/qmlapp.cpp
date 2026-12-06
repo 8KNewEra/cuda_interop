@@ -11,6 +11,7 @@
 #include "src/qmlui/decodesettings.h"
 #include "src/qmlui/displayprobe.h"
 #include "src/qmlui/presenthost.h"
+#include "src/qmlui/guistallwatch.h"
 #include "src/main/__global__.h"
 
 #include <QApplication>
@@ -92,11 +93,12 @@ void connectEngineHooks(QQuickWindow* w)
 }
 
 // 見える窓につなぐもの: タイトルバー、vblank の計測、画面に出るまでの深さ、ダークの枠
-void attachVisibleWindow(QWindow* w, PlayerController& player, WindowChrome& chrome)
+//   d3d: 表示の D3D11 のデバイス（DisplayProbe が画面合成を調べるのに使い回す）
+void attachVisibleWindow(QWindow* w, PlayerController& player, WindowChrome& chrome, ID3D11Device* d3d)
 {
     chrome.attach(w);
     VblankClock::instance().setWindow(w);   // 窓があるモニターの vblank（DWM は画面全体＝メインのモニターの値しか返さない）
-    DisplayProbe::install(w, &player);
+    DisplayProbe::install(w, &player, d3d);
     // ダーク（タイトルバーは消しているが、システムメニュー等の配色用に残す）
     const HWND hwnd = reinterpret_cast<HWND>(w->winId());
     BOOL dark = TRUE;
@@ -134,7 +136,7 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     host.setRootItem(root);
 
     connectEngineHooks(qw);
-    attachVisibleWindow(&host, player, chrome);
+    attachVisibleWindow(&host, player, chrome, host.d3dDevice());
     player.setDisplayBits(host.displayBits());
     RENDER_LOG << "[main] 表示の色深度:" << host.displayBits() << "bit";
 
@@ -177,6 +179,8 @@ int QmlApp::run(QApplication& app)
         return 1;
     }
     registerQmlTypes();
+    // 診断（RENDER_DEBUG=1 のときだけ）: GUI スレッドが止まったら呼び出し履歴を取る（render_stalls.txt）
+    GuiStallWatch stallWatch;
 
     // player より後に宣言する（QML を先に破棄し、その後に engine を破棄する）
     // OS のタイトルバーを消してヘッダーをタイトルバーにする

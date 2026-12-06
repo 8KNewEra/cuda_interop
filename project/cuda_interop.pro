@@ -43,6 +43,9 @@ QT += gui-private               # QRhi（VideoItem が D3D11 の組のテクス�
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
+# リリースでも PDB を出す（実行ファイルの速さは変わらない）。GUI スレッドの止まりの呼び出し履歴（guistallwatch.cpp）に関数名を出す
+CONFIG += force_debug_info
+win32: LIBS += -ldbghelp -lwinmm
 
 # You can make your code fail to compile if it uses deprecated APIs.
 # In order to do so, uncomment the following line.
@@ -105,6 +108,7 @@ SOURCES += \
     $$PWD/src/qmlui/d3d11framesync.cpp \
     $$PWD/src/qmlui/displaytexture.cpp \
     $$PWD/src/qmlui/guiactivity.cpp \
+    $$PWD/src/qmlui/guistallwatch.cpp \
     $$PWD/src/qmlui/gpumemlog.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
@@ -162,6 +166,7 @@ HEADERS += \
     $$PWD/src/qmlui/d3d11framesync.h \
     $$PWD/src/qmlui/displaytexture.h \
     $$PWD/src/qmlui/guiactivity.h \
+    $$PWD/src/qmlui/guistallwatch.h \
     $$PWD/src/qmlui/gpumemlog.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \

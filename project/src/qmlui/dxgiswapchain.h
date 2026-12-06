@@ -9,6 +9,7 @@
 //     ・スワップチェーン（FLIP_DISCARD・バッファ 2 枚・待ち行列 1 枚・待機ハンドル付き。10bit = R10G10B10A2 / 8bit = R8G8B8A8、SDR）
 //     ・canvas: 描く先のテクスチャ（バックバッファと同じ大きさ・形式）。present() でバックバッファへコピーして Present する
 //     ・表示の統計（どの present がどの vblank に出たか）
+//     ・計測（setCopyTiming で入れたときだけ）: canvas → バックバッファのコピーの GPU の時間（D3D11 の timestamp）
 //   Qt Quick は同じデバイスと immediate context で canvas に描く（PresentHost）
 //
 //   待機ハンドル（waitableHandle）: 前に Present した絵が画面に入り、次を積んでよくなると合図が来る（待ち行列 1 枚）。
@@ -46,6 +47,11 @@ public:
     bool resize(const QSize& px);
     // canvas をバックバッファへコピーして Present
     bool present();
+
+    // 計測: コピーの GPU の時間を測るか（RENDER_DEBUG のときだけ入れる。クエリを作れなければ測らない）
+    void setCopyTiming(bool on);
+    // その present のコピーの GPU の時間（ms）。まだ GPU が終えていない・測っていない・古すぎるなら false
+    bool copyGpuMs(unsigned presentId, double& ms) const;
 
     void*            waitableHandle() const;
     ID3D11Device*    device() const;

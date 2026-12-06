@@ -27,7 +27,7 @@ PresentTrace::PresentTrace()
     out_ = std::make_unique<QTextStream>(file_.get());
     *out_ << "present_id,t_ms,new_frame,waited_slot,period_ms,tick_wake_ms,tick_recv_ms,draw_begin_ms,draw_submit_ms,"
              "present_ret_ms,gpu_start_ms,gpu_end_ms,shown_ms,late_vb,base_vb,cause,"
-             "tick_post_ms,gui_busy,gui_busy_ms,gui_child,gui_child_ms,gui_other_ms,draw_sync_ms,ui_flushed\n";
+             "tick_post_ms,gui_busy,gui_busy_ms,gui_child,gui_child_ms,gui_other_ms,draw_sync_ms,ui_flushed,copy_gpu_ms\n";
     enabled_ = true;
     qDebug().noquote() << "[RenderDebug] Present ごとの記録:" << path;
 }
@@ -35,6 +35,12 @@ PresentTrace::PresentTrace()
 PresentTrace::~PresentTrace()
 {
     if (out_) out_->flush();
+}
+
+void PresentTrace::setSwapChain(DxgiSwapChain* sc)
+{
+    swapChain_ = sc;
+    if (enabled_ && swapChain_) swapChain_->setCopyTiming(true);
 }
 
 // ---- 1 回の描画 ----
@@ -131,6 +137,12 @@ void PresentTrace::flushResolved()
             r.gpuEndNs = doneNs;
             r.gpuStartNs = gpuMs >= 0 ? doneNs - qint64(gpuMs * 1e6) : -1;
         }
+        // コピーは描画の後・Present の前に積んである。画面に出たならたいてい読める（読めなければ -1）
+        if (swapChain_ && swapChain_->copyGpuMs(r.presentId, r.copyMs)) {
+            copySumMs_ += r.copyMs;
+            copyMaxMs_ = std::max(copyMaxMs_, r.copyMs);
+            ++copyN_;
+        }
         write(r);
         waiting_.pop_front();
     }
@@ -177,7 +189,7 @@ void PresentTrace::write(const Rec& r)
           << lateVb << ',' << base << ',' << cause << ','
           << num(rel(r.tickPostNs)) << ',' << (r.gui.top ? r.gui.top : "-") << ',' << num(r.gui.topMs) << ','
           << (r.gui.child ? r.gui.child : "-") << ',' << num(r.gui.childMs) << ',' << num(r.gui.otherMs) << ','
-          << num(rel(r.syncedNs)) << ',' << r.uiFlushed << '\n';
+          << num(rel(r.syncedNs)) << ',' << r.uiFlushed << ',' << num(r.copyMs) << '\n';
     if (++lines_ % 240 == 0) out_->flush();
 }
 
@@ -195,9 +207,15 @@ QString PresentTrace::takeSummary()
     if (!enabled_) return {};
     const int late = lateA_ + lateB_ + lateC_;
     const int base = baseLate();
-    const QString s = QString("基準どおりに出た映像のコマ %1（基準: 締め切りの %7 vblank 後に画面に出る）・遅れた %2（A 描き始めが遅い %3"
+    QString s = QString("基準どおりに出た映像のコマ %1（基準: 締め切りの %7 vblank 後に画面に出る）・遅れた %2（A 描き始めが遅い %3"
                               "（うち前の Present の空き待ち %4）・B GPU の描画が締め切りを越えた %5・C 描画は締め切り前に終わったが遅れた %6）")
                       .arg(framesOk_).arg(late).arg(lateA_).arg(lateAslot_).arg(lateB_).arg(lateC_).arg(base);
     framesOk_ = lateA_ = lateAslot_ = lateB_ = lateC_ = 0;
+    if (copyN_ > 0) {
+        s += QString("。canvas のコピー（GPU）平均 %1 ms・最大 %2 ms（%3 回）")
+                 .arg(copySumMs_ / copyN_, 0, 'f', 3).arg(copyMaxMs_, 0, 'f', 3).arg(copyN_);
+    }
+    copySumMs_ = copyMaxMs_ = 0;
+    copyN_ = 0;
     return s;
 }

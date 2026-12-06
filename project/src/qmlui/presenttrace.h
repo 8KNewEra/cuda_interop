@@ -29,6 +29,8 @@ public:
     bool enabled() const { return enabled_; }
     // 描画の GPU の時刻を読む先（PresentHost の D3D11FrameSync）
     void setFrameSync(D3D11FrameSync* s) { sync_ = s; }
+    // canvas → バックバッファのコピーの GPU の時間を読む先（測るよう頼む。copy_gpu_ms の列）
+    void setSwapChain(DxgiSwapChain* sc);
 
     // 描く前。tickVbNs = 拍の時刻、tickRecvNs = GUI が受けた時刻、tickPostNs = 送った時刻、
     //   gui = その間 GUI スレッドを塞いでいた処理、waitedSlot = 前の Present が画面に入るのを待ってから描いた
@@ -59,6 +61,7 @@ private:
         GuiActivity::Blame gui;
         quint64  drawValue = 0;            // D3D11FrameSync の描画の値（GPU の時刻を読む）
         qint64   gpuStartNs = -1, gpuEndNs = -1;
+        double   copyMs = -1;              // canvas → バックバッファのコピーの GPU の時間
         qint64   shownQpcNs = 0;           // 画面に出た vblank の時刻（0 = まだ分からない）
         unsigned shownVblank = 0;
     };
@@ -73,6 +76,7 @@ private:
     int    lines_ = 0;
 
     D3D11FrameSync* sync_ = nullptr;
+    DxgiSwapChain*  swapChain_ = nullptr;
 
     // 実際の vblank の格子（DXGI の表示の統計。番号と時刻の組から周期を測る）
     qint64   vbRefNs_ = 0;  unsigned vbRefIdx_ = 0;   // 基準にする vblank
@@ -85,6 +89,8 @@ private:
     std::deque<int> recentLate_;    // 直近の映像のコマの late_vb（遅れの基準）
     // 5 秒ごとの集計（映像のコマだけ）
     int framesOk_ = 0, lateA_ = 0, lateAslot_ = 0, lateB_ = 0, lateC_ = 0;
+    double copySumMs_ = 0, copyMaxMs_ = 0;   // canvas のコピーの GPU の時間（全部の present）
+    int    copyN_ = 0;
 };
 
 #endif // PRESENTTRACE_H

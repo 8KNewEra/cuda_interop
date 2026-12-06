@@ -55,6 +55,17 @@ struct DxgiSwapChain::D
     QSize       size;
     QString     adapterName;
     QString     adapterChoice;
+
+    // 計測: コピーの GPU の時間（present ごと。直近 kCopyRing 回）
+    static constexpr int kCopyRing = 16;
+    struct CopyRec {
+        ComPtr<ID3D11Query> disjoint, t0, t1;
+        unsigned presentId = 0;
+        mutable double ms = -1;   // 読めたら覚える（2 回目からは GPU に聞かない）
+    };
+    CopyRec copy[kCopyRing];
+    int     copyNext = 0;
+    bool    copyTiming = false;
 };
 
 DxgiSwapChain::DxgiSwapChain() : d_(new D) {}
@@ -170,9 +181,22 @@ bool DxgiSwapChain::resize(const QSize& px)
 
 bool DxgiSwapChain::present()
 {
+    D::CopyRec* rec = d_->copyTiming ? &d_->copy[d_->copyNext] : nullptr;
     ComPtr<ID3D11Texture2D> bb;
     d_->sc->GetBuffer(0, IID_PPV_ARGS(&bb));
-    if (bb && d_->canvas) d_->ctx->CopyResource(bb.Get(), d_->canvas.Get());
+    if (bb && d_->canvas) {
+        if (rec) {
+            d_->ctx->Begin(rec->disjoint.Get());
+            d_->ctx->End(rec->t0.Get());
+        }
+        d_->ctx->CopyResource(bb.Get(), d_->canvas.Get());
+        if (rec) {
+            d_->ctx->End(rec->t1.Get());
+            d_->ctx->End(rec->disjoint.Get());
+        }
+    } else {
+        rec = nullptr;
+    }
     bb.Reset();
     const UINT interval = d_->vsync ? 1 : 0;
     const UINT flags = (!d_->vsync && d_->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
@@ -181,7 +205,52 @@ bool DxgiSwapChain::present()
         qWarning().noquote() << "[present]" << hrText("Present", hr);
         return false;
     }
+    if (rec) {
+        UINT n = 0;
+        d_->sc->GetLastPresentCount(&n);
+        rec->presentId = n;
+        rec->ms = -1;
+        d_->copyNext = (d_->copyNext + 1) % D::kCopyRing;
+    }
     return true;
+}
+
+void DxgiSwapChain::setCopyTiming(bool on)
+{
+    d_->copyTiming = false;
+    if (!on || !d_->dev) return;
+    D3D11_QUERY_DESC dj{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 }, ts{ D3D11_QUERY_TIMESTAMP, 0 };
+    for (D::CopyRec& r : d_->copy) {
+        r = D::CopyRec{};
+        if (FAILED(d_->dev->CreateQuery(&dj, &r.disjoint)) || FAILED(d_->dev->CreateQuery(&ts, &r.t0))
+            || FAILED(d_->dev->CreateQuery(&ts, &r.t1))) {
+            qWarning() << "[present] コピーの GPU の時間を測るクエリを作れない（測らない）";
+            return;
+        }
+    }
+    d_->copyTiming = true;
+}
+
+bool DxgiSwapChain::copyGpuMs(unsigned presentId, double& ms) const
+{
+    if (!d_->copyTiming || presentId == 0) return false;
+    for (const D::CopyRec& r : d_->copy) {
+        if (r.presentId != presentId) continue;
+        if (r.ms < 0) {
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+            UINT64 t0 = 0, t1 = 0;
+            const UINT noFlush = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+            if (d_->ctx->GetData(r.disjoint.Get(), &dj, sizeof(dj), noFlush) != S_OK
+                || d_->ctx->GetData(r.t0.Get(), &t0, sizeof(t0), noFlush) != S_OK
+                || d_->ctx->GetData(r.t1.Get(), &t1, sizeof(t1), noFlush) != S_OK)
+                return false;   // まだ GPU が終えていない
+            if (dj.Disjoint || dj.Frequency == 0 || t1 < t0) return false;
+            r.ms = double(t1 - t0) * 1000.0 / double(dj.Frequency);
+        }
+        ms = r.ms;
+        return true;
+    }
+    return false;
 }
 
 // QueryPerformanceCounter の値を mono_now_ns（std::chrono::steady_clock。MSVC では同じカウンタを同じ式で ns にする）の時計へ
