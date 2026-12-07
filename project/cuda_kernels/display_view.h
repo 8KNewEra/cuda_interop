@@ -31,7 +31,7 @@ struct ViewArgs
     cudaSurfaceObject_t out = 0;
     int   outW = 0, outH = 0;
     int   nearest = 0;                  // 拡大を最近傍で（元の 1 画素が画面の 1.5px 以上）
-    int   maxTaps = 1;                  // 出力 1 画素あたりの線形補間の読みの数の上限（縦横それぞれ。1〜kViewMaxTaps）
+    int   maxTaps = 4;                  // 出力 1 画素あたりの線形補間の読みの数の上限（縦横それぞれ。1〜kViewMaxTaps。既定 kViewDefaultTaps）
 
     // ---- 表示ツール（長さは元画像の画素）----
     int   compareOn = 0;
@@ -52,11 +52,11 @@ struct ViewArgs
 
 // ブロックは 32×8（出力 1 画素 1 スレッド）
 constexpr int kViewBX = 32, kViewBY = 8;
-// 出力 1 画素あたりの線形補間の読みの数の上限（縦横それぞれ。2 なら 4 回 = 最大 4×4 画素）。
-//   既定は 1（以前の GL の経路の画面描画と同じ 1 回の線形補間。16K で 2 にすると全解像度をほぼ全部読み、
-//   変換・解凍とメモリの帯域を取り合って 240fps に届かなかった）。CUDA_VIEWER_VIEW_TAPS（1〜4）で変えられる（測り比べる用）
+// 出力 1 画素あたりの線形補間の読みの数の上限（縦横それぞれ。2 なら 4 回 = 最大 4×4 画素）。読む数は範囲の幅 / 2 の切り上げ。
+//   既定は上限いっぱい（1 回だと読む位置が元の画素の中心に乗る所で間引きと同じになり、2〜4 倍の縮小で細かい模様が動くとチラつく。
+//   16K 240fps では表示用 GPU の時間が増えて fps が数 % 落ちる: IMG_PROCESS_CORE.md 8）。CUDA_VIEWER_VIEW_TAPS（1〜4）で変えられる（測り比べる用）
 constexpr int kViewMaxTaps = 4;
-constexpr int kViewDefaultTaps = 1;
+constexpr int kViewDefaultTaps = kViewMaxTaps;
 
 } // namespace dispgpu
 
