@@ -1,5 +1,6 @@
-#include "src/qmlui/vrrprobe.h"
+#include "src/qmlui/vblankmeasure.h"
 
+#include <algorithm>
 #include <cmath>
 
 #ifdef _WIN32
@@ -10,15 +11,18 @@
 #include <cwchar>
 #endif
 
-namespace VrrProbe {
+namespace VblankMeasure {
 
 namespace {
-constexpr double kOffTolerance = 0.15;   // ログ用: 整数倍からこれ（周期に対する割合）より外れた間隔を「外れた」と数える
-constexpr qint64 kWindowNs     = 250000000;   // 数える区切り（250ms）。全画面に入ってから見分けるまでの時間を決める
-constexpr int    kMinCount     = 8;      // 区切りの中の間隔がこれより少なければ判定を変えない（VRR で 26ms 空く間も 9 個ほど入る）
-constexpr double kHighMean     = 0.03;   // 区切りのずれの平均（符号つき）の大きさが周期のこれ以上なら VRR らしい
-constexpr double kLowMean      = 0.01;   // これ以下なら固定らしい
-constexpr int    kHighWindows  = 2;      // VRR とみなすまでに続ける区切りの数（一時的な乱れで切り替えない）
+constexpr double kMinIntervalNs = 3e6;         // 数える間隔（3〜50ms。333〜20Hz）
+constexpr double kMaxIntervalNs = 50e6;
+constexpr double kAverageGain   = 0.02;        // 周期の移動平均の重み
+
+constexpr qint64 kWindowNs     = 250000000;    // VRR を数える区切り（250ms）。全画面に入ってから見分けるまでの時間を決める
+constexpr int    kMinCount     = 8;            // 区切りの中の間隔がこれより少なければ判定を変えない（VRR で 26ms 空く間も 9 個ほど入る）
+constexpr double kHighMean     = 0.03;         // ずれの平均の大きさが周期のこれ以上なら VRR らしい
+constexpr double kLowMean      = 0.01;         // これ以下なら固定らしい
+constexpr int    kHighWindows  = 2;            // VRR とみなすまでに続ける区切りの数（一時的な乱れで切り替えない）
 }
 
 double refreshHz(const wchar_t* gdiName)
@@ -59,27 +63,37 @@ double refreshHz(const wchar_t* gdiName)
     return 0;
 }
 
-void GridFit::reset()
+bool Period::add(double intervalNs)
 {
-    *this = GridFit();
+    if (intervalNs < kMinIntervalNs || intervalNs > kMaxIntervalNs) return false;
+    if (n_ < kWarmup) {
+        first_[n_] = intervalNs;
+        double sorted[kWarmup];
+        std::copy(first_, first_ + n_ + 1, sorted);
+        std::sort(sorted, sorted + n_ + 1);
+        perNs_ = sorted[n_ / 2];
+    } else {
+        // 1 周期ぶんの間隔だけ平均に入れる（取りこぼして 2〜3 周期ぶん空いたものは周期の数で割る）
+        const double k = std::round(intervalNs / perNs_);
+        if (k >= 1 && k <= 3) perNs_ += (intervalNs / k - perNs_) * kAverageGain;
+    }
+    if (n_ < 1000000) ++n_;
+    return true;
 }
 
-bool GridFit::add(qint64 nowNs, double intervalNs, double nominalNs)
+bool VrrFit::add(qint64 nowNs, double intervalNs, double nominalNs)
 {
     if (nominalNs <= 0) return false;
     const double k = std::round(intervalNs / nominalNs);
     if (k >= 1 && k <= 12) {   // 長く空いた間隔（止まっていた・寝ていた）は数えない
-        const double res = intervalNs - k * nominalNs;   // 整数倍からのずれ（符号つき）
         ++n_;
-        sumRes_ += res;
-        if (std::abs(res) > nominalNs * kOffTolerance) ++off_;
+        sumNs_ += intervalNs - k * nominalNs;
     }
     if (startNs_ == 0) startNs_ = nowNs;
     if (nowNs - startNs_ < kWindowNs) return false;
 
-    ratio_ = n_ > 0 ? double(off_) / n_ : 0;
-    meanNs_ = n_ > 0 ? sumRes_ / n_ : 0;
-    count_ = n_;
+    meanNs_ = n_ > 0 ? sumNs_ / n_ : 0;
+    count_  = n_;
     if (n_ >= kMinCount) {
         const double m = std::abs(meanNs_) / nominalNs;
         if (m >= kHighMean) { if (++highRun_ >= kHighWindows) vrr_ = true; }
@@ -88,7 +102,7 @@ bool GridFit::add(qint64 nowNs, double intervalNs, double nominalNs)
             if (m <= kLowMean) vrr_ = false;
         }
     }
-    startNs_ = nowNs; n_ = 0; off_ = 0; sumRes_ = 0;
+    startNs_ = nowNs; n_ = 0; sumNs_ = 0;
     return true;
 }
 

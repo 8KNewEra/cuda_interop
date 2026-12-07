@@ -1,7 +1,7 @@
 #include "src/qmlui/vblankclock.h"
 #include "src/main/__global__.h"
 #include "src/main/renderdebug.h"
-#include "src/qmlui/vrrprobe.h"
+#include "src/qmlui/vblankmeasure.h"
 
 #include <QWindow>
 #include <QDebug>
@@ -126,147 +126,176 @@ bool coversMonitor(HWND hwnd, HMONITOR mon)
 } // namespace
 #endif
 
+#ifdef _WIN32
+struct VblankClock::Loop
+{
+    explicit Loop(VblankClock& c) : clock(c), timer(createTickTimer()) {}
+    ~Loop()
+    {
+        if (output) output->Release();
+        if (timer) CloseHandle(timer);
+    }
+    void run();
+
+private:
+    static constexpr int kCheckEvery = 30;   // モニター・全画面の出入りを見る間隔（拍の回数）
+
+    VblankClock&          clock;
+    HANDLE                timer;
+    HMONITOR              monitor = nullptr;
+    IDXGIOutput*          output = nullptr;
+    double                nominalNs = 0;     // モニターのリフレッシュの周期（表示の構成。VRR では上限）。0 = VRR は見ない
+    bool                  covers = false;    // ウィンドウがモニター全体を覆っている（全画面）
+    int                   checkCount = 0;
+    qint64                prevNs = 0;        // 前の拍の時刻
+    VblankMeasure::Period period;            // 測った周期
+    VblankMeasure::VrrFit fit;               // VRR の見分け
+    int                   fitLogged = -1;    // ログに出した見分け（変わったときだけ出す）
+    bool                  vrr = false;       // VRR の間の自分で刻む拍を使っている
+    qint64                vrrNextNs = 0;     // 次の拍の時刻
+
+    void watchWindow();
+    void openMonitor(HMONITOR mon);
+    void resetMeasure();
+    void setVrr(bool on, const QString& why);
+    void tickVrr();
+    void tickVblank();
+    bool detectVrr(qint64 nowNs, double intervalNs);
+};
+
+void VblankClock::Loop::run()
+{
+    while (clock.running_.load()) {
+        watchWindow();
+        if (!output) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+        if (vrr) tickVrr();
+        else     tickVblank();
+    }
+}
+
+// モニターが変わったか（ウィンドウを移した・出力を失った）・全画面の出入りを時々見る
+void VblankClock::Loop::watchWindow()
+{
+    if (output && ++checkCount < kCheckEvery) return;
+    checkCount = 0;
+    const HWND hwnd = HWND(clock.hwnd_.load());
+    const HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (mon != monitor || !output) openMonitor(mon);
+
+    const bool c = coversMonitor(hwnd, mon);
+    if (c != covers) {
+        covers = c;
+        // 自分で刻んでいたら vblank を待つ拍へ戻して測り直す。待っている間は VRR の数えかけを捨てない
+        //（捨てると全画面に入ってから見分けるまでが延びる）
+        setVrr(false, c ? QStringLiteral("全画面になった") : QStringLiteral("全画面を出た"));
+    }
+}
+
+void VblankClock::Loop::openMonitor(HMONITOR mon)
+{
+    if (output) { output->Release(); output = nullptr; }
+    setVrr(false, QStringLiteral("モニターが変わった"));
+    monitor = mon;
+    output = mon ? findOutput(mon) : nullptr;
+    resetMeasure();
+    fit.reset(); fitLogged = -1;
+    nominalNs = 0;
+    if (!output) return;
+    DXGI_OUTPUT_DESC d;
+    output->GetDesc(&d);
+    const double hz = VblankMeasure::refreshHz(d.DeviceName);
+    nominalNs = hz >= 20 && hz <= 334 ? 1e9 / hz : 0;   // 周期 3〜50ms（grid と同じ範囲）でなければ VRR は見ない
+    RENDER_LOG << QString("[VblankClock] 測るモニター: %1（リフレッシュ %2Hz）")
+                  .arg(QString::fromWCharArray(d.DeviceName)).arg(hz, 0, 'f', 3);
+}
+
+// 測り直し（モニターが変わった・拍を切り替えた）。拍は Period::kWarmup 回測るまで出さない
+void VblankClock::Loop::resetMeasure()
+{
+    prevNs = 0;
+    period.reset();
+    clock.samples_.store(0, std::memory_order_release);
+}
+
+// VRR の間の自分で刻む拍へ切り替える / vblank を待つ拍へ戻す
+void VblankClock::Loop::setVrr(bool on, const QString& why)
+{
+    if (on == vrr) return;
+    vrr = on;
+    resetMeasure();
+    fit.reset(); fitLogged = -1;
+    if (on) {
+        prevNs    = mono_now_ns();
+        vrrNextNs = prevNs + qint64(nominalNs);
+        clock.periodPs_.store(qint64(nominalNs * 1000.0), std::memory_order_release);
+        clock.lastVblankNs_.store(prevNs, std::memory_order_release);
+        clock.samples_.store(VblankMeasure::Period::kWarmup, std::memory_order_release);   // 周期は測らずに分かっている
+    }
+    clock.vrrClock_.store(on, std::memory_order_release);
+    RENDER_LOG << QString("[VblankClock] %1 → 拍: %2").arg(why,
+                  on ? QString("自分で刻む（%1Hz・周期 %2ms）").arg(1e9 / nominalNs, 0, 'f', 3).arg(nominalNs / 1e6, 0, 'f', 3)
+                     : QStringLiteral("vblank を待つ（測り直す）"));
+}
+
+// VRR: リフレッシュの上限の周期で拍を刻む。拍の時刻は格子の時刻（起きた時刻ではない）。遅れて起きたら過ぎた拍は飛ばして、進んだ数を渡す
+void VblankClock::Loop::tickVrr()
+{
+    waitUntil(timer, vrrNextNs);
+    const qint64 now    = mono_now_ns();
+    const qint64 late   = std::max<qint64>(0, now - vrrNextNs);
+    const qint64 tickNs = vrrNextNs + qint64(std::floor(double(late) / nominalNs) * nominalNs);
+    const int vblanks   = std::max(1, int(std::lround(double(tickNs - prevNs) / nominalNs)));
+    vrrNextNs = tickNs + qint64(nominalNs);
+    prevNs = tickNs;
+    clock.lastVblankNs_.store(tickNs, std::memory_order_release);
+    clock.postTick(tickNs, vblanks);
+}
+
+// 固定リフレッシュ: vblank を待って、時刻と周期を記録し、拍を送る
+void VblankClock::Loop::tickVblank()
+{
+    if (FAILED(output->WaitForVBlank())) {
+        output->Release(); output = nullptr;   // モードの切り替えなど。次の watchWindow で取り直す
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return;
+    }
+    const qint64 now = mono_now_ns();
+    int vblanks = 1;   // 前の拍から何 vblank 進んだか（このスレッドが遅れて取りこぼした分も数える）
+    if (prevNs > 0 && period.ns() > 0) vblanks = std::max(1, int(std::lround(double(now - prevNs) / period.ns())));
+    if (prevNs > 0) {
+        const double dt = double(now - prevNs);
+        if (period.add(dt)) {
+            clock.periodPs_.store(qint64(period.ns() * 1000.0), std::memory_order_release);
+            clock.lastVblankNs_.store(now, std::memory_order_release);
+            clock.samples_.store(period.count(), std::memory_order_release);
+        }
+        if (detectVrr(now, dt)) return;   // 自分で刻む拍へ切り替えた（この vblank の拍は送らない）
+    }
+    prevNs = now;
+    if (period.ready()) clock.postTick(now, vblanks);
+}
+
+// VRR の見分け（250ms の区切りごと）。VRR と分かったら自分で刻む拍へ切り替えて true
+bool VblankClock::Loop::detectVrr(qint64 nowNs, double intervalNs)
+{
+    if (!fit.add(nowNs, intervalNs, nominalNs)) return false;
+    const int v = fit.vrr() ? 1 : 0;
+    if (v != fitLogged) {
+        fitLogged = v;
+        RENDER_LOG << QString("[VblankClock] vblank の間隔のリフレッシュ（%1ms）の整数倍からのずれ: 平均 %2ms（周期の %3%、直近 250ms %4 回）→ %5")
+                      .arg(nominalNs / 1e6, 0, 'f', 3)
+                      .arg(fit.meanNs() / 1e6, 0, 'f', 3).arg(fit.meanNs() / nominalNs * 100, 0, 'f', 1).arg(fit.count())
+                      .arg(v ? QStringLiteral("VRR で動いている") : QStringLiteral("固定リフレッシュ"));
+    }
+    if (!fit.vrr()) return false;
+    setVrr(true, QStringLiteral("VRR で動いている（vblank の間隔が整数倍から同じ向きにずれる）"));
+    return true;
+}
+#endif
+
 void VblankClock::run()
 {
 #ifdef _WIN32
-    HMONITOR     curMon = nullptr;
-    IDXGIOutput* output = nullptr;
-    qint64       prevNs = 0;         // 前の拍の時刻
-    double       perNs  = 0;         // 測った周期（移動平均）
-    double       firstDt[8] = {};    // 測り始めの 8 回の間隔（中央値を周期の始まりにする）
-    int          checkCount = 0;
-    double       nominalNs = 0;      // モニターのリフレッシュの周期（表示の構成。VRR では上限）
-    bool         covers = false;     // ウィンドウがモニター全体を覆っている（全画面）
-    VrrProbe::GridFit fit;           // vblank の間隔がリフレッシュの整数倍か（VRR の見分け）
-    int          fitLogged = -1;     // ログに出した見分け（変わったときだけ出す）
-    bool         vrr = false;        // VRR の間の自分で刻む時計を使っている
-    qint64       vrrNextNs = 0;      // 次の拍の時刻
-    HANDLE       timer = createTickTimer();
-
-    // 測り直し（モニターが変わった・時計を切り替えた）。拍は 8 回測るまで出さない
-    auto resetMeasure = [&] {
-        prevNs = 0; perNs = 0;
-        samples_.store(0, std::memory_order_release);
-    };
-    // VRR の時計へ切り替える / 戻す
-    auto setVrr = [&](bool on, const QString& why) {
-        if (on == vrr) return;
-        vrr = on;
-        resetMeasure();
-        fit.reset(); fitLogged = -1;
-        if (on) {
-            prevNs    = mono_now_ns();
-            vrrNextNs = prevNs + qint64(nominalNs);
-            periodPs_.store(qint64(nominalNs * 1000.0), std::memory_order_release);
-            lastVblankNs_.store(prevNs, std::memory_order_release);
-            samples_.store(8, std::memory_order_release);   // 周期は測らずに分かっている
-        }
-        vrrClock_.store(on, std::memory_order_release);
-        RENDER_LOG << QString("[VblankClock] %1 → 拍: %2").arg(why,
-                      on ? QString("自分で刻む（%1Hz・周期 %2ms）").arg(1e9 / nominalNs, 0, 'f', 3).arg(nominalNs / 1e6, 0, 'f', 3)
-                         : QStringLiteral("vblank を待つ（測り直す）"));
-    };
-
-    while (running_.load()) {
-        // モニターが変わったか（ウィンドウを移した）・全画面の出入りを時々見る
-        if (!output || ++checkCount >= 30) {
-            checkCount = 0;
-            const HWND hwnd = HWND(hwnd_.load());
-            const HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
-            if (mon != curMon || !output) {
-                if (output) { output->Release(); output = nullptr; }
-                setVrr(false, QStringLiteral("モニターが変わった"));
-                curMon = mon;
-                output = mon ? findOutput(mon) : nullptr;
-                resetMeasure();
-                fit.reset(); fitLogged = -1;
-                nominalNs = 0;
-                if (output) {
-                    DXGI_OUTPUT_DESC d;
-                    output->GetDesc(&d);
-                    const double hz = VrrProbe::refreshHz(d.DeviceName);
-                    nominalNs = hz >= 20 && hz <= 334 ? 1e9 / hz : 0;   // 周期 3〜50ms（grid と同じ範囲）でなければ VRR は見ない
-                    RENDER_LOG << QString("[VblankClock] 測るモニター: %1（リフレッシュ %2Hz）")
-                                  .arg(QString::fromWCharArray(d.DeviceName)).arg(hz, 0, 'f', 3);
-                }
-            }
-            const bool c = coversMonitor(hwnd, mon);
-            if (c != covers) {
-                covers = c;
-                // 自分で刻んでいたら vblank を待つ拍へ戻して測り直す。待っている間は数えかけを捨てない
-                //（捨てると全画面に入ってから見分けるまでが延びる）
-                setVrr(false, c ? QStringLiteral("全画面になった") : QStringLiteral("全画面を出た"));
-            }
-        }
-        if (!output) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
-
-        if (vrr) {
-            // VRR: リフレッシュの上限の周期で拍を刻む。遅れて起きたら過ぎた拍は飛ばして、進んだ数を渡す
-            waitUntil(timer, vrrNextNs);
-            const qint64 now = mono_now_ns();
-            const qint64 late = std::max<qint64>(0, now - vrrNextNs);
-            const qint64 tickNs = vrrNextNs + qint64(std::floor(double(late) / nominalNs) * nominalNs);
-            const int vblanks = std::max(1, int(std::lround(double(tickNs - prevNs) / nominalNs)));
-            vrrNextNs = tickNs + qint64(nominalNs);
-            prevNs = tickNs;
-            lastVblankNs_.store(tickNs, std::memory_order_release);
-            postTick(tickNs, vblanks);
-            continue;
-        }
-
-        if (FAILED(output->WaitForVBlank())) {
-            output->Release(); output = nullptr;   // モードの切り替えなど。取り直す
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            continue;
-        }
-        const qint64 now = mono_now_ns();
-        int vblanks = 1;   // 前の拍から何 vblank 進んだか（このスレッドが遅れて取りこぼした分も数える）
-        if (prevNs > 0 && perNs > 0) vblanks = std::max(1, int(std::lround(double(now - prevNs) / perNs)));
-        if (prevNs > 0) {
-            const double dt = double(now - prevNs);
-            if (dt >= 3e6 && dt <= 50e6) {
-                const int s0 = samples_.load(std::memory_order_relaxed);
-                if (s0 < 8) {
-                    // 測り始めの 8 回はそれまでの間隔の中央値を周期にする。最初の 1 回をそのまま使うと、全画面を出た直後の
-                    // 延びた間隔（240Hz で 11.8ms）を掴み、本当の間隔は k = 0 で平均に入らず戻らなかった。一番短い間隔にすると
-                    // 起きる時刻の揺れで縮んだ間隔を掴んだ（240Hz で 4.04ms）（2026-12-07）
-                    firstDt[s0] = dt;
-                    double sorted[8];
-                    std::copy(firstDt, firstDt + s0 + 1, sorted);
-                    std::sort(sorted, sorted + s0 + 1);
-                    perNs = sorted[s0 / 2];
-                } else {
-                    // 1 周期ぶんの間隔だけ平均に入れる（取りこぼして 2 周期ぶん空いたものは入れない）
-                    const double k = std::round(dt / perNs);
-                    if (k >= 1 && k <= 3) perNs += (dt / k - perNs) * 0.02;
-                }
-                periodPs_.store(qint64(perNs * 1000.0), std::memory_order_release);
-                lastVblankNs_.store(now, std::memory_order_release);
-                const int s = samples_.load(std::memory_order_relaxed);
-                if (s < 1000000) samples_.store(s + 1, std::memory_order_release);
-            }
-            // VRR の見分け: 間隔のリフレッシュの整数倍からのずれの平均（250ms ごと）
-            if (fit.add(now, dt, nominalNs)) {
-                const int v = fit.vrr() ? 1 : 0;
-                if (v != fitLogged) {
-                    fitLogged = v;
-                    RENDER_LOG << QString("[VblankClock] vblank の間隔のリフレッシュ（%1ms）の整数倍からのずれ: 平均 %2ms（周期の %3%）・15% より外れた間隔 %4%（直近 250ms %5 回）→ %6")
-                                  .arg(nominalNs / 1e6, 0, 'f', 3)
-                                  .arg(fit.meanNs() / 1e6, 0, 'f', 3).arg(fit.meanNs() / nominalNs * 100, 0, 'f', 1)
-                                  .arg(fit.ratio() * 100, 0, 'f', 0).arg(fit.count())
-                                  .arg(v ? QStringLiteral("VRR で動いている") : QStringLiteral("固定リフレッシュ"));
-                }
-                if (fit.vrr()) {
-                    prevNs = now;
-                    setVrr(true, QStringLiteral("VRR で動いている（vblank の間隔が整数倍から同じ向きにずれる）"));
-                    continue;
-                }
-            }
-        }
-        prevNs = now;
-        if (samples_.load(std::memory_order_relaxed) >= 8) postTick(now, vblanks);
-    }
-    if (output) output->Release();
-    if (timer) CloseHandle(timer);
+    Loop(*this).run();
 #endif
 }

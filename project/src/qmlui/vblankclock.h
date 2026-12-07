@@ -3,13 +3,13 @@
 
 // ==============================================================
 // VblankClock（ウィンドウがあるモニターの vblank の時計）
-//   専用のスレッドがそのモニターの DXGI 出力で WaitForVBlank を回し、時刻と周期（間隔の移動平均）を記録する。
+//   専用のスレッドがそのモニターの DXGI 出力で WaitForVBlank を回し、時刻と周期を記録する（VblankMeasure::Period）。
 //   ウィンドウが別のモニターへ移ったら取り直す。測れない間は grid() が false（呼び出し側は DWM に戻る）。
 //   拍（setTick）: vblank のたびに受け手（GUI）へ時刻と進んだ vblank の数を届ける（docs/RENDER_CORE.md 1.2・2.1）
 //   VRR（G-SYNC など）で動いている間: モニターはアプリが出したときにだけ描き換わるので、WaitForVBlank の拍は
 //   表示のペースの時計にならない（出すのを待つ → vblank が来ない → 出さない、が回って 70fps 前後に落ちる）。
 //   その間だけ、モニターのリフレッシュ（上限）の周期で自分で拍を刻む（時計だけ差し替える。拍を受ける側は同じ）。
-//   VRR かどうかは vblank の間隔で測る（リフレッシュの整数倍から外れる割合。VrrProbe::GridFit）。
+//   VRR かどうかは vblank の間隔で測る（リフレッシュの整数倍からのずれの平均。VblankMeasure::VrrFit）。
 //   自分で刻み始めると、こちらの Present が整数倍の間隔になって vblank も揃うので、測っても終わりは分からない。
 //   戻すのは ウィンドウがモニター全体を覆うかが変わったとき（全画面の出入り）とモニターが変わったとき（戻して測り直す）
 // ==============================================================
@@ -44,6 +44,8 @@ public:
     void setTick(QObject* receiver, TickFn fn);
 
 private:
+    struct Loop;   // スレッドの状態と 1 回ぶんの手順（vblankclock.cpp）
+
     VblankClock() = default;
     ~VblankClock();
     void run();
