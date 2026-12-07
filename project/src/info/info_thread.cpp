@@ -27,7 +27,7 @@
 //   エンジンごとに全プロセスの値を足し、同じアダプタ（LUID）・同じ種類のエンジンの最大を使う。
 //   アダプタは CUDA の deviceProp.luid で突き合わせる（TCC モードなど LUID が無い GPU は -1）。
 //   種類 "VideoDecode" / "VideoEncode" → NVDEC / NVENC（NVML の値が低く出る GPU があるので、大きい方を使う）。
-//   注意: CUDA と OpenGL の連携（マップ・コピー）の負荷は 3D 側に乗ることがある。
+//   注意: CUDA と描画 API（Qt Quick 版は D3D11、Widgets 版は OpenGL）の連携の負荷は 3D 側に乗ることがある。
 namespace {
 using Luid = std::pair<unsigned, unsigned>;   // {High, Low}
 

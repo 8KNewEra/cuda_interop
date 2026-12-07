@@ -27,7 +27,7 @@ protected:
     // ★ 旧 CUDA_RGBA_to_merge()
     //   NVDEC が出力した NV12 タイルのポインタを VideoFrame に載せて
     //   GUI スレッドへ渡すだけ。NV12→RGBA 結合は GUI スレッドが
-    //   OpenGL テクスチャへ直接書き込む形で行う。
+    //   全解像度の画像へ直接書き込む形で行う（Qt Quick 版は VideoEngine::upload、Widgets 版は GLWidget）。
     //
     //   got : 今回のラウンドで各タイルがフレームを取れたか。
     //         1 タイルでも取れていなければ中身が null なので、

@@ -30,6 +30,10 @@ Windows と NVIDIA の GPU が前提（マルチ GPU のデコード・エンコ
 | `ENCODE_CORE.md` | 書き出し: 出力の形、タイル分割、1 フレームの流れ、別 GPU への転送、NVENC |
 | `manual.html` | 利用者向けの操作マニュアル（動画情報・性能 HUD の見方を含む） |
 | `engineer_manual.html` | 開発者向けの概要を 1 枚で |
+| `CHECK_D3D11.md` | D3D11 化の仕上げの確認表（環境・操作の条件ごとの合格の基準と結果） |
+
+名前の注意: 表示用 GPU（メインのモニターに出している GPU）を表す `g_openglDeviceID` と `GPUInfo::openglEnable`（ini のキーも同じ名前）は、
+GL の頃の名前のまま。Widgets 版（`GLWidget` は触らない）と ini の互換のため変えていない。
 
 コードのコメントは短くし、理由・経緯・実測は資料に書く。資料は「今の作り」を先に、「以前の作りと、なぜ変えたか（経緯）」を後に書く。
 
@@ -76,7 +80,7 @@ Windows と NVIDIA の GPU が前提（マルチ GPU のデコード・エンコ
 32K に着手する前に、2 の仕上げと計測を済ませ、32K で触る所だけを整えてから進める。
 
 1. **2 の仕上げ**（32K で何か壊れたときに、今の作りのせいか切り分けられるように）
-   - 環境を変えた確認:
+   - 環境を変えた確認（`docs/CHECK_D3D11.md` の表で記録する）:
      - 表示倍率 100 / 125 / 150%
      - GPU 1 枚 / マルチ GPU
      - 8bit / 10bit
@@ -87,9 +91,7 @@ Windows と NVIDIA の GPU が前提（マルチ GPU のデコード・エンコ
      - モニターのリフレッシュ（60 / 240Hz）
      - vsync オン / オフ
    - Skipped の 2 つの直し（ループの一周・逆再生の後）を CSV で確かめる。
-   - GL の頃の表記を直す。
-     - 「Primary (OpenGL)」（`qml/InfoPanel.qml`・`qml/EncodePanel.qml`）。今の Primary は、メインのモニターに出している表示用の GPU。
-     - ini のキー名 `openglEnable`、いくつかのコメント。
+   - ~~GL の頃の表記を直す~~（済み: 画面の「Primary (OpenGL)」→ 動画情報は「Display GPU」・書き出し設定は「表示用」、コメント）。
 2. **3-0 計測**（方式を決める材料。先に形を整えると、結果次第で作り直しになるため）
    - GPU の上限を取る:
      - CUDA の array / surface / texture の最大の大きさ（`cudaDeviceProp`）

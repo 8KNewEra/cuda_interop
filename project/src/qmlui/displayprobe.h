@@ -13,8 +13,8 @@
 //                 → setComposed(1 = 通る / 0 = 通らない / -1 = 不明)。ウィンドウ表示は常に 1
 //     モニター出力: DXGI_OUTPUT_DESC1::BitsPerColor（NVIDIA の 8bpc / 10bpc 設定）→ setOutputBits
 //     NVIDIA Deep color: ドライバ設定「Deep color for 3D applications」（OGL_DEEP_COLOR_SCANOUT。NVAPI の DRS で読む）
-//                 有効なら OpenGL の 10bit ウィンドウはドライバが合成の外で 10bit のまま出す
-//                 （実機 RTX 5000 Ada・SDR・ウィンドウ表示で、8bit 起動との見比べで確認済み）→ setDeepColorScanout
+//                 有効なら 10bit のウィンドウはドライバが合成の外で 10bit のまま出す（OpenGL 向けの名前だが、
+//                 自前の DXGI スワップチェーン（D3D11）にも効く。実機 RTX 5000 Ada・SDR・ウィンドウ表示で確認済み）→ setDeepColorScanout
 //
 //   調べるのは 起動時・別モニターへの移動・アプリに戻ったとき・全画面の切り替え のときだけ（続けて来たきっかけは
 //   50ms まとめて 1 回）。Desktop Duplication には表示の D3D11 のデバイス（swapchain のもの）を使い回す

@@ -379,8 +379,8 @@ bool nvgpudecode::initialized_ffmpeg()
     // CUDA メモリ確保
     // ------------------------
     // ★ ゼロコピー化により、中間の RGBA バッファは入口・出口とも不要。
-    //   入口: NV12→RGBA結合はGUIスレッドがOpenGLテクスチャへ直接書き込む
-    //   出口: NV12変換カーネルが FBO を texture object 経由で直読みする
+    //   入口: NV12→RGBA結合はGUIスレッドが全解像度の画像（Qt Quick 版は D3D11 のテクスチャ、Widgets 版は OpenGL テクスチャ）へ直接書き込む
+    //   出口: NV12変換カーネルが処理後の画像を texture object 経由で直読みする
     //   16K RGBA 1面 = 約531MB。入口4面 + 出口1面 = 約2.6GB の削減。
 
     // ==========================================================
@@ -1489,8 +1489,8 @@ void nvgpudecode::emit_decode_breakdown(double totalMs)
 //
 //   ここではもう RGBA を作らない。
 //   NVDEC が出力した NV12 タイルのポインタを VideoFrame に載せるだけ。
-//   NV12→RGBA 結合は GUI スレッドが OpenGL テクスチャへ
-//   surface object 経由で直接書き込む（GLWidget::uploadToGLTexture）。
+//   NV12→RGBA 結合は GUI スレッドが全解像度の画像へ surface object 経由で直接書き込む
+//   （Qt Quick 版は VideoEngine::upload、Widgets 版は GLWidget::uploadToGLTexture）。
 //
 //   ・★ cuvid は出力コピーを積むだけで同期せずに戻る。待ちは下で記録する
 //     decode_ready イベントを使って GUI 側に取らせる。

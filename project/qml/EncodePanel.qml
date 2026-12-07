@@ -536,7 +536,7 @@ Item {
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: primLbl.implicitWidth + 16; height: 22; radius: 11
                                             color: Qt.rgba(79/255, 209/255, 197/255, 0.14)
-                                            Text { id: primLbl; anchors.centerIn: parent; text: "Primary (OpenGL)"; color: Theme.accent; font.family: Theme.font; font.pixelSize: 11 }
+                                            Text { id: primLbl; anchors.centerIn: parent; text: "表示用"; color: Theme.accent; font.family: Theme.font; font.pixelSize: 11 }
                                         }
                                     }
                                     // 重み（− 値 ＋）

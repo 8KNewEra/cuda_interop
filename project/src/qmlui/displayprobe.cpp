@@ -159,7 +159,8 @@ int compositionBits(HWND hwnd)
 }
 
 // NVIDIA の「Deep color for 3D applications」（OGL_DEEP_COLOR_SCANOUT）がこのアプリに効く設定か
-//   有効なら、ドライバが OpenGL の 10bit ウィンドウを画面合成（8bit）の外で直接 10bit でモニターへ出す。
+//   有効なら、ドライバが 10bit のウィンドウを画面合成（8bit）の外で直接 10bit でモニターへ出す（OpenGL 向けの名前だが、
+//   自前の DXGI スワップチェーン（D3D11）にも効く。QML_UI_CORE.md 5.1）。
 //   Desktop Duplication からは見えないので、ドライバの設定（DRS）を読んで判断する。
 //   このアプリ（exe のフルパス）のプロファイル → なければ全体（ベース）プロファイルの順。既定値は有効
 //   戻り値: 1 = 有効 / 0 = 無効 / -1 = 読めない（NVIDIA 以外の GPU・古いドライバなど）

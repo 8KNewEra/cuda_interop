@@ -49,7 +49,7 @@ Rectangle {
         Text { text: sp.valueText; color: Theme.text2; font.family: Theme.mono; font.pixelSize: 12; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 96 }
     }
 
-    // プライマリ（OpenGL を描いている GPU）を先頭に、残りは CUDA の番号順
+    // 表示用 GPU（映像を描いている GPU）を先頭に、残りは CUDA の番号順
     readonly property var gpuList: gpus.slice().sort((a, b) => (b.primary - a.primary) || (a.id - b.id))
 
     // ---- 推移の記録（1 秒ごと、直近 histLen 秒）----
@@ -137,7 +137,7 @@ Rectangle {
 
             Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
-            // 描画フレームレート: OpenGL で実際に表示できた枚数を目標と並べて出す
+            // 描画フレームレート: 実際に表示できた枚数を目標と並べて出す
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
@@ -198,14 +198,14 @@ Rectangle {
                         Layout.fillWidth: true
                         Text {
                             Layout.fillWidth: true
-                            text: "CUDA " + modelData.id + (modelData.primary ? " · Primary (OpenGL)" : "")
+                            text: "CUDA " + modelData.id + (modelData.primary ? " · Display GPU" : "")
                             color: modelData.primary ? Theme.accent : Theme.muted2
                             font.family: Theme.font; font.pixelSize: 11
                         }
                         Text { text: modelData.sm; color: Theme.muted2; font.family: Theme.mono; font.pixelSize: 11 }
                     }
 
-                    // 全体 / 3D（OpenGL 描画）/ CUDA / NVDEC（デコード）/ メモリ。直近 60 秒の推移
+                    // 全体 / 3D（D3D11 の描画）/ CUDA / NVDEC（デコード）/ メモリ。直近 60 秒の推移
                     //   3D・CUDA は取れない環境では隠す。CUDA のエンジンが無い環境（HAGS 有効時など）は
                     //   CUDA の負荷が 3D に入るので「3D+CUDA」と表示する
                     Spark { label: "GPU"; values: gpuCol.hs.usage || []; valueText: modelData.usage + "%" }

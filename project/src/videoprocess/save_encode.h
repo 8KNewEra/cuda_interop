@@ -122,17 +122,16 @@ public:
 
     // ★ ゼロコピー化 + 完全非同期化
     //
-    //   RGBA は linear バッファではなく、OpenGL FBO をラップした
-    //   texture object から直接読む。
+    //   RGBA は linear バッファではなく、処理後の画像の texture object から直接読む
+    //   （Qt Quick 版は全解像度の画像（FrameStore）、Widgets 版は OpenGL の FBO をラップしたもの）。
     //
     //   この関数は CPU をブロックせずに戻る（slot 待ちを除く）。
     //   順序は全て GPU 側のイベントで担保する。
     //
-    //   glWaitEvent : 呼び出し側が map 後に interop_stream へ記録したイベント。
-    //                 これを st に待たせることで「GLの描画完了 → 変換開始」を保証する。
-    //   convertDone : 変換完了イベントを返す。呼び出し側はこれを
-    //                 interop_stream に待たせてから unmap すること。
-    //                 そうしないと変換中の FBO を GL が上書きする。
+    //   glWaitEvent : 処理後の画像を書き終えた印（Qt Quick 版は VideoEngine の encode_ready_event、Widgets 版は
+    //                 GL の描画の後に interop_stream へ記録したイベント）。これを st に待たせて「書き終わり → 変換開始」を保証する。
+    //   convertDone : 変換完了イベントを返す。呼び出し側はこれを次の書き込みの前に待たせる
+    //                 （そうしないと変換中の画像を上書きする。Widgets 版は unmap の前に待たせる）。
     void encode(VideoFrame Frame,
                 cudaTextureObject_t srcTex,
                 cudaEvent_t  glWaitEvent = nullptr,

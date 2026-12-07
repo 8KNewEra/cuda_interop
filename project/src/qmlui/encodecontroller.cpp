@@ -615,7 +615,7 @@ void EncodeController::applyAv1Restriction()
 
 void EncodeController::updateTileAllocation()
 {
-    // 並びは Primary（OpenGL）を先頭に
+    // 並びは表示用 GPU（ini の openglEnable）を先頭に
     std::vector<int> order;
     for (int i = 0; i < (int)g_GPUInfo.size(); i++) if (g_GPUInfo[i].openglEnable)  order.push_back(i);
     for (int i = 0; i < (int)g_GPUInfo.size(); i++) if (!g_GPUInfo[i].openglEnable) order.push_back(i);

@@ -120,7 +120,7 @@ public:
     void setCompositionBits(int bits) { if (bits != compBits_)   { compBits_ = bits;   emit infoChanged(); } }
     //   画面合成を通るか（1 = 通る / 0 = 全画面で直接出している / -1 = 調べている・不明）
     void setComposed(int state)       { if (state != composed_)  { composed_ = state;  emit infoChanged(); } }
-    //   NVIDIA の Deep color（OpenGL の 10bit ウィンドウを合成の外で出す）が有効か
+    //   NVIDIA の Deep color（10bit のウィンドウを合成の外で出す。名前は OpenGL 向けだが D3D11 にも効く）が有効か
     void setDeepColorScanout(bool on) { if (on != deepColor_)  { deepColor_ = on;    emit infoChanged(); } }
 
     // エンコード設定（QML には "encoder" として公開する）
