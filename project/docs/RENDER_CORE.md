@@ -29,7 +29,7 @@ GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA �
 | `src/qmlui/presenthost.*` | 見える窓、いつ描いて Present するか（1 章） |
 | `src/qmlui/dxgiswapchain.*` / `d3d11framesync.*` / `displaytexture.*` / `quickinputforwarder.*` | スワップチェーン・描画と CUDA の順番（共有フェンス）・組のテクスチャ・入力の受け渡し |
 | `src/imageprocess/framestore.*` / `d3d11planes.*` | 全解像度の入力・処理後（D3D11 のテクスチャを CUDA に取り込んだ array） |
-| `src/qmlui/vblankclock.*` | ウィンドウのモニターの vblank の時刻と周期、拍 |
+| `src/qmlui/vblankclock.*` / `vrrprobe.*` | ウィンドウのモニターの vblank の時刻と周期、拍（VRR の間は自分で刻む。2.1） |
 | `src/qmlui/videoengine.cpp` | upload・処理・拍・描画の前後・画面に出たコマの計測 |
 | `src/qmlui/videoengine_ring.cpp` | 組の輪（6 章） |
 | `src/qmlui/videoengine_display.cpp` | 表示用の縮小と表示ツール・ヒストグラム・描き直し（`IMG_PROCESS_CORE.md`） |
@@ -91,7 +91,8 @@ GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA �
 
 - **vblank の拍**（`VideoEngine::onVblankTick`）: sync の回数を vblank の回数で数える。`VblankClock` のスレッドが
   vblank のたびに GUI スレッドへ拍を届け（`setTick` → `onVblankTick`。取りこぼした vblank も数に入れる）、出してよいコマがある（`frameDue`）
-  vblank だけ描く（`kickPresent`）。同じ絵の毎 vblank の描き直しはしない。以前は Present の合図を拍にしていたので
+  vblank だけ描く（`kickPresent`）。VRR（G-SYNC など）で動いている間は vblank の代わりにリフレッシュの上限の周期で自分で刻んだ拍
+  （2.1「VRR のときの拍」）。同じ絵の毎 vblank の描き直しはしない。以前は Present の合図を拍にしていたので
   拍を続けるために毎 vblank 描き直しており、その描き直しが GPU の処理の後ろに並んで vblank に遅れると次のコマを 1 vblank 押し出していた
   （240Hz・2 vblank ごとで 12〜13% のコマが 3 vblank ごと、102〜112fps）。
 - **UI だけの更新はまとめる**: 表示のペースの最中に UI（HUD・コマ番号・時刻の表示など）だけが変わったら、その描画は止めておき
@@ -182,9 +183,39 @@ GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA �
     V = 理想の時刻に一番近い実際の vblank（`VideoEngine::vblankGrid`）。前のコマの vblank より後（同じ vblank に 2 枚出さない）、
     今から間に合う一番早い vblank（upload の CPU 時間の移動平均の後の最初の vblank の次）以降。
   - vblank の時刻と周期は、ウィンドウがあるモニターで測る（`VblankClock`、`src/qmlui/vblankclock.*`。専用スレッドが
-    そのモニターの DXGI 出力で `WaitForVBlank` を回して時刻を記録し、周期は間隔の移動平均。ウィンドウを別のモニターへ移したら取り直す）。
+    そのモニターの DXGI 出力で `WaitForVBlank` を回して時刻を記録し、周期は間隔の移動平均（測り始めの 8 回はそれまでの間隔の中央値。最初の 1 回を使っていた頃は、全画面を出た直後の延びた間隔 11.8ms を
+    240Hz で掴んで戻らず、一番短い間隔にすると揺れで縮んだ 4.04ms を掴んだ。2026-12-07）。ウィンドウを別のモニターへ移したら取り直す）。
     測れないときだけ DWM（`DwmGetCompositionTimingInfo`）に戻る。DWM は Windows 8.1 以降 hwnd を指定できず画面全体（メインのモニター）の
     値しか返さない（メイン 120Hz・ウィンドウ 60Hz のとき 120Hz の格子で出していた）。
+  - **VRR のときの拍**（G-SYNC など。2026-12）: VRR で動いている間はモニターがこちらの Present に合わせて更新するので、
+    vblank はこちらが出したときにしか来ない。`WaitForVBlank` の拍で出す作りでは「出すのを待つ → vblank が来ない → 出さない」が回り、
+    240Hz・目標 240fps で約 70fps（モニターが自分で更新する下限 約 26〜29ms まで待たされる）と約 180fps（自分の一周）を行き来していた。
+    そこで VRR の間だけ、`VblankClock` が**モニターのリフレッシュ（上限）の周期で自分で拍を刻む**（時計だけ差し替える。
+    拍を受ける側の G・N・`syncFront`・`frameDue`・`kickPresent` は同じなので、固定リフレッシュと同じ動きになる）。
+    - VRR で動いているかは **vblank の間隔で測る**（`VrrProbe::GridFit`、`src/qmlui/vrrprobe.*`）。間隔のモニターのリフレッシュの
+      整数倍からのずれを**符号つきで** 250ms ごとに平均し、その大きさが周期の 3% 以上の区切りが 2 回続いたら VRR、1% 以下なら固定とみなす
+      （間隔が 8 個未満の区切りでは判定を変えない）。固定リフレッシュなら vblank は格子の上にあり、起きる時刻の揺れは前後の間隔で
+      打ち消し合うので平均はほぼ 0。VRR では「vblank → 描いて出す → 次の vblank」の一周ぶん毎回同じ向きに延びる。
+      最初は 1 秒ごと・2 秒続いたらで、全画面に入ってから約 2 秒 70fps 前後が出ていた。
+      以前は「周期の 15% より外れた間隔の割合が 30% 以上」で見ていた。240Hz（15% = 0.62ms）ではウィンドウ 0〜8%、全画面 36〜44% で
+      分かれたが、延びは周期によらずほぼ一定の時間（144Hz で約 1ms、95Hz で約 1.4ms。VideoEngine の周期が 7.98ms・11.93ms まで延びた）なので、
+      95Hz（15% = 1.58ms）では延びが許容の内側に入り、全画面 3 回のうち 2 回 VRR と分からず 84〜89fps に落ちた（2026-12-07）。
+      60Hz の G-SYNC なしのモニターは全画面でも外れ 0%。
+      ずれの平均の実測（2026-12-07、全画面の出入り各 3 回）: VRR は 95Hz で 14.9〜16.5%、240Hz で 5.2〜8.2%（どれも 1 回目で見分けた）。
+      固定は 95Hz・240Hz とも -0.3〜0%。全画面を出た直後の区切りで 1 回だけ 1.8%（95Hz。1〜3% の間なので判定は変えない）。
+      ドライバには聞かない: NVAPI の `NvAPI_Disp_GetVRRInfo` は 240Hz・G-SYNC のモニターで `NVAPI_ERROR (-1)` を返し
+      （G-SYNC なしの 60Hz のモニターでは読めた）、1 回 17〜52ms かかった。最初は vblank を待つスレッドで 250ms ごとに聞いていて、
+      60Hz のウィンドウ表示でも 250ms ごとに 1 vblank 取りこぼして 56fps になった（CSV の `vblank_step` = 2 がちょうど 250ms 間隔）。
+      測る方法なら GPU の会社にもよらない（FreeSync も同じ）。
+    - 自分で刻み始めると、こちらの Present が整数倍の間隔になり vblank も揃うので、測っても VRR の終わりは分からない。
+      そこで **ウィンドウがモニター全体を覆うかが変わったとき（全画面の出入り）とモニターが変わったとき**に vblank を待つ拍へ戻し、
+      測り直す（G-SYNC がウィンドウでも効く設定なら、ウィンドウでもすぐにまた自分で刻む）。見分けがつくまでの間（実測 約 0.75 秒。2026-12-07、4 回の出入りで同じ）は
+      以前と同じ揺れ（70fps 前後）が出る。全画面の出入りで数えかけは捨てない（自分で刻んでいたときだけ戻して測り直す）。
+    - 周期はモニターの今のリフレッシュ（`QueryDisplayConfig` の分数。239.96Hz なども正確）。拍の時刻は計算した格子の時刻
+      （起きた時刻ではない。高精度の待ちタイマーで待つ）。遅れて起きたら過ぎた拍を飛ばし、進んだ数を `vblanks` で渡す。
+    - ログ: `[VblankClock] 測るモニター: \\.\DISPLAYn（リフレッシュ 240.084Hz）`、`… 整数倍からのずれ: 平均 n.nnnms（周期の n%）・15% より外れた間隔 n%（直近 250ms n 回）→ VRR で動いている`、
+      `[VblankClock] VRR で動いている（…）→ 拍: 自分で刻む（240.084Hz・周期 4.165ms）`、`全画面を出た → 拍: vblank を待つ（測り直す）`、
+      `[VideoEngine] vblank の時刻: VRR の間の自分で刻む拍`。CSV の `vb_src` = 2。戻ると測り直し（8 回）の間だけ DWM の値を使う。
   - ずれが溜まって選ぶ vblank が 1 つ動くのは 1 回だけ（120Hz で 29.97fps なら約 10 秒に 1 回、5 vblank のコマが 1 枚）。
   - 表示が追いつかないときは起点を取り直さず、理想の時刻を過ぎたコマを upload せずに捨てて追いつく（再生の速さを保つ）。
     取り直すのは 0.25 秒（または 4 コマ）以上遅れたときだけ（2 コマ遅れで取り直していた頃は、4 倍速が画面 60fps のとき
@@ -310,7 +341,8 @@ GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA �
 - **vsync オン / オフ**は NVIDIA ドライバの「垂直同期」設定（DRS の `VSYNCMODE`）に合わせる（`DisplayProbe::vsyncPolicy`、起動時に 1 回。
   `g_vsync_swap_interval` / `g_vsync_paced`、`__global__.h`。動画情報の「Vsync」に出る。設定の変更は再起動で反映）。
   このアプリのプロファイル → 全体プロファイル → 既定 の順に読む。アプリに任せる（既定）/ 強制オン / フリップ間隔 → オン、
-  強制オフ → オフ、高速（Fast Sync）→ すぐ描く、読めない（NVIDIA 以外）→ オン。G-SYNC の設定は表示だけ（動きは変えない）
+  強制オフ → オフ、高速（Fast Sync）→ すぐ描く、読めない（NVIDIA 以外）→ オン。G-SYNC の設定は表示だけ（動きは変えない。
+  実際に VRR で動いているときの拍の切り替えは 2.1 の「VRR のときの拍」で、ドライバの設定ではなくモニターの今の状態で決める）
   動画情報の表記は短くする: `On` / `On (adaptive)`（強制オン・アダプティブ）/ `Off` / `Fast Sync`、G-SYNC が有効なら ` · G-SYNC`
   （全画面のみなら ` · G-SYNC (fullscreen)`）。どの設定（強制オン・アプリの設定、このアプリ / 全体 / 既定）から決まったかは
   `RENDER_DEBUG=1` のログ `[display] vsync:` に出す。
@@ -618,7 +650,7 @@ GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA �
   揃うのが狙い。周期ぶん（16.7ms など）足されていれば 1 vblank 遅れて出ている）、
   `pend_waits` = 1 なら裏が空かないまま 100ms 待って上書きしたコマ、`dropped` = このコマを出す前に同じ vblank に重なって upload せず捨てたコマの数
   （リフレッシュより速い再生。`step` = 前に出たコマから何コマ進んだか（範囲の終わりから始めへの折り返しを含む）と合わせて見る）、`vb_src` = vblank の出どころ
-  （1 = ウィンドウがあるモニターを測った値（`VblankClock`）、0 = DWM（画面全体）、-1 = なし）。`swap_phase` / `vblank_step` / `refresh_ms` もこの値で計算する。
+  （2 = VRR の間の自分で刻む拍（`VblankClock`）、1 = ウィンドウがあるモニターを測った値（`VblankClock`）、0 = DWM（画面全体）、-1 = なし）。`swap_phase` / `vblank_step` / `refresh_ms` もこの値で計算する。
   最後に GUI スレッドが止まった所の切り分け用: `up_wait_ms`（upload の先頭で 2 つ前のコマの GPU 処理を待った時間）、
   `up_map_ms`（以前の入力テクスチャの CUDA の map。今は全解像度の画像を取り込んだままなので常に 0）、`up_fbo_ms`（`FBO_Rendering`。ヒストグラムを積む時間を含む）、
   `up_total_ms`（upload 全体）、`kick_max_ms` / `kick_sum_ms`（前のコマが出てからの拍の sync で GUI スレッドが止まった時間の最大・合計）、

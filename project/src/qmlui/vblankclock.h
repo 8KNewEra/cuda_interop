@@ -6,6 +6,12 @@
 //   専用のスレッドがそのモニターの DXGI 出力で WaitForVBlank を回し、時刻と周期（間隔の移動平均）を記録する。
 //   ウィンドウが別のモニターへ移ったら取り直す。測れない間は grid() が false（呼び出し側は DWM に戻る）。
 //   拍（setTick）: vblank のたびに受け手（GUI）へ時刻と進んだ vblank の数を届ける（docs/RENDER_CORE.md 1.2・2.1）
+//   VRR（G-SYNC など）で動いている間: モニターはアプリが出したときにだけ描き換わるので、WaitForVBlank の拍は
+//   表示のペースの時計にならない（出すのを待つ → vblank が来ない → 出さない、が回って 70fps 前後に落ちる）。
+//   その間だけ、モニターのリフレッシュ（上限）の周期で自分で拍を刻む（時計だけ差し替える。拍を受ける側は同じ）。
+//   VRR かどうかは vblank の間隔で測る（リフレッシュの整数倍から外れる割合。VrrProbe::GridFit）。
+//   自分で刻み始めると、こちらの Present が整数倍の間隔になって vblank も揃うので、測っても終わりは分からない。
+//   戻すのは ウィンドウがモニター全体を覆うかが変わったとき（全画面の出入り）とモニターが変わったとき（戻して測り直す）
 // ==============================================================
 
 #include <QtGlobal>
@@ -29,6 +35,8 @@ public:
 
     // 直近の vblank の時刻（mono_now_ns）と周期（ns）。測れていなければ false
     bool grid(qint64& vbNs, double& perNs) const;
+    // 今の拍が VRR 用の自分で刻む時計か（診断。CSV の vb_src・ログ）
+    bool vrrClock() const { return vrrClock_.load(std::memory_order_acquire); }
 
     // 拍の受け手（GUI スレッドから。receiver = nullptr で外す）。fn は receiver のスレッドで呼ばれる。
     //   postNs = この拍を受け手のスレッドへ送った時刻（診断: GUI スレッドに届くまでの遅れ。GuiActivity）
@@ -46,6 +54,7 @@ private:
     std::atomic<qint64>   lastVblankNs_{0};
     std::atomic<qint64>   periodPs_{0};     // 周期（ピコ秒。atomic に double を置かないため）
     std::atomic<int>      samples_{0};      // 今の出力で測った vblank の数（少ないうちは使わない）
+    std::atomic<bool>     vrrClock_{false}; // VRR の間の自分で刻む時計を使っている
     std::mutex            tickMutex_;       // 拍の受け手（setTick）
     QObject*              tickReceiver_ = nullptr;
     TickFn                tickFn_;

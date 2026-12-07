@@ -1355,8 +1355,10 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
 bool VideoEngine::vblankGrid(qint64& vbNs, double& perNs) const
 {
     // ウィンドウがあるモニターの vblank（VblankClock）。メインと違うリフレッシュのモニターでも正しい
+    //   VRR で動いている間は VblankClock が自分で刻む拍（リフレッシュの上限の周期）。出どころは 2
     if (VblankClock::instance().grid(vbNs, perNs)) {
-        lastGridSrc_ = 1; logGridChange(1, perNs);
+        const int src = VblankClock::instance().vrrClock() ? 2 : 1;
+        lastGridSrc_ = src; logGridChange(src, perNs);
         return true;
     }
     lastGridSrc_ = -1;
@@ -1387,7 +1389,7 @@ void VideoEngine::logGridChange(int src, double perNs) const
     loggedGridSrc_ = src;
     loggedGridPer_ = perNs;
     RENDER_LOG << QString("[VideoEngine] vblank の時刻: %1、周期 %2ms（%3Hz）")
-                          .arg(src == 1 ? "ウィンドウのモニター（VblankClock）" : src == 0 ? "DWM（メインのモニター）" : "取れない")
+                          .arg(src == 2 ? "VRR の間の自分で刻む拍（VblankClock）" : src == 1 ? "ウィンドウのモニター（VblankClock）" : src == 0 ? "DWM（メインのモニター）" : "取れない")
                           .arg(perNs / 1e6, 0, 'f', 3).arg(perNs > 0 ? 1e9 / perNs : 0.0, 0, 'f', 2);
 }
 

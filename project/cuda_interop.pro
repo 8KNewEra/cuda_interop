@@ -100,6 +100,7 @@ SOURCES += \
     $$PWD/src/qmlui/mediaprobe.cpp \
     $$PWD/src/qmlui/sparklineitem.cpp \
     $$PWD/src/qmlui/vblankclock.cpp \
+    $$PWD/src/qmlui/vrrprobe.cpp \
     $$PWD/src/qmlui/presenthost.cpp \
     $$PWD/src/qmlui/dxgiswapchain.cpp \
     $$PWD/src/qmlui/presenttimeline.cpp \
@@ -157,6 +158,7 @@ HEADERS += \
     $$PWD/src/qmlui/mediaprobe.h \
     $$PWD/src/qmlui/sparklineitem.h \
     $$PWD/src/qmlui/vblankclock.h \
+    $$PWD/src/qmlui/vrrprobe.h \
     $$PWD/src/qmlui/presenthost.h \
     $$PWD/src/qmlui/dxgiswapchain.h \
     $$PWD/src/qmlui/presenttimeline.h \

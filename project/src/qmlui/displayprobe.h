@@ -40,7 +40,8 @@ void install(QWindow* window, PlayerController* player, ID3D11Device* device);
 //     強制オフ                                    → オフ（swap interval 0、届いたらすぐ描く）
 //     高速（Fast Sync）                            → 高速（swap interval 0、すぐ描く。ドライバが最新のコマを vblank で出す）
 //     読めない（NVIDIA 以外・古いドライバ）          → オン
-//   G-SYNC（VRR_MODE / VRR_APP_OVERRIDE）は表示（text）とログに出すだけ（モニターが対応しているかまでは分からないので動きは変えない）
+//   G-SYNC（VRR_MODE / VRR_APP_OVERRIDE）は表示（text）とログに出すだけ。実際に VRR で動いているときの拍の切り替えは
+//   VblankClock が vblank の間隔を測って決める（VrrProbe）（docs/RENDER_CORE.md 2.1「VRR のときの拍」）
 struct VsyncPolicy {
     int     swapInterval = 1;
     bool    paced = true;
