@@ -8,6 +8,7 @@
 //     ・全解像度ではなく出力の画素ごと（座標は出力の画素の中心が元画像のどこか）
 //     ・比較表示の境目の線は、縮小表示で出力 1 画素より細くしない（消えないように）
 //   読むのは texture object（点で読む・端は伸ばす）。全解像度を 1 回なめる程度の読み出しで済む
+//   1 辺 16384 を超える画像は面に分かれている（SplitTex）。線形補間が継ぎ目をまたぐ読みだけ 4 点を読んで補間する
 // ==============================================================
 #include "display_view.h"
 #include <cuda_fp16.h>
@@ -28,22 +29,22 @@ __device__ __forceinline__ void put(const ViewArgs& a, int ox, int oy, float r, 
                 a.out, ox * int(sizeof(ushort4)), oy);
 }
 
-template <typename P> __device__ __forceinline__ F3 fetch(cudaTextureObject_t t, int x, int y);
-template <> __device__ __forceinline__ F3 fetch<uchar4>(cudaTextureObject_t t, int x, int y)
+template <typename P> __device__ __forceinline__ F3 fetch(const SplitTex& t, int x, int y);
+template <> __device__ __forceinline__ F3 fetch<uchar4>(const SplitTex& t, int x, int y)
 {
-    const uchar4 p = tex2D<uchar4>(t, x + 0.5f, y + 0.5f);
+    const uchar4 p = splitFetch<uchar4>(t, x, y);
     const float k = 1.0f / 255.0f;
     return { p.x * k, p.y * k, p.z * k };
 }
-template <> __device__ __forceinline__ F3 fetch<ushort4>(cudaTextureObject_t t, int x, int y)
+template <> __device__ __forceinline__ F3 fetch<ushort4>(const SplitTex& t, int x, int y)
 {
-    const ushort4 p = tex2D<ushort4>(t, x + 0.5f, y + 0.5f);
+    const ushort4 p = splitFetch<ushort4>(t, x, y);
     const float k = 1.0f / 65535.0f;
     return { p.x * k, p.y * k, p.z * k };
 }
 
 // [x0, x1) × [y0, y1)（元画像の画素）を縦横 n 等分し、各区画の中心で線形補間を読んだ平均（t は 0..1 の float の線形補間）
-__device__ F3 filtered(cudaTextureObject_t t, float x0, float x1, float y0, float y1, int maxTaps)
+__device__ F3 filtered(const SplitTex& t, float x0, float x1, float y0, float y1, int maxTaps)
 {
     const float fw = x1 - x0, fh = y1 - y0;
     const int nx = min(maxTaps, max(1, int(ceilf(fw * 0.5f))));
@@ -53,7 +54,7 @@ __device__ F3 filtered(cudaTextureObject_t t, float x0, float x1, float y0, floa
     for (int j = 0; j < ny; ++j) {
         const float ty = y0 + (float(j) + 0.5f) * sy;   // 画素 i の中心は i + 0.5（線形補間の座標と同じ）
         for (int i = 0; i < nx; ++i) {
-            const float4 c = tex2D<float4>(t, x0 + (float(i) + 0.5f) * sx, ty);
+            const float4 c = splitLinear(t, x0 + (float(i) + 0.5f) * sx, ty);
             r += c.x; g += c.y; b += c.z;
         }
     }

@@ -8,8 +8,11 @@
 //   （GL のテクスチャで 16K 8bit の変換 2.02 → 1.36ms。ドライバがメモリを圧縮して持つためと見ている）。
 //   D3D11 でも同じ速さ（16K 8bit で 1.30ms）。ただし BindFlags に RENDER_TARGET が要る（UNORDERED_ACCESS だと 1.76ms）。
 //   デバイスは CUDA のデバイスと同じアダプタ（LUID で探す）に自前で作る（表示の swapchain とは別。共有しない）
+//   1 辺が 16384（D3D11 のテクスチャの上限）を超える画像は、splitGrid の分け方で 1 枚あたり 2×2 などの面に分けて作る
+//   （cuda_kernels/split_image.h。FrameStore::adopt が同じ分け方で束ねる）
 // ==============================================================
 
+#include "cuda_kernels/split_image.h"
 #include <cuda_runtime.h>
 #include <QString>
 #include <QtGlobal>
@@ -25,7 +28,7 @@ public:
     D3D11Planes(const D3D11Planes&) = delete;
     D3D11Planes& operator=(const D3D11Planes&) = delete;
 
-    // w × h・形式（rgba16 = R16G16B16A16_UNORM、そうでなければ R8G8B8A8_UNORM）の 2 枚を作って取り込む。
+    // w × h・形式（rgba16 = R16G16B16A16_UNORM、そうでなければ R8G8B8A8_UNORM）の 2 枚（それぞれ splitGrid の面の数）を作って取り込む。
     //   bindUav: UNORDERED_ACCESS を付ける（付けないときは RENDER_TARGET。圧縮のかかり方が変わるかを測る用）
     //   失敗したら false（理由は error）。何も持たない
     bool create(int cudaDevice, int w, int h, bool rgba16, bool bindUav, QString* error);
@@ -33,7 +36,8 @@ public:
     //   D3D11 の遅延破棄を進めるため、放したら immediate context を Flush する
     void release();
 
-    cudaArray_t array(int i) const { return planes_[i].array; }
+    // 画像 img（0 = 入力、1 = 処理後）の面ごとの array（並びは splitGrid）
+    const cudaArray_t* arrays(int img) const { return arrays_[img]; }
 
 private:
     bool ensureDevice(int cudaDevice, QString* error);
@@ -47,7 +51,8 @@ private:
     };
     ID3D11Device* dev_ = nullptr;
     int devFor_ = -1;   // dev_ を作った CUDA のデバイス
-    Plane planes_[2];
+    Plane planes_[2][kSplitMaxPlanes];
+    cudaArray_t arrays_[2][kSplitMaxPlanes] = {};
 };
 
 #endif // D3D11PLANES_H

@@ -110,6 +110,7 @@ SOURCES += \
     $$PWD/src/qmlui/guiactivity.cpp \
     $$PWD/src/qmlui/guistallwatch.cpp \
     $$PWD/src/qmlui/gpumemlog.cpp \
+    $$PWD/src/qmlui/gpufault.cpp \
     $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
 
@@ -168,6 +169,7 @@ HEADERS += \
     $$PWD/src/qmlui/guiactivity.h \
     $$PWD/src/qmlui/guistallwatch.h \
     $$PWD/src/qmlui/gpumemlog.h \
+    $$PWD/src/qmlui/gpufault.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
     $$PWD/src/qmlui/qmlapp.h \
     src/main/__global__.h
@@ -201,6 +203,7 @@ CUDA_DIR = "$$THIRDPARTY_DIR/NVIDIAGPUComputingToolkit/CUDA/v13.0"
 
 INCLUDEPATH += $$CUDA_DIR/include
 LIBS += -L$$CUDA_DIR/lib/x64 \
+        -lcuda \
         -lcudart \
         -lnppc \
         -lnppial \
@@ -227,6 +230,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       histogram_10bit.cu : RGBA16 の FBO からヒストグラム（1024 段。集計先の構造体は histogram_10bit.h）
 #       tiles_10bit.h      : 10bit 経路のカーネルへ渡すタイルの構造体（cuda_imageprocess.cpp と共用）
 #       tile_layout.h      : タイルの本数の上限（16）と本数 → 列 × 行（デコード・変換・書き出し・UI で共用）
+#       split_image.h      : 1 辺 16384 を超える全解像度の画像を面（2×2 まで）に分けて読み書きする（SplitSurf / SplitTex）
 #       decode_rows.cuh    : NVDEC のタイル → RGBA の行ごとの共通部（decode_8bit / decode_10bit。デコードの本線）
 #       encode_rows.cuh    : RGBA → NV12 / P010 のタイルの行ごとの共通部（encode_8bit / encode_10bit。エンコードの本線）
 #       xfer_compress.cu   : マルチ GPU の圧縮転送（差分・詰め直し・圧縮チャンクの受け渡し。xfer_codec.cpp から）

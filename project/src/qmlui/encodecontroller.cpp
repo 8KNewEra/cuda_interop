@@ -1,5 +1,7 @@
 #include "src/qmlui/encodecontroller.h"
 #include "src/qmlui/decodesettings.h"   // 転送の圧縮の選択肢（共用）
+#include "src/qmlui/gpumemlog.h"        // 始める前の VRAM の空き
+#include <map>
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -499,6 +501,66 @@ QString EncodeController::vramInfo() const
         .arg(mb).arg(tw).arg(th).arg(ring + 4).arg(tiles);
 }
 
+// 始める前の VRAM の見積もり（GPU ごと）。save_encode が確保するもののうち大きいものを数える:
+//   タイルのフレームのプール（ring + 4 面。encode_pool_mb と同じ）
+//   NVENC の中で使う分（参照フレーム・出力のバッファなど）: エンコーダ 1 本あたり 10 面
+//   エンコーダを置く GPU ごとの決まった分（コンテキスト・作業領域など）: 1.6 GB
+//   別 GPU へ送るタイル: 圧縮あり → 表示用 GPU に XferCodec の組 2 つ（詰めた並び・圧縮先・作業領域 ≒ 5 面）、
+//                                     受け取る GPU に取り込み・展開の作業領域（≒ 2 面）
+//                        圧縮なし → 表示用 GPU に変換の書き込み先の中継（ring 面）
+//   NVENC・決まった分・表示用 GPU の 5 面は実測（2026-12-09、32K・16 タイル、1 タイル 7680x4320 NV12 ≒ 50 MB、
+//   av1_nvenc p1、Bitcomp）から: 準備の後の増えが 別 GPU 3 本 5.71 GB・5 本 8.44 GB（→ 1 本 1.37 GB・決まった分 1.6 GB）、
+//   表示用 GPU は 5 本 + 送る 11 本で 9.22 GB・1 本 + 送る 15 本で 6.21 GB。この式だと 4 つとも
+//   +0.1〜+1.6 GB（多めに見る側）に入る。コーデック・プリセットで NVENC の分は変わるので、ずれたら測り直す
+//   残しは 0.5 GB（全体の 1 割にすると、余裕のある GPU まで断っていた）。
+//   見積もりと実際は [encode] VRAM: と [mem] エンコードの準備の後: で比べられる
+QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap) const
+{
+    constexpr double kVramKeepBytes = 0.5e9;   // 残す分
+    constexpr int    kNvencFrames   = 10;      // NVENC の中の分（エンコーダ 1 本あたり、面の数。実測）
+    constexpr double kGpuFixedBytes = 1.6e9;   // エンコーダを置く GPU ごとの決まった分（実測）
+    constexpr int    kSendFrames    = 5;       // 別 GPU へ送るタイル 1 本の表示用 GPU 側（圧縮あり。面の数。実測）
+    const EncodeSettings& s = es();
+    const int bf    = std::clamp(std::min(s.b_frames, nvenc_max_bframes(s.codec)), 0, 7);
+    const int ring  = encode_ring_size(bf);
+    const double F  = double(canvasW() / std::max(1, s.width_tile)) * double(canvasH() / std::max(1, s.height_tile))
+                    * 1.5 * (out10() ? 2 : 1);   // 1 面（NV12 / P010）
+    const bool comp = s.xfer_codec != "none";
+
+    std::map<int, double> need;   // CUDA のデバイス → バイト
+    for (int dev : tileGpuMap) {
+        need[dev] += (ring + 4) * F + kNvencFrames * F;
+        if (dev == g_openglDeviceID) continue;
+        if (comp) { need[g_openglDeviceID] += kSendFrames * F; need[dev] += 2 * F; }
+        else      { need[g_openglDeviceID] += ring * F; }
+    }
+
+    for (auto& [dev, bytes] : need) {
+        bool encodesHere = false;
+        for (int d : tileGpuMap) encodesHere = encodesHere || d == dev;
+        if (encodesHere) bytes += kGpuFixedBytes;
+    }
+
+    QStringList shortList, logList;
+    for (const auto& [dev, bytes] : need) {
+        unsigned long long freeB = 0, totalB = 0;
+        if (!gpuMemoryInfo(dev, freeB, totalB)) {
+            logList << QString("GPU%1 見積もり %2 GB（空きは不明）").arg(dev).arg(bytes / 1e9, 0, 'f', 2);
+            continue;
+        }
+        const double usable = double(freeB) - kVramKeepBytes;
+        logList << QString("GPU%1 見積もり %2 GB / 使える %3 GB（空き %4 GB）")
+                       .arg(dev).arg(bytes / 1e9, 0, 'f', 2).arg(usable / 1e9, 0, 'f', 2).arg(freeB / 1e9, 0, 'f', 2);
+        if (bytes > usable)
+            shortList << QString("GPU%1 必要 約 %2 GB / 使える %3 GB")
+                             .arg(dev).arg(bytes / 1e9, 0, 'f', 1).arg(std::max(0.0, usable) / 1e9, 0, 'f', 1);
+    }
+    qInfo().noquote() << "[encode] VRAM:" << logList.join("・");
+    if (shortList.isEmpty()) return {};
+    return QString("VRAM 不足の見込み（%1。0.5 GB は残す）。足りない GPU のタイルの割り当てを減らしてください")
+        .arg(shortList.join("・"));
+}
+
 QString EncodeController::summary() const
 {
     const EncodeSettings& s = es();
@@ -795,6 +857,15 @@ void EncodeController::start()
         s.encode_path = fileCheck(s.encode_path);
 
     s.tile_gpu_map = buildTileGpuMap();
+
+    // VRAM が足りなければ始めない（途中の確保の失敗で止まるより先に、どの GPU が足りないかを出す）
+    const QString vram = vramShortage(s.tile_gpu_map);
+    if (!vram.isEmpty()) {
+        status_ = vram;
+        finished_ok_ = false;
+        emit stateChanged();
+        return;
+    }
 
     encoding_ = true;
     canceled_ = false;

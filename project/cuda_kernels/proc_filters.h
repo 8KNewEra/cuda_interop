@@ -13,15 +13,17 @@
 
 #include <cuda_runtime.h>
 #include <cstddef>
+#include "split_image.h"   // SplitSurf
 
 namespace procgpu {
 
-// 1 枚の画像の置き場所。ptr があれば線形バッファ、無ければ surf（全解像度の画像の CUDA の array）。上の行が 0 行目
+// 1 枚の画像の置き場所。ptr があれば線形バッファ、無ければ surf（全解像度の画像の CUDA の array。
+//   1 辺 16384 を超えると面に分かれる: split_image.h）。上の行が 0 行目
 struct Image
 {
-    void*               ptr   = nullptr;
-    size_t              pitch = 0;      // バイト
-    cudaSurfaceObject_t surf  = 0;
+    void*     ptr   = nullptr;
+    size_t    pitch = 0;      // バイト
+    SplitSurf surf;
 };
 
 // colorcorrect.frag と同じ

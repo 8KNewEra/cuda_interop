@@ -6,6 +6,7 @@
 //   注意: HistData / HistStats は __global__.h の同名の構造体と同じ並びにすること
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 // ==============================================================
+#include "split_image.h"   // SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 #include <cuda_runtime.h>
 #include <texture_indirect_functions.h>
 
@@ -34,7 +35,7 @@ struct HistStats {
 extern "C"
 __global__ void calc_histogram_shared_kernel(
     HistData* Histdata,
-    cudaTextureObject_t texObj,
+    SplitTex texObj,
     int width, int height)
 {
     const int tid     = threadIdx.y * blockDim.x + threadIdx.x;
@@ -51,7 +52,7 @@ __global__ void calc_histogram_shared_kernel(
     if (x < width) {
         const int ystep = gridDim.y * blockDim.y;
         for (int y = blockIdx.y * blockDim.y + threadIdx.y; y < height; y += ystep) {
-            uchar4 p = tex2D<uchar4>(texObj, x + 0.5f, y + 0.5f);
+            uchar4 p = splitFetch<uchar4>(texObj, x, y);
             atomicAdd(&block_hist_r[p.x], 1u);
             atomicAdd(&block_hist_g[p.y], 1u);
             atomicAdd(&block_hist_b[p.z], 1u);

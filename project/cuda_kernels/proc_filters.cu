@@ -35,16 +35,14 @@ template <typename P>
 __device__ __forceinline__ P loadRaw(const Image& im, int x, int y)
 {
     if (im.ptr) return ldg(reinterpret_cast<const P*>(static_cast<const char*>(im.ptr) + size_t(y) * im.pitch) + x);
-    P v;
-    surf2Dread(&v, im.surf, x * int(sizeof(P)), y);
-    return v;
+    return im.surf.read<P>(x, y);
 }
 
 template <typename P>
 __device__ __forceinline__ void storeRaw(const Image& im, int x, int y, P v)
 {
     if (im.ptr) reinterpret_cast<P*>(static_cast<char*>(im.ptr) + size_t(y) * im.pitch)[x] = v;
-    else        surf2Dwrite(v, im.surf, x * int(sizeof(P)), y);
+    else        im.surf.write(v, x, y);
 }
 
 template <typename P>

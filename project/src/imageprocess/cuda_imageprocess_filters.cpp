@@ -52,6 +52,13 @@ void CUDA_ImageProcess::proc_release()
     procCurveSerial_ = ~0ull;
 }
 
+qint64 CUDA_ImageProcess::proc_buf_bytes() const
+{
+    qint64 n = 0;
+    for (const ProcBuf& b : procBuf_) if (b.ptr) n += qint64(b.pitch) * procBufH_;
+    return n;
+}
+
 procgpu::Image CUDA_ImageProcess::proc_buf_image(int i) const
 {
     procgpu::Image im;

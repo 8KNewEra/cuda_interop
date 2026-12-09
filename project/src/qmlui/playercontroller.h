@@ -21,6 +21,7 @@
 #include <vector>
 #include "src/main/__global__.h"
 #include "src/qmlui/recentsamples.h"
+#include "src/qmlui/gpufault.h"
 
 
 class VideoEngine;
@@ -430,6 +431,12 @@ private:
     info_thread*   infostream = nullptr;
     QTimer         infoTimer_;
     QTimer         perfTimer_;      // 性能 HUD の集計を取り出す（ON のときだけ動く）
+    // 回復できない GPU のエラー（gpufault.h）。1 秒ごとに見て、見つけたら止めて再起動を促す。以降は開く・再生・書き出しを断る
+    GpuFault       gpuFault_;
+    QTimer         gpuFaultTimer_;
+    QString        gpuFaultText_;   // 空 = 起きていない
+    void onGpuFault(const QString& what);
+    bool refuseOnGpuFault();         // 起きていたら知らせて true（開く・再生・書き出しの入口で呼ぶ）
     QVariantMap    perf_;
     void applyPerf();               // HUD の ON/OFF を計測とタイマーへ反映
 

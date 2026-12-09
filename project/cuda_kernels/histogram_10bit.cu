@@ -7,6 +7,7 @@
 //   統計は 8bit 経路と同じ HistStats に入れる（__global__.h と同じ並びにすること）
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 // ==============================================================
+#include "split_image.h"   // SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 #include <cuda_runtime.h>
 #include <texture_indirect_functions.h>
 #include "histogram_10bit.h"   // HistData10 / HIST10_BINS
@@ -33,7 +34,7 @@ __device__ __forceinline__ unsigned int to10(unsigned int v)
 extern "C"
 __global__ void calc_histogram_rgba16_kernel(
     HistData10* Histdata,
-    cudaTextureObject_t texObj,
+    SplitTex texObj,
     int width, int height)
 {
     const int tid     = threadIdx.y * blockDim.x + threadIdx.x;
@@ -50,7 +51,7 @@ __global__ void calc_histogram_rgba16_kernel(
         const int ystep = gridDim.y * blockDim.y;
         for (int y = blockIdx.y * blockDim.y + threadIdx.y; y < height; y += ystep) {
             // 16bit → 10bit（0..1023 に四捨五入。スポイト（VideoEngine::pickCollect）と同じ式）
-            ushort4 p = tex2D<ushort4>(texObj, x + 0.5f, y + 0.5f);
+            ushort4 p = splitFetch<ushort4>(texObj, x, y);
             atomicAdd(&sr[to10(p.x)], 1u);
             atomicAdd(&sg[to10(p.y)], 1u);
             atomicAdd(&sb[to10(p.z)], 1u);

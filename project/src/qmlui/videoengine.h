@@ -278,8 +278,8 @@ private:
     void initCudaScreenshot(int width, int height);
     void doScreenshot(const VideoFrame& Frame);
 
-    bool mergeToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf);
-    bool yuvToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf);
+    bool mergeToSurface(const VideoFrame& Frame, const SplitSurf& surf);
+    bool yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf);
 
     // ---- 表示（表示用の縮小と表示ツール → 裏の組のテクスチャ）----
     struct ViewRequest {
@@ -405,7 +405,7 @@ private:
     // 処理経路: false = 8bit（RGBA8）、true = 10bit（RGBA16）。全解像度の入力・処理後がこの形式
     bool rgba16_ = false;
     bool wantsRgba16(const VideoFrame& Frame) const;   // この素材は 10bit 経路で処理するか
-    bool p010ToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf);   // 10bit 経路の NVDEC 入力
+    bool p010ToSurface(const VideoFrame& Frame, const SplitSurf& surf);   // 10bit 経路の NVDEC 入力
     int FrameNo = 0;
     bool frame_valid_ = false;
     quint64 frame_serial_ = 0;

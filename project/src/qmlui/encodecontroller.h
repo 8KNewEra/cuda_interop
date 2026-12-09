@@ -255,6 +255,8 @@ private:
     void updateTileAllocation();   // Widgets 版 updateGpuTileAllocation 相当
     void applyAv1Restriction();    // Widgets 版 apply/restoreGpuRestriction 相当
     std::vector<int> buildTileGpuMap() const;
+    // VRAM の見積もりと各 GPU の空きを比べる。足りない GPU があればその文言（空 = 足りる）。見積もりはログにも出す
+    QString vramShortage(const std::vector<int>& tileGpuMap) const;
     static QString fileCheck(const QString& filePath);
 
     int  unit() const { return es().bitrate_basis == "total" ? std::max(1, es().encode_tile) : 1; }

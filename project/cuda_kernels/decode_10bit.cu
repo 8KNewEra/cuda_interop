@@ -14,13 +14,14 @@
 //   違いは出力の精度だけ（8bit に丸めず 16bit で書く）。
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
-//   注意: surf2Dwrite の x 座標は「バイト単位」。RGBA16 は 1 画素 8 バイト（sizeof(ushort4)）。
+//   書き込みは SplitSurf::write（画素の座標で渡す。1 辺 16384 を超える画像は面に分かれる: split_image.h）。
 // ==============================================================
 #include <cuda_runtime.h>
 #include <surface_indirect_functions.h>
 #include <stdint.h>
 #include "tiles_10bit.h"   // P010Tiles
 #include "decode_rows.cuh"
+#include "split_image.h"
 
 // 0..1 → RGBA16 の 1 チャンネル（四捨五入）
 __device__ __forceinline__ unsigned short to_u16(float v)
@@ -29,10 +30,10 @@ __device__ __forceinline__ unsigned short to_u16(float v)
     return (unsigned short)(v * 65535.0f + 0.5f);
 }
 
-__device__ __forceinline__ void write_rgba16(cudaSurfaceObject_t out, int x, int y, float R, float G, float B)
+__device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y, float R, float G, float B)
 {
     ushort4 px = make_ushort4(to_u16(R), to_u16(G), to_u16(B), 65535);
-    surf2Dwrite(px, out, x * (int)sizeof(ushort4), y);
+    out.write(px, x, y);
 }
 
 // 10bit の Y / U / V（limited range）→ RGB（BT.709）。decode_8bit.cu の 10bit 用と同じ式
@@ -51,7 +52,7 @@ __device__ __forceinline__ void yuv10_to_rgb(int Y10, int U10, int V10, float& R
 // ##############################################################
 extern "C"
 __global__ void p010_tiles_to_rgba16_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     P010Tiles t,
     int outW, int outH)
 {
@@ -82,7 +83,7 @@ __global__ void p010_tiles_to_rgba16_surf_kernel(
 // ##############################################################
 namespace {
 struct WriteRgba16 {
-    cudaSurfaceObject_t out;
+    SplitSurf out;
     __device__ void operator()(int Y, int U, int V, int x, int y) const
     {
         float R, G, B;
@@ -94,7 +95,7 @@ struct WriteRgba16 {
 
 extern "C"
 __global__ void decode_rows_p010_to_rgba16_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     P010Tiles t,
     int outW, int outH)
 {
@@ -115,7 +116,7 @@ __device__ __forceinline__ int load10_16(const unsigned short* p, int is_be)
 // YUV420P 10bit
 extern "C"
 __global__ void yuv420p10_to_rgba16_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
@@ -138,7 +139,7 @@ __global__ void yuv420p10_to_rgba16_surf_kernel(
 // YUV422P 10bit
 extern "C"
 __global__ void yuv422p10_to_rgba16_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
@@ -161,7 +162,7 @@ __global__ void yuv422p10_to_rgba16_surf_kernel(
 // GBRP 10bit（呼び出し側が r / g / b の順でプレーンを渡す。AVFrame の data[] は G, B, R の順）
 extern "C"
 __global__ void gbrp10_to_rgba16_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* r_plane, size_t r_pitch,
     const uint8_t* g_plane, size_t g_pitch,
     const uint8_t* b_plane, size_t b_pitch,

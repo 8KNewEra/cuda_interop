@@ -87,6 +87,35 @@ PlayerController::PlayerController(QObject* parent)
     });
 }
 
+// 回復できない GPU のエラー: これ以上 GPU に仕事を積まない（止める）。後始末はしない
+//   （壊れたコンテキストでは解放・同期も失敗するので、片付けの途中で待ち続けるおそれがある）。再起動で戻る
+void PlayerController::onGpuFault(const QString& what)
+{
+    if (!gpuFaultText_.isEmpty()) return;
+    gpuFaultText_ = what;
+    gpuFaultTimer_.stop();
+    qWarning().noquote() << "[GpuFault] 回復できない GPU のエラー:" << what << "→ 再生を止め、再起動を促す";
+    if (run_decode_thread) {
+        setPlayIntent(false);
+        emit send_manual_pause();
+    }
+    // 書き出し中ならキャンセル扱いにする（エンコーダ自身もエラーで止まる。閉じるのは今までの流れ）
+    if (encoder_ && encode_state == STATE_ENCODING) encoder_->cancel();
+    refuseOnGpuFault();
+}
+
+bool PlayerController::refuseOnGpuFault()
+{
+    if (gpuFaultText_.isEmpty()) return false;
+    const QString text = gpuFaultText_;
+    QMetaObject::invokeMethod(this, [text]() {
+        QMessageBox::critical(nullptr, tr("GPU のエラー"),
+                              tr("GPU で回復できないエラーが起きたため、続けられません。\n%1\n\n"
+                                 "アプリを再起動してください。").arg(text), QMessageBox::Ok);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
 PlayerController::~PlayerController()
 {
     stop_decode_thread();
@@ -152,6 +181,14 @@ bool PlayerController::initialize()
 
     start_info_thread();
     infoTimer_.start();
+
+    // 回復できない GPU のエラーの見張り（1 秒ごと。印は GPU が動き出してから作る: gpufault.h）
+    gpuFaultTimer_.setInterval(1000);
+    connect(&gpuFaultTimer_, &QTimer::timeout, this, [this] {
+        const QString what = gpuFault_.check();
+        if (!what.isEmpty()) onGpuFault(what);
+    });
+    gpuFaultTimer_.start();
     applyPerf();   // 前回 ON で終了していれば HUD の計測を始める
 
     // エンコード設定（QML 版。GPU 情報が確定してから作る）
@@ -205,6 +242,7 @@ void PlayerController::openFileDialog()
 void PlayerController::openFile(const QUrl& url)
 {
     GuiActivity::Scope gui("openFile");
+    if (refuseOnGpuFault()) return;
     const QString filePath = url.isLocalFile() ? url.toLocalFile() : url.toString();
     if (!isSupportedFile(QUrl::fromLocalFile(filePath))) {
         QMessageBox::warning(nullptr, tr("非対応フォーマット"), tr("非対応フォーマットです"), QMessageBox::Ok);
@@ -1260,6 +1298,7 @@ void PlayerController::notePacingSummary(qint64 presentNs, int missCls, double s
 void PlayerController::togglePlay()
 {
     if (!run_decode_thread) return;
+    if ((pause_flag || reverse_flag) && refuseOnGpuFault()) return;   // 再生を始めるほうだけ断る（止めるほうは通す）
     if (pause_flag || reverse_flag) { setPlayIntent(true);  emit send_manual_resumeplayback(); }
     else {
         setPlayIntent(false);
@@ -2156,6 +2195,7 @@ void PlayerController::stop_info_thread()
 void PlayerController::openEncodeSettings()
 {
     if (!run_decode_thread || !encoder_) return;
+    if (refuseOnGpuFault()) return;
 
     // 閉じたときに戻る位置を覚えておく（エンコードで再生位置が範囲の終端まで進むため）
     flushPresentQueue(true);   // 表示のペースの待ち行列を空けてから止める

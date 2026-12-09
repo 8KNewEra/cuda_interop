@@ -5,11 +5,12 @@
 
 bool FrameStore::ensure(int w, int h, bool rgba16)
 {
-    if (valid() && w == w_ && h == h_ && rgba16 == rgba16_) return true;
+    if (valid() && owns_ && w == grid_.w && h == grid_.h && rgba16 == rgba16_) return true;
     release();
-    if (w <= 0 || h <= 0) return false;
-    w_ = w; h_ = h; rgba16_ = rgba16;
-    if (!makePlane(in_) || !makePlane(proc_)) {
+    if (w <= 0 || h <= 0 || !splitFits(w, h)) return false;
+    grid_ = splitGrid(w, h);
+    rgba16_ = rgba16;
+    if (!makeArrays(in_) || !makeArrays(proc_) || !makeObjects(in_) || !makeObjects(proc_)) {
         qWarning().noquote() << QString("[FrameStore] 全解像度の画像を確保できない（%1x%2 %3 × 2、表示用 GPU のメモリ不足）")
                                     .arg(w).arg(h).arg(rgba16 ? "RGBA16" : "RGBA8");
         release();
@@ -18,14 +19,18 @@ bool FrameStore::ensure(int w, int h, bool rgba16)
     return true;
 }
 
-bool FrameStore::adopt(cudaArray_t in, cudaArray_t proc, int w, int h, bool rgba16)
+bool FrameStore::adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16)
 {
     release();
-    if (!in || !proc || w <= 0 || h <= 0) return false;
+    if (!in || !proc || w <= 0 || h <= 0 || !splitFits(w, h)) return false;
     owns_ = false;
-    w_ = w; h_ = h; rgba16_ = rgba16;
-    in_.array = in;
-    proc_.array = proc;
+    grid_ = splitGrid(w, h);
+    rgba16_ = rgba16;
+    for (int i = 0; i < grid_.count(); i++) {
+        if (!in[i] || !proc[i]) { release(); return false; }
+        in_.array[i] = in[i];
+        proc_.array[i] = proc[i];
+    }
     if (!makeObjects(in_) || !makeObjects(proc_)) {
         release();
         return false;
@@ -37,47 +42,57 @@ void FrameStore::release()
 {
     freePlane(in_);
     freePlane(proc_);
-    w_ = h_ = 0;
+    grid_ = SplitGrid{};
     rgba16_ = false;
     owns_ = true;
 }
 
-bool FrameStore::makePlane(Plane& p)
+// 面ごとに確保する（大きさは SplitGrid の面の幅・高さ）
+bool FrameStore::makeArrays(Plane& p)
 {
     const cudaChannelFormatDesc fmt = rgba16_ ? cudaCreateChannelDesc<ushort4>() : cudaCreateChannelDesc<uchar4>();
-    if (!CUDA_OK(cudaMallocArray(&p.array, &fmt, size_t(w_), size_t(h_), cudaArraySurfaceLoadStore))) {
-        p.array = nullptr;
-        return false;
+    for (int i = 0; i < grid_.count(); i++) {
+        if (!CUDA_OK(cudaMallocArray(&p.array[i], &fmt, size_t(grid_.planeW(i)), size_t(grid_.planeH(i)),
+                                     cudaArraySurfaceLoadStore))) {
+            p.array[i] = nullptr;
+            return false;
+        }
     }
-    return makeObjects(p);
+    return true;
 }
 
+// 面ごとの surface・texture object を作り、分け方と一緒に束ねる
 bool FrameStore::makeObjects(Plane& p)
 {
-    cudaResourceDesc rd = {};
-    rd.resType = cudaResourceTypeArray;
-    rd.res.array.array = p.array;
-    if (!CUDA_OK(cudaCreateSurfaceObject(&p.surf, &rd))) { p.surf = 0; return false; }
+    p.surf.g = p.tex.g = p.texLinear.g = grid_;
+    for (int i = 0; i < grid_.count(); i++) {
+        cudaResourceDesc rd = {};
+        rd.resType = cudaResourceTypeArray;
+        rd.res.array.array = p.array[i];
+        if (!CUDA_OK(cudaCreateSurfaceObject(&p.surf.s[i], &rd))) { p.surf.s[i] = 0; return false; }
 
-    cudaTextureDesc td = {};
-    td.addressMode[0]   = cudaAddressModeClamp;
-    td.addressMode[1]   = cudaAddressModeClamp;
-    td.filterMode       = cudaFilterModePoint;
-    td.readMode         = cudaReadModeElementType;
-    td.normalizedCoords = 0;
-    if (!CUDA_OK(cudaCreateTextureObject(&p.tex, &rd, &td, nullptr))) { p.tex = 0; return false; }
+        cudaTextureDesc td = {};
+        td.addressMode[0]   = cudaAddressModeClamp;
+        td.addressMode[1]   = cudaAddressModeClamp;
+        td.filterMode       = cudaFilterModePoint;
+        td.readMode         = cudaReadModeElementType;
+        td.normalizedCoords = 0;
+        if (!CUDA_OK(cudaCreateTextureObject(&p.tex.t[i], &rd, &td, nullptr))) { p.tex.t[i] = 0; return false; }
 
-    td.filterMode = cudaFilterModeLinear;
-    td.readMode   = cudaReadModeNormalizedFloat;
-    if (!CUDA_OK(cudaCreateTextureObject(&p.texLinear, &rd, &td, nullptr))) { p.texLinear = 0; return false; }
+        td.filterMode = cudaFilterModeLinear;
+        td.readMode   = cudaReadModeNormalizedFloat;
+        if (!CUDA_OK(cudaCreateTextureObject(&p.texLinear.t[i], &rd, &td, nullptr))) { p.texLinear.t[i] = 0; return false; }
+    }
     return true;
 }
 
 void FrameStore::freePlane(Plane& p)
 {
-    if (p.texLinear) CUDA_OK(cudaDestroyTextureObject(p.texLinear));
-    if (p.tex)   CUDA_OK(cudaDestroyTextureObject(p.tex));
-    if (p.surf)  CUDA_OK(cudaDestroySurfaceObject(p.surf));
-    if (p.array && owns_) CUDA_OK(cudaFreeArray(p.array));
+    for (int i = 0; i < kSplitMaxPlanes; i++) {
+        if (p.texLinear.t[i]) CUDA_OK(cudaDestroyTextureObject(p.texLinear.t[i]));
+        if (p.tex.t[i])       CUDA_OK(cudaDestroyTextureObject(p.tex.t[i]));
+        if (p.surf.s[i])      CUDA_OK(cudaDestroySurfaceObject(p.surf.s[i]));
+        if (p.array[i] && owns_) CUDA_OK(cudaFreeArray(p.array[i]));
+    }
     p = Plane{};
 }

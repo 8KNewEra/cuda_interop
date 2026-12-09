@@ -4,6 +4,7 @@
 #include <QThread>
 #include <QObject>
 #include <cuda_runtime.h>
+#include "cuda_kernels/split_image.h"   // SplitTex（QML 版の全解像度の画像は 1 辺 16384 を超えると面に分かれる）
 #include <QDebug>
 #include <QFile>
 #include <queue>
@@ -133,7 +134,7 @@ public:
     //   convertDone : 変換完了イベントを返す。呼び出し側はこれを次の書き込みの前に待たせる
     //                 （そうしないと変換中の画像を上書きする。Widgets 版は unmap の前に待たせる）。
     void encode(VideoFrame Frame,
-                cudaTextureObject_t srcTex,
+                const SplitTex& srcTex,
                 cudaEvent_t  glWaitEvent = nullptr,
                 cudaEvent_t* convertDone = nullptr);
 
@@ -169,7 +170,7 @@ private:
     int texW_ = 0, texH_ = 0;    // 入力テクスチャ（FBO）の大きさ
 
     void encode_video(VideoFrame Frame,
-                      cudaTextureObject_t srcTex,
+                      const SplitTex& srcTex,
                       cudaEvent_t  glWaitEvent,
                       cudaEvent_t* convertDone);
 

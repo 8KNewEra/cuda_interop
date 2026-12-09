@@ -13,17 +13,18 @@
 #define DISPLAY_VIEW_H
 
 #include <cuda_runtime.h>
+#include "split_image.h"   // SplitTex（1 辺 16384 を超える画像は面に分かれる）
 
 namespace dispgpu {
 
 struct ViewArgs
 {
     // 入力（texture object。要素は RGBA8 = uchar4 / RGBA16 = ushort4、点で読む・端は伸ばす。上の行が 0 行目）
-    cudaTextureObject_t proc = 0;       // 処理後
-    cudaTextureObject_t orig = 0;       // 処理前（比較表示・タイル境界）
-    // 同じ画像の線形補間の texture object（0..1 の float。縮小・拡大の読み）
-    cudaTextureObject_t procLinear = 0;
-    cudaTextureObject_t origLinear = 0;
+    SplitTex proc;                      // 処理後
+    SplitTex orig;                      // 処理前（比較表示・タイル境界）
+    // 同じ画像の線形補間の texture object（0..1 の float。縮小・拡大の読み。面の継ぎ目は 4 点を読んで補間: split_image.h）
+    SplitTex procLinear;
+    SplitTex origLinear;
     int   srcW = 0, srcH = 0;
     // 映す範囲（元画像の画素。左上原点。小数でよい）
     float sx = 0, sy = 0, sw = 0, sh = 0;

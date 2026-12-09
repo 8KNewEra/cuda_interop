@@ -945,7 +945,7 @@ void save_encode::init_audio_encoder()
 }
 
 //エンコード
-void save_encode::encode(VideoFrame Frame, cudaTextureObject_t srcTex,
+void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
                          cudaEvent_t glWaitEvent, cudaEvent_t* convertDone)
 {
     if (!Frame.audio_pcm.isEmpty() && audio_on_)
@@ -970,12 +970,12 @@ void save_encode::encode(VideoFrame Frame, cudaTextureObject_t srcTex,
 }
 
 //映像エンコード（メインスレッド側 = 変換と発行のみ。CPUはブロックしない）
-void save_encode::encode_video(VideoFrame Frame, cudaTextureObject_t srcTex,
+void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
                                cudaEvent_t glWaitEvent, cudaEvent_t* convertDone)
 {
     if (convertDone) *convertDone = nullptr;
 
-    if (srcTex == 0) {
+    if (!srcTex.valid()) {
         qWarning() << "[save_encode] encode_video: srcTex is null";
         return;
     }

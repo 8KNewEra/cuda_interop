@@ -10,7 +10,7 @@
 //   （なめらかなグラデーションの縞を目立たなくする）。ノイズは座標とチャンネルから決まるので毎回同じ
 //   （フレーム間でちらつかない）。値をそのまま見たいとき（解析）は dither = 0
 //
-//   FBO（cudaArray）を texture object 経由で直接読む。
+//   FBO（cudaArray）/ 全解像度の画像を texture object 経由で直接読む（面に分かれた画像は SplitTex で読む）。
 //   NV12 の変換式は encode_8bit.cu と同じ（BT.709 limited range、四捨五入、色差は 2×2 の平均）。
 //   P010 は decode_10bit.cu の逆変換（BT.709 limited range）。色差は 2×2 の平均。
 //   flip: FBO は GL の向き（下の行から）なので通常 1。
@@ -21,11 +21,12 @@
 #include <stdint.h>
 #include "tiles_10bit.h"   // NV12Tiles
 #include "encode_rows.cuh"
+#include "split_image.h"   // SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 
 // テクスチャから 1 画素読み、0..255 の float にする（unnormalized / point sampling）
-__device__ __forceinline__ float3 fetch_rgb255(cudaTextureObject_t In, int x, int y)
+__device__ __forceinline__ float3 fetch_rgb255(const SplitTex& In, int x, int y)
 {
-    ushort4 p = tex2D<ushort4>(In, (float)x + 0.5f, (float)y + 0.5f);
+    ushort4 p = splitFetch<ushort4>(In, x, y);
     const float k = 255.0f / 65535.0f;
     return make_float3(p.x * k, p.y * k, p.z * k);
 }
@@ -60,9 +61,9 @@ __device__ __forceinline__ void nv12_chroma_255(float3 a, float dn, int x, int y
 }
 
 // P010（10bit 出力）: c は 0..1（fetch_rgb01）。戻り値は 0..1023（P010 の並びへ書くときに <<6）
-__device__ __forceinline__ float3 fetch_rgb01(cudaTextureObject_t In, int x, int fy)
+__device__ __forceinline__ float3 fetch_rgb01(const SplitTex& In, int x, int fy)
 {
-    ushort4 p = tex2D<ushort4>(In, (float)x + 0.5f, (float)fy + 0.5f);
+    ushort4 p = splitFetch<ushort4>(In, x, fy);
     return make_float3(p.x / 65535.0f, p.y / 65535.0f, p.z / 65535.0f);
 }
 __device__ __forceinline__ float luma709(float3 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
@@ -82,7 +83,7 @@ namespace {
 struct ConvRgba16ToNv12 {
     using T = uint8_t;
     static constexpr int BITS = 8, SHIFT = 0;
-    cudaTextureObject_t in;
+    SplitTex in;
     float dn;   // ディザ（1 / 0）
     __device__ float3 fetch(int x, int fy) const { return fetch_rgb255(in, x, fy); }
     __device__ int luma(float3 c, int x, int y) const { return nv12_luma_255(c, dn, x, y); }
@@ -91,7 +92,7 @@ struct ConvRgba16ToNv12 {
 struct ConvRgba16ToP010 {
     using T = uint16_t;
     static constexpr int BITS = 10, SHIFT = 6;
-    cudaTextureObject_t in;
+    SplitTex in;
     __device__ float3 fetch(int x, int fy) const { return fetch_rgb01(in, x, fy); }
     __device__ int luma(float3 c, int, int) const { return p010_luma(c); }
     __device__ void chroma(float3 a, int, int, int& u, int& v) const { p010_chroma(a, u, v); }
@@ -100,14 +101,14 @@ struct ConvRgba16ToP010 {
 
 extern "C"
 __global__ void encode_rows_rgba16_to_nv12_kernel(
-    cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip, int dither)
+    SplitTex In, NV12Tiles t, int srcW, int srcH, int flip, int dither)
 {
     encode_rows::convert(t, srcW, srcH, flip, ConvRgba16ToNv12{ In, dither ? 1.0f : 0.0f });
 }
 
 extern "C"
 __global__ void encode_rows_rgba16_to_p010_kernel(
-    cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip)
+    SplitTex In, NV12Tiles t, int srcW, int srcH, int flip)
 {
     encode_rows::convert(t, srcW, srcH, flip, ConvRgba16ToP010{ In });
 }
@@ -115,7 +116,7 @@ __global__ void encode_rows_rgba16_to_p010_kernel(
 // RGBA16 → RGBA8（画像保存用。上下はそのまま。保存側で反転する）
 extern "C"
 __global__ void rgba16_to_rgba8_tex_kernel(
-    cudaTextureObject_t In,
+    SplitTex In,
     uint8_t* out, size_t pitch,
     int width, int height,
     int dither)

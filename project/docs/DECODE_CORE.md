@@ -168,6 +168,12 @@ sequenceDiagram
 - CUDA / FFmpeg の戻り値は全部見る。続けられるものは `CUDA_OK` / `FF_OK`（`src/main/apicheck.h`。同じ場所は最初の 5 回まで警告）で
   警告して、代わりの手（CPU で待つ・そのコマを捨てる）を取る。見ないのは解放（`cudaFree`・`cudaEventDestroy`・`cudaStreamDestroy` など。
   失敗しても取れる手が無い）と、終わりを知らせる `avcodec_send_packet(nullptr)`（すでに終わっていれば EOF が返るだけ）。
+- 回復できない GPU のエラー（illegal memory access など、CUDA のコンテキストが壊れるもの）は、以降の CUDA の呼び出しが全部失敗し、
+  ファイルを開き直しても cuvid が `INVALID_DEVICE` などで失敗し続ける（プロセスを終えるまで戻らない）。QML 版は `GpuFault`
+  （`src/qmlui/gpufault.*`）が GPU ごとの印（終わったイベント）を 1 秒ごとに問い合わせて見つけ、再生を止め（書き出し中ならキャンセル）、
+  「再起動してください」を 1 回出す。以降は開く・再生・書き出しを断る（同じ知らせを出す）。後始末はしない（壊れたコンテキストでは
+  片付けの途中で待ち続けるおそれがある）。どこで起きたかは各所の `[CUDA]` のログで見る。印は GPU のプライマリコンテキストが
+  動き出してから作る（先に作ると FFmpeg の `primary_ctx` が "incompatible flags" で失敗して経路が変わる）。
 - 再生のループ（1 タイル・CPU・AVI）は、終端 → 読み直し → 終端 を 2 回で打ち切り、範囲の終わりと同じ扱いにする
   （processFrame のミューテックスの中で回り続けると GUI まで固まるため。シークの側は従来から同じ打ち切り）。
 

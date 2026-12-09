@@ -15,29 +15,29 @@
 extern "C"{
     // ---- decode_8bit.cu: デコード結果 → RGBA の surface（RGBA8、surface に直接書く） ----
     __global__ void nv12_to_rgba_8bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* uv_plane, size_t uv_pitch,
         int width, int height);
     __global__ void nv12_to_rgba_10bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* uv_plane, size_t uv_pitch,
         int width, int height);
     __global__ void nv12x2_to_rgba_merge_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y0, size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
         const uint8_t* y1, size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
         int outW, int outH, int srcW, int srcH);
     __global__ void nv12x4_to_rgba_merge_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y0, size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
         const uint8_t* y1, size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
         const uint8_t* y2, size_t pitchY2, const uint8_t* uv2, size_t pitchUV2,
         const uint8_t* y3, size_t pitchY3, const uint8_t* uv3, size_t pitchUV3,
         int outW, int outH, int srcW, int srcH);
     __global__ void nv12x8_to_rgba_merge_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y0, size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
         const uint8_t* y1, size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
         const uint8_t* y2, size_t pitchY2, const uint8_t* uv2, size_t pitchUV2,
@@ -48,35 +48,35 @@ extern "C"{
         const uint8_t* y7, size_t pitchY7, const uint8_t* uv7, size_t pitchUV7,
         int outW, int outH, int srcW, int srcH);
     __global__ void yuv420p_to_rgba_8bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* u_plane, size_t u_pitch,
         const uint8_t* v_plane, size_t v_pitch,
         int width, int height);
     __global__ void yuv420p_to_rgba_10bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* u_plane, size_t u_pitch,
         const uint8_t* v_plane, size_t v_pitch,
         int width, int height, int is_be);
     __global__ void yuv422p_to_rgba_8bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* u_plane, size_t u_pitch,
         const uint8_t* v_plane, size_t v_pitch,
         int width, int height);
     __global__ void yuv422p_to_rgba_10bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* u_plane, size_t u_pitch,
         const uint8_t* v_plane, size_t v_pitch,
         int width, int height, int is_be);
     __global__ void uyvy422_to_rgba_8bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* yuv, size_t yuv_pitch,
         int width, int height);
     __global__ void rgb_to_rgba_10bit_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* r_plane, size_t r_pitch,
         const uint8_t* g_plane, size_t g_pitch,
         const uint8_t* b_plane, size_t b_pitch,
@@ -84,42 +84,42 @@ extern "C"{
 
 
     // ---- histogram_8bit.cu: ヒストグラム ----
-    __global__ void calc_histogram_shared_kernel(HistData* Histdata,cudaTextureObject_t texObj, int width, int height);
+    __global__ void calc_histogram_shared_kernel(HistData* Histdata,SplitTex texObj, int width, int height);
     __global__ void histgram_status_kernel(HistData* Histdata,HistStats* out_stats);
     __global__ void histgram_normalize_kernel(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats);
 
     // ---- decode_10bit.cu: デコード結果 → RGBA の surface（RGBA16） ----
-    __global__ void p010_tiles_to_rgba16_surf_kernel(cudaSurfaceObject_t out, P010Tiles t, int outW, int outH);
-    __global__ void decode_rows_p010_to_rgba16_kernel(cudaSurfaceObject_t out, P010Tiles t, int outW, int outH);
-    __global__ void decode_rows_nv12_to_rgba8_kernel(cudaSurfaceObject_t out, P010Tiles t, int outW, int outH);
+    __global__ void p010_tiles_to_rgba16_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
+    __global__ void decode_rows_p010_to_rgba16_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
+    __global__ void decode_rows_nv12_to_rgba8_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
     __global__ void yuv420p10_to_rgba16_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* u_plane, size_t u_pitch,
         const uint8_t* v_plane, size_t v_pitch,
         int width, int height, int is_be);
     __global__ void yuv422p10_to_rgba16_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
         const uint8_t* u_plane, size_t u_pitch,
         const uint8_t* v_plane, size_t v_pitch,
         int width, int height, int is_be);
     __global__ void gbrp10_to_rgba16_surf_kernel(
-        cudaSurfaceObject_t out,
+        SplitSurf out,
         const uint8_t* r_plane, size_t r_pitch,
         const uint8_t* g_plane, size_t g_pitch,
         const uint8_t* b_plane, size_t b_pitch,
         int width, int height);
 
     // ---- encode_10bit.cu: RGBA16 の画像 → NV12 / P010（エンコード入力）/ RGBA8（画像保存） ----
-    __global__ void rgba16_to_rgba8_tex_kernel(cudaTextureObject_t In, uint8_t* out, size_t pitch, int width, int height, int dither);
-    __global__ void encode_rows_rgba16_to_nv12_kernel(cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip, int dither);
-    __global__ void encode_rows_rgba16_to_p010_kernel(cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip);
+    __global__ void rgba16_to_rgba8_tex_kernel(SplitTex In, uint8_t* out, size_t pitch, int width, int height, int dither);
+    __global__ void encode_rows_rgba16_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int flip, int dither);
+    __global__ void encode_rows_rgba16_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int flip);
     // ---- encode_8bit.cu: RGBA8 の画像 → NV12（エンコード入力。行ごとの本線）----
-    __global__ void encode_rows_rgba8_to_nv12_kernel(cudaTextureObject_t In, NV12Tiles t, int srcW, int srcH, int flip);
+    __global__ void encode_rows_rgba8_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int flip);
 
     // ---- histogram_10bit.cu: RGBA16 の画像 からヒストグラム（1024 段） ----
-    __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height);
+    __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, SplitTex texObj, int width, int height);
     __global__ void histgram10_status_kernel(const HistData10* Histdata, HistStats* out_stats);
     __global__ void histgram10_normalize_kernel(float* vbo, const HistData10* Histdata, const HistStats* input_stats);
 
@@ -172,7 +172,7 @@ CUDA_ImageProcess::~CUDA_ImageProcess(){
 // ==============================================================
 
 //NV12→RGBA 8bit (surface)
-bool CUDA_ImageProcess::NV12_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::NV12_to_RGBA_8bit_surf(SplitSurf out,
                                                uint8_t* d_y, size_t pitch_y,
                                                uint8_t* d_uv, size_t pitch_uv,
                                                int width, int height, cudaStream_t stream)
@@ -192,7 +192,7 @@ bool CUDA_ImageProcess::NV12_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
 }
 
 //NV12→RGBA 10bit (surface)
-bool CUDA_ImageProcess::NV12_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::NV12_to_RGBA_10bit_surf(SplitSurf out,
                                                 uint8_t* d_y, size_t pitch_y,
                                                 uint8_t* d_uv, size_t pitch_uv,
                                                 int width, int height, cudaStream_t stream)
@@ -212,7 +212,7 @@ bool CUDA_ImageProcess::NV12_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
 }
 
 //NV12×2 → RGBA結合 (surface)
-bool CUDA_ImageProcess::nv12x2_to_rgba_merge_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::nv12x2_to_rgba_merge_surf(SplitSurf out,
                                                   uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
                                                   uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
                                                   int outW, int outH, int srcW, int srcH, cudaStream_t stream)
@@ -232,7 +232,7 @@ bool CUDA_ImageProcess::nv12x2_to_rgba_merge_surf(cudaSurfaceObject_t out,
 }
 
 //NV12×4 → RGBA結合 (surface)
-bool CUDA_ImageProcess::nv12x4_to_rgba_merge_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::nv12x4_to_rgba_merge_surf(SplitSurf out,
                                                   uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
                                                   uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
                                                   uint8_t* y2, size_t pitchY2, uint8_t* uv2, size_t pitchUV2,
@@ -256,7 +256,7 @@ bool CUDA_ImageProcess::nv12x4_to_rgba_merge_surf(cudaSurfaceObject_t out,
 }
 
 //NV12×8 → RGBA結合 (surface)
-bool CUDA_ImageProcess::nv12x8_to_rgba_merge_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::nv12x8_to_rgba_merge_surf(SplitSurf out,
                                                   uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
                                                   uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
                                                   uint8_t* y2, size_t pitchY2, uint8_t* uv2, size_t pitchUV2,
@@ -292,7 +292,7 @@ bool CUDA_ImageProcess::nv12x8_to_rgba_merge_surf(cudaSurfaceObject_t out,
 // ==============================================================
 
 //YUV420P 8bit → RGBA(surface)
-bool CUDA_ImageProcess::yuv420p_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::yuv420p_to_RGBA_8bit_surf(SplitSurf out,
                                                   uint8_t* d_y, size_t pitch_y,
                                                   uint8_t* d_u, size_t pitch_u,
                                                   uint8_t* d_v, size_t pitch_v,
@@ -312,7 +312,7 @@ bool CUDA_ImageProcess::yuv420p_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
 }
 
 //YUV420P 10bit → RGBA(surface)
-bool CUDA_ImageProcess::yuv420p_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::yuv420p_to_RGBA_10bit_surf(SplitSurf out,
                                                    uint8_t* d_y, size_t pitch_y,
                                                    uint8_t* d_u, size_t pitch_u,
                                                    uint8_t* d_v, size_t pitch_v,
@@ -332,7 +332,7 @@ bool CUDA_ImageProcess::yuv420p_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
 }
 
 //YUV422P 8bit → RGBA(surface)
-bool CUDA_ImageProcess::yuv422p_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::yuv422p_to_RGBA_8bit_surf(SplitSurf out,
                                                   uint8_t* d_y, size_t pitch_y,
                                                   uint8_t* d_u, size_t pitch_u,
                                                   uint8_t* d_v, size_t pitch_v,
@@ -352,7 +352,7 @@ bool CUDA_ImageProcess::yuv422p_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
 }
 
 //YUV422P 10bit → RGBA(surface)
-bool CUDA_ImageProcess::yuv422p_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::yuv422p_to_RGBA_10bit_surf(SplitSurf out,
                                                    uint8_t* d_y, size_t pitch_y,
                                                    uint8_t* d_u, size_t pitch_u,
                                                    uint8_t* d_v, size_t pitch_v,
@@ -372,7 +372,7 @@ bool CUDA_ImageProcess::yuv422p_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
 }
 
 //UYVY422 8bit(packed) → RGBA(surface)
-bool CUDA_ImageProcess::uyvy422_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::uyvy422_to_RGBA_8bit_surf(SplitSurf out,
                                                   uint8_t* d_yuv, size_t pitch_yuv,
                                                   int width, int height, cudaStream_t stream)
 {
@@ -388,7 +388,7 @@ bool CUDA_ImageProcess::uyvy422_to_RGBA_8bit_surf(cudaSurfaceObject_t out,
 }
 
 //GBRP10 → RGBA(surface)
-bool CUDA_ImageProcess::rgb_to_RGBA_10bit_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::rgb_to_RGBA_10bit_surf(SplitSurf out,
                                                uint8_t* d_r, size_t pitch_r,
                                                uint8_t* d_g, size_t pitch_g,
                                                uint8_t* d_b, size_t pitch_b,
@@ -429,7 +429,7 @@ static dim3 hist_grid(const void* kernel, int width, int height, dim3 block)
 }
 
 //ヒストグラム計算
-bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,cudaTextureObject_t texObj,int width,int height, cudaStream_t stream)
+bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,SplitTex texObj,int width,int height, cudaStream_t stream)
 {
     void* args[] = {
         &Histdata,
@@ -496,7 +496,7 @@ bool CUDA_ImageProcess::histgram_normalize(float* vbo,int num_bins,HistData* His
 // ##############################################################
 
 // NVDEC の P010 → RGBA の surface（RGBA16。タイル分割 x1 / x2 / x4 / x8 共通。decode_10bit.cu）
-bool CUDA_ImageProcess::p010_tiles_to_rgba16_surf(cudaSurfaceObject_t out, const P010Tiles& tiles,
+bool CUDA_ImageProcess::p010_tiles_to_rgba16_surf(SplitSurf out, const P010Tiles& tiles,
                                                   int outW, int outH, cudaStream_t stream)
 {
     P010Tiles t = tiles;
@@ -511,7 +511,7 @@ bool CUDA_ImageProcess::p010_tiles_to_rgba16_surf(cudaSurfaceObject_t out, const
 }
 
 // NVDEC の NV12 タイル → RGBA8（8bit の NVDEC 経路の本線。詰めたタイルは差分を戻しながら。decode_8bit.cu / decode_rows.cuh）
-bool CUDA_ImageProcess::decode_rows_nv12_to_rgba8(cudaSurfaceObject_t out, const P010Tiles& tiles,
+bool CUDA_ImageProcess::decode_rows_nv12_to_rgba8(SplitSurf out, const P010Tiles& tiles,
                                                       int outW, int outH, cudaStream_t stream)
 {
     P010Tiles t = tiles;
@@ -524,7 +524,7 @@ bool CUDA_ImageProcess::decode_rows_nv12_to_rgba8(cudaSurfaceObject_t out, const
 }
 
 // NVDEC の P010 タイル → RGBA16（10bit の NVDEC 経路の本線。詰めたタイルは差分を戻しながら。decode_10bit.cu / decode_rows.cuh）
-bool CUDA_ImageProcess::decode_rows_p010_to_rgba16(cudaSurfaceObject_t out, const P010Tiles& tiles,
+bool CUDA_ImageProcess::decode_rows_p010_to_rgba16(SplitSurf out, const P010Tiles& tiles,
                                                        int outW, int outH, cudaStream_t stream)
 {
     P010Tiles t = tiles;
@@ -537,7 +537,7 @@ bool CUDA_ImageProcess::decode_rows_p010_to_rgba16(cudaSurfaceObject_t out, cons
 }
 
 // CPU デコードの YUV420P 10bit → RGBA16
-bool CUDA_ImageProcess::yuv420p10_to_rgba16_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::yuv420p10_to_rgba16_surf(SplitSurf out,
                                                  uint8_t* d_y, size_t pitch_y,
                                                  uint8_t* d_u, size_t pitch_u,
                                                  uint8_t* d_v, size_t pitch_v,
@@ -554,7 +554,7 @@ bool CUDA_ImageProcess::yuv420p10_to_rgba16_surf(cudaSurfaceObject_t out,
 }
 
 // CPU デコードの YUV422P 10bit → RGBA16
-bool CUDA_ImageProcess::yuv422p10_to_rgba16_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::yuv422p10_to_rgba16_surf(SplitSurf out,
                                                  uint8_t* d_y, size_t pitch_y,
                                                  uint8_t* d_u, size_t pitch_u,
                                                  uint8_t* d_v, size_t pitch_v,
@@ -571,7 +571,7 @@ bool CUDA_ImageProcess::yuv422p10_to_rgba16_surf(cudaSurfaceObject_t out,
 }
 
 // CPU デコードの GBRP 10bit → RGBA16（r / g / b の順でプレーンを渡す）
-bool CUDA_ImageProcess::gbrp10_to_rgba16_surf(cudaSurfaceObject_t out,
+bool CUDA_ImageProcess::gbrp10_to_rgba16_surf(SplitSurf out,
                                               uint8_t* d_r, size_t pitch_r,
                                               uint8_t* d_g, size_t pitch_g,
                                               uint8_t* d_b, size_t pitch_b,
@@ -596,7 +596,7 @@ static bool launch_encode_rows(const void* kernel, const char* name, void** args
     return launch_check(cudaLaunchKernel(kernel, grid, block, args, 0, stream), name);
 }
 
-bool CUDA_ImageProcess::encode_rows_rgba8_to_nv12(cudaTextureObject_t in, const NV12Tiles& tiles,
+bool CUDA_ImageProcess::encode_rows_rgba8_to_nv12(SplitTex in, const NV12Tiles& tiles,
                                                   int srcW, int srcH, int flip, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
@@ -604,7 +604,7 @@ bool CUDA_ImageProcess::encode_rows_rgba8_to_nv12(cudaTextureObject_t in, const 
     return launch_encode_rows((const void*)encode_rows_rgba8_to_nv12_kernel, "encode_rows_rgba8_to_nv12_kernel", args, t, stream);
 }
 
-bool CUDA_ImageProcess::encode_rows_rgba16_to_nv12(cudaTextureObject_t in, const NV12Tiles& tiles,
+bool CUDA_ImageProcess::encode_rows_rgba16_to_nv12(SplitTex in, const NV12Tiles& tiles,
                                                    int srcW, int srcH, int flip, bool dither, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
@@ -613,7 +613,7 @@ bool CUDA_ImageProcess::encode_rows_rgba16_to_nv12(cudaTextureObject_t in, const
     return launch_encode_rows((const void*)encode_rows_rgba16_to_nv12_kernel, "encode_rows_rgba16_to_nv12_kernel", args, t, stream);
 }
 
-bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(cudaTextureObject_t in, const NV12Tiles& tiles,
+bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles& tiles,
                                                    int srcW, int srcH, int flip, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
@@ -622,7 +622,7 @@ bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(cudaTextureObject_t in, const
 }
 
 // RGBA16 の画像 → RGBA8（画像保存用）
-bool CUDA_ImageProcess::rgba16_to_rgba8_tex(cudaTextureObject_t in, uint8_t* out, size_t pitch,
+bool CUDA_ImageProcess::rgba16_to_rgba8_tex(SplitTex in, uint8_t* out, size_t pitch,
                                             int width, int height, bool dither, cudaStream_t stream)
 {
     int d = dither ? 1 : 0;
@@ -637,7 +637,7 @@ bool CUDA_ImageProcess::rgba16_to_rgba8_tex(cudaTextureObject_t in, uint8_t* out
 }
 
 // RGBA16 の画像 からヒストグラム（histogram_10bit.cu。1024 段）
-bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, cudaTextureObject_t texObj, int width, int height, cudaStream_t stream)
+bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream)
 {
     void* args[] = { &Histdata, &texObj, &width, &height };
 

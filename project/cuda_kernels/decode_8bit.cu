@@ -8,14 +8,14 @@
 //   後半: CPU デコード（cpudecode / avidecode）の YUV / RGB プレーン
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
-//   注意: surf2Dwrite の x 座標は「バイト単位」。ピクセル単位で渡すと
-//         横 1/4 の範囲しか書けないので必ず sizeof(uchar4) を掛ける。
+//   書き込みは SplitSurf::write（画素の座標で渡す。1 辺 16384 を超える画像は面に分かれる: split_image.h）。
 //   色の行列は全カーネル BT.709（10bit 経路・エンコード側と同じ。HDR は非対応）。
 //   レンジは limited（16-235）。yuv422p_8bit だけは旧実装どおり full range（0-255）として読む。
 // ==============================================================
 #include <cuda_runtime.h>
 #include <surface_indirect_functions.h>
 #include "decode_rows.cuh"
+#include "split_image.h"
 
 // ##############################################################
 // NVDEC の NV12
@@ -64,17 +64,17 @@ __device__ __forceinline__ uchar4 nv12_pixel_to_rgba_8bit(
 // ==============================================================
 namespace {
 struct WriteRgba8 {
-    cudaSurfaceObject_t out;
+    SplitSurf out;
     __device__ void operator()(int Y, int U, int V, int x, int y) const
     {
-        surf2Dwrite(yuv8_to_rgba_8bit(Y, U, V), out, x * (int)sizeof(uchar4), y);
+        out.write(yuv8_to_rgba_8bit(Y, U, V), x, y);
     }
 };
 }
 
 extern "C"
 __global__ void decode_rows_nv12_to_rgba8_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     P010Tiles t,
     int outW, int outH)
 {
@@ -86,7 +86,7 @@ __global__ void decode_rows_nv12_to_rgba8_kernel(
 // ==============================================================
 extern "C"
 __global__ void nv12_to_rgba_8bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane,  size_t y_pitch,
     const uint8_t* uv_plane, size_t uv_pitch,
     int width, int height)
@@ -98,7 +98,7 @@ __global__ void nv12_to_rgba_8bit_surf_kernel(
 
     uchar4 pixel = nv12_pixel_to_rgba_8bit(y_plane, y_pitch, uv_plane, uv_pitch, x, y);
 
-    surf2Dwrite(pixel, out, x * (int)sizeof(uchar4), y);
+    out.write(pixel, x, y);
 }
 
 // ==============================================================
@@ -106,7 +106,7 @@ __global__ void nv12_to_rgba_8bit_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void nv12_to_rgba_10bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane,  size_t y_pitch,
     const uint8_t* uv_plane, size_t uv_pitch,
     int width, int height)
@@ -148,7 +148,7 @@ __global__ void nv12_to_rgba_10bit_surf_kernel(
     pixel.z = (uint8_t)(B * 255.0f);
     pixel.w = 255;
 
-    surf2Dwrite(pixel, out, x * (int)sizeof(uchar4), y);
+    out.write(pixel, x, y);
 }
 
 // ==============================================================
@@ -156,7 +156,7 @@ __global__ void nv12_to_rgba_10bit_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void nv12x2_to_rgba_merge_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y0,  size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
     const uint8_t* y1,  size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
     int outW, int outH,
@@ -178,7 +178,7 @@ __global__ void nv12x2_to_rgba_merge_surf_kernel(
 
     uchar4 pixel = nv12_pixel_to_rgba_8bit(Yp, pitchY, UVp, pitchUV, sx, sy);
 
-    surf2Dwrite(pixel, out, ox * (int)sizeof(uchar4), oy);
+    out.write(pixel, ox, oy);
 }
 
 // ==============================================================
@@ -186,7 +186,7 @@ __global__ void nv12x2_to_rgba_merge_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void nv12x4_to_rgba_merge_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y0,  size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
     const uint8_t* y1,  size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
     const uint8_t* y2,  size_t pitchY2, const uint8_t* uv2, size_t pitchUV2,
@@ -220,7 +220,7 @@ __global__ void nv12x4_to_rgba_merge_surf_kernel(
 
     uchar4 pixel = nv12_pixel_to_rgba_8bit(Yp, pitchY, UVp, pitchUV, sx, sy);
 
-    surf2Dwrite(pixel, out, ox * (int)sizeof(uchar4), oy);
+    out.write(pixel, ox, oy);
 }
 
 // ==============================================================
@@ -228,7 +228,7 @@ __global__ void nv12x4_to_rgba_merge_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void nv12x8_to_rgba_merge_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y0, size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
     const uint8_t* y1, size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
     const uint8_t* y2, size_t pitchY2, const uint8_t* uv2, size_t pitchUV2,
@@ -271,7 +271,7 @@ __global__ void nv12x8_to_rgba_merge_surf_kernel(
 
     uchar4 pixel = nv12_pixel_to_rgba_8bit(Yp, pitchY, UVp, pitchUV, sx, sy);
 
-    surf2Dwrite(pixel, out, ox * (int)sizeof(uchar4), oy);
+    out.write(pixel, ox, oy);
 }
 
 
@@ -294,11 +294,11 @@ __device__ __forceinline__ unsigned char clampu8(float v)
 }
 
 __device__ __forceinline__ void write_rgba(
-    cudaSurfaceObject_t out, int x, int y,
+    const SplitSurf& out, int x, int y,
     unsigned char R, unsigned char G, unsigned char B)
 {
     uchar4 px = make_uchar4(R, G, B, 255);
-    surf2Dwrite(px, out, x * (int)sizeof(uchar4), y);   // ★ xはバイト単位
+    out.write(px, x, y);
 }
 
 // ==============================================================
@@ -306,7 +306,7 @@ __device__ __forceinline__ void write_rgba(
 // ==============================================================
 extern "C"
 __global__ void yuv420p_to_rgba_8bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
@@ -345,7 +345,7 @@ __global__ void yuv420p_to_rgba_8bit_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void yuv420p_to_rgba_10bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
@@ -382,7 +382,7 @@ __global__ void yuv420p_to_rgba_10bit_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void yuv422p_to_rgba_8bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
@@ -417,7 +417,7 @@ __global__ void yuv422p_to_rgba_8bit_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void yuv422p_to_rgba_10bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
@@ -454,7 +454,7 @@ __global__ void yuv422p_to_rgba_10bit_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void uyvy422_to_rgba_8bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* yuv, size_t yuv_pitch,
     int width, int height)
 {
@@ -492,7 +492,7 @@ __global__ void uyvy422_to_rgba_8bit_surf_kernel(
 // ==============================================================
 extern "C"
 __global__ void rgb_to_rgba_10bit_surf_kernel(
-    cudaSurfaceObject_t out,
+    SplitSurf out,
     const uint8_t* r_plane, size_t r_pitch,
     const uint8_t* g_plane, size_t g_pitch,
     const uint8_t* b_plane, size_t b_pitch,

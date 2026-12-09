@@ -1,6 +1,6 @@
 // ==============================================================
 // 8bit 経路: RGBA8（OpenGL FBO）→ NV12（エンコード入力。タイル分割 x1 / x2 / x4 / x8 共通）
-//   FBO（cudaArray）を texture object 経由で直接読む（リニアへのコピーなし）
+//   FBO（cudaArray）/ 全解像度の画像を texture object 経由で直接読む（リニアへのコピーなし。面に分かれた画像は SplitTex で読む）
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
 //   変換は行ごとのカーネル encode_rows_rgba8_to_nv12_kernel（encode_rows.cuh。圧縮転送のタイルは
@@ -12,6 +12,7 @@
 #include <cuda_runtime.h>
 #include <texture_indirect_functions.h>
 #include "encode_rows.cuh"
+#include "split_image.h"   // SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 
 // --------------------------------------------------------------
 // 色の計算（BT.709 limited range。デコード側と同じ行列）
@@ -34,9 +35,9 @@ __device__ __forceinline__ void chroma_8bit(float R, float G, float B, int& U, i
 // --------------------------------------------------------------
 // 共通: テクスチャから1画素読む（unnormalized / point sampling）
 // --------------------------------------------------------------
-__device__ __forceinline__ uchar4 fetch_rgba(cudaTextureObject_t In, int x, int y)
+__device__ __forceinline__ uchar4 fetch_rgba(const SplitTex& In, int x, int y)
 {
-    return tex2D<uchar4>(In, (float)x + 0.5f, (float)y + 0.5f);
+    return splitFetch<uchar4>(In, x, y);
 }
 
 // ==============================================================
@@ -46,7 +47,7 @@ namespace {
 struct ConvRgba8ToNv12 {
     using T = uint8_t;
     static constexpr int BITS = 8, SHIFT = 0;
-    cudaTextureObject_t in;
+    SplitTex in;
     __device__ float3 fetch(int x, int fy) const
     {
         const uchar4 p = fetch_rgba(in, x, fy);
@@ -59,7 +60,7 @@ struct ConvRgba8ToNv12 {
 
 extern "C"
 __global__ void encode_rows_rgba8_to_nv12_kernel(
-    cudaTextureObject_t In,
+    SplitTex In,
     NV12Tiles t,
     int srcW, int srcH,
     int flip)

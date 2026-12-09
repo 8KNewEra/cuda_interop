@@ -1,4 +1,5 @@
 #include "src/qmlui/videoengine.h"
+#include "src/qmlui/gpumemlog.h"
 
 #include <QStringList>
 #include <QDebug>
@@ -389,7 +390,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     upMapMs_ = 0;   // 計測（CSV の up_map_ms）: 入力は CUDA の array なので map は無い
     lastUploadNs_ = pendingStartNs;
     {
-        const cudaSurfaceObject_t surf = frames_.in().surf;   // 全解像度の入力（作ったまま持っている）
+        const SplitSurf& surf = frames_.in().surf;   // 全解像度の入力（作ったまま持っている。面に分かれることがある）
 
         // NVDEC の出力コピー完了を GPU 側で待つ。待てなければ CPU で揃うのを待つ（揃う前のタイルを読まない）
         if (Frame.decode_ready && !CUDA_OK(cudaStreamWaitEvent(interop_stream, Frame.decode_ready, 0)))
@@ -472,7 +473,7 @@ void VideoEngine::initFrameStore(int width, int height)
         int dev = 0;
         QString err;
         ok = CUDA_OK(cudaGetDevice(&dev)) && d3dPlanes_.create(dev, width, height, rgba16_, uav, &err)
-             && frames_.adopt(d3dPlanes_.array(0), d3dPlanes_.array(1), width, height, rgba16_);
+             && frames_.adopt(d3dPlanes_.arrays(0), d3dPlanes_.arrays(1), width, height, rgba16_);
         if (!ok) {
             qWarning().noquote() << "[VideoEngine] 全解像度の画像を D3D11 のテクスチャに置けない:" << err;
             releaseFrameStore();
@@ -486,10 +487,14 @@ void VideoEngine::initFrameStore(int width, int height)
         where = "cudaMallocArray: CUDA_VIEWER_FRAMES=cuda";
         break;
     }
-    if (ok)   // 置き場で速さが変わるので常に出す
-        qInfo().noquote() << QString("[VideoEngine] 全解像度の画像: %1x%2 %3 × 2 = %4 GB（%5）")
+    if (ok) {   // 置き場で速さが変わるので常に出す
+        const SplitGrid& g = frames_.grid();
+        const QString split = g.split() ? QString("、1 枚を %1×%2 の面に分ける（左上 %3x%4）").arg(g.cols).arg(g.rows).arg(g.pw).arg(g.ph)
+                                        : QString();
+        qInfo().noquote() << QString("[VideoEngine] 全解像度の画像: %1x%2 %3 × 2 = %4 GB（%5%6）")
                               .arg(width).arg(height).arg(rgba16_ ? "RGBA16" : "RGBA8").arg(frames_.bytes() / 1e9, 0, 'f', 2)
-                              .arg(QString::fromUtf8(where));
+                              .arg(QString::fromUtf8(where), split);
+    }
 }
 
 // 全解像度の画像を放す。呼ぶ側は、読み書きしているストリームの仕事を終えておく
@@ -524,7 +529,7 @@ static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, bool& aligne
 }
 
 // 8bit 経路: NVDEC の NV12 タイル → RGBA8（10bit は p010ToSurface）
-bool VideoEngine::mergeToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf)
+bool VideoEngine::mergeToSurface(const VideoFrame& Frame, const SplitSurf& surf)
 {
     const int outW = width_;
     const int outH = height_;
@@ -601,7 +606,7 @@ bool VideoEngine::wantsRgba16(const VideoFrame& Frame) const
 }
 
 // 10bit 経路: NVDEC の P010 タイル → RGBA16（タイル数によらず 1 本のカーネル）
-bool VideoEngine::p010ToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf)
+bool VideoEngine::p010ToSurface(const VideoFrame& Frame, const SplitSurf& surf)
 {
     const int n = Frame.tile_count;
     if (!tileCountSupported(n)) {
@@ -620,7 +625,7 @@ bool VideoEngine::p010ToSurface(const VideoFrame& Frame, cudaSurfaceObject_t sur
     return CUDA_IMG_Proc->p010_tiles_to_rgba16_surf(surf, t, width_, height_, interop_stream);
 }
 
-bool VideoEngine::yuvToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf)
+bool VideoEngine::yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf)
 {
     const int W = width_;
     const int H = height_;
@@ -1458,9 +1463,13 @@ void VideoEngine::pickIssue(int frameNo)
     // 補正後（処理後）と補正前（入力）。どちらも上の行が 0 行目。1 画素は RGBA8 で 4、RGBA16 で 8 バイト
     const size_t bpp = rgba16_ ? 8 : 4;
     // どれかが失敗したら今回は拾わない（印が古いまま読むと前の値になる）
-    const bool ok = CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + 0,   bpp, procPlane().array, size_t(x) * bpp, size_t(y), bpp, 1,
+    //   面に分かれた画像は、その画素がある面の中の位置から読む（split_image.h）
+    const SplitGrid& g = frames_.grid();
+    const int pi = g.planeOf(x, y);
+    const size_t lx = size_t(g.localX(x)), ly = size_t(g.localY(y));
+    const bool ok = CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + 0,   bpp, procPlane().array[pi], lx * bpp, ly, bpp, 1,
                                                        cudaMemcpyDeviceToHost, interop_stream))
-                 && CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + bpp, bpp, frames_.in().array, size_t(x) * bpp, size_t(y), bpp, 1,
+                 && CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + bpp, bpp, frames_.in().array[pi], lx * bpp, ly, bpp, 1,
                                                        cudaMemcpyDeviceToHost, interop_stream))
                  && CUDA_OK(cudaEventRecord(pickEvent_, interop_stream));
     pickReqRgba16_ = rgba16_;
@@ -1581,10 +1590,18 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
     const FrameStore::Plane& src = procPlane();
     bool ok = false;
     if (!rgba16_ || save16) {
-        // そのままコピー（8bit 経路は RGBA8、10bit 経路の PNG / TIFF は RGBA16）
-        ok = CUDA_OK(cudaMemcpy2DFromArrayAsync(d_cudaScreenshot, d_cudaScreenshotPitch, src.array, 0, 0,
-                                                static_cast<size_t>(width_) * (save16 ? 8 : 4), height_,
-                                                cudaMemcpyDeviceToDevice, interop_stream));
+        // そのままコピー（8bit 経路は RGBA8、10bit 経路の PNG / TIFF は RGBA16）。面に分かれた画像は面ごとに
+        //   その位置へ写して 1 枚にする（split_image.h）
+        const SplitGrid& g = frames_.grid();
+        const size_t bpp = save16 ? 8 : 4;
+        ok = true;
+        for (int i = 0; i < g.count() && ok; i++) {
+            uint8_t* dst = static_cast<uint8_t*>(d_cudaScreenshot) + size_t(g.originY(i)) * d_cudaScreenshotPitch
+                         + size_t(g.originX(i)) * bpp;
+            ok = CUDA_OK(cudaMemcpy2DFromArrayAsync(dst, d_cudaScreenshotPitch, src.array[i], 0, 0,
+                                                    size_t(g.planeW(i)) * bpp, size_t(g.planeH(i)),
+                                                    cudaMemcpyDeviceToDevice, interop_stream));
+        }
     } else {
         // 10bit 経路で 8bit 保存: RGBA16 を RGBA8 に丸める（screenshot_dither ならディザ）
         ok = CUDA_IMG_Proc->rgba16_to_rgba8_tex(src.tex, static_cast<uint8_t*>(d_cudaScreenshot),
@@ -1644,6 +1661,8 @@ void VideoEngine::encode_mode(int flag)
         try {
             // 全解像度の処理後の形式（10bit 経路は RGBA16、上の行が 0 行目）。10bit（P010）で出すかは save_encode が設定から決める
             save_encoder = new save_encode(height_, width_, rgba16_, /*srcTopDown=*/true);
+            // 見積もり（[encode] VRAM）と比べる実際の使用量
+            qInfo().noquote() << "[mem] エンコードの準備の後:" << gpuMemoryText();
         }
         catch (const std::exception& e) {
             save_encoder = nullptr;
