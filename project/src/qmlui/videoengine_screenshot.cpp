@@ -1,0 +1,252 @@
+// ==============================================================
+// VideoEngine: 画像保存（全解像度の処理後を PNG / TIFF / BMP / JPEG で保存する。docs/IMG_PROCESS_CORE.md 10 節）
+//   1. 保存する GPU を決める: VRAM の空きがいちばん多い GPU（表示用 GPU と、もう動いている GPU が候補）。
+//      必要な量（写し先 ＋ 10bit → 8bit の写し先 ＋ 圧縮の作業領域 kEncoderBand × 7 ＋ 残し）が入らなければ保存しない
+//   2. 写し先をその GPU に作り、全解像度の処理後を面ごとに写す（cudaMemcpy3DPeerAsync。変換のストリームで積むので、
+//      このコマの処理の後・次のコマが処理後を書き換える前に写る。圧縮はしない（1 回きりの転送））
+//   3. 10bit 経路で 8bit 保存なら、その GPU で RGBA16 → RGBA8 に丸める（写し先を texture にして同じカーネル）
+//   4. 圧縮・書き出しは別スレッドで、その GPU の gpuimg::Encoder。終わったら Encoder・写し先・ストリームを全部放す
+//   写し先と作業領域を表示用 GPU に常駐させない（32K 10bit で写し先だけ 4.25 GB。再生中の余裕を食っていた）
+// ==============================================================
+#include "src/qmlui/videoengine.h"
+#include "src/qmlui/gpumemlog.h"
+#include "src/main/apicheck.h"
+
+#include <QDebug>
+#include <QDir>
+#include <QFileInfo>
+#include <QThread>
+#include <QThreadPool>
+#include <QRunnable>
+#include <gpuimg/gpuimg.hpp>
+#include <cuda.h>   // cuDevicePrimaryCtxGetState
+
+namespace {
+
+// 圧縮が 1 回に扱う行の量（gpuimg の band_bytes。GPU のメモリは約 7 倍使う）
+constexpr size_t kEncoderBand = size_t(256) << 20;
+constexpr double kEncoderBytes = 7.0 * double(kEncoderBand);
+// 保存する GPU に残す分
+constexpr double kShotKeepBytes = 0.5e9;
+
+// 画像保存の形式（GLWidget の同名関数と同じ）
+gpuimg::EncodeParams makeScreenshotParams(QString& ext)
+{
+    gpuimg_compression level = GPUIMG_COMPRESSION_FAST;
+    if (g_AppSettings.screenshot_mode == "normal")    level = GPUIMG_COMPRESSION_NORMAL;
+    else if (g_AppSettings.screenshot_mode == "high") level = GPUIMG_COMPRESSION_HIGH;
+
+    if (g_AppSettings.screenshot_format == "tiff") {
+        ext = "tif";
+        gpuimg::EncodeParams p(GPUIMG_FORMAT_TIFF);
+        if (g_AppSettings.screenshot_tiff_compression == "none") p.tiffUncompressed();
+        else                                                       p.tiffDeflate().compressionLevel(level);
+        return p;
+    }
+    if (g_AppSettings.screenshot_format == "bmp") {
+        ext = "bmp";
+        return gpuimg::EncodeParams(GPUIMG_FORMAT_BMP);
+    }
+    if (g_AppSettings.screenshot_format == "jpg") {
+        ext = "jpg";
+        return gpuimg::EncodeParams(GPUIMG_FORMAT_JPEG)
+            .jpegQuality(g_AppSettings.screenshot_jpeg_quality)
+            .jpegSubsampling(g_AppSettings.screenshot_jpeg_subsampling.toInt());
+    }
+    ext = "png";
+    gpuimg::EncodeParams p(GPUIMG_FORMAT_PNG);
+    p.compressionLevel(level);
+    return p;
+}
+
+// この GPU の primary context がもう動いているか（作らずに状態だけ見る）。
+//   動いていない GPU で保存すると primary context をこちらの既定のフラグで作ってしまい、後でその GPU を
+//   デコードに使うときに FFmpeg の primary_ctx が "incompatible flags" で失敗する（gpufault.cpp と同じ理由）
+bool primaryCtxActive(int d)
+{
+    CUdevice cu = 0;
+    unsigned flags = 0;
+    int active = 0;
+    return cuInit(0) == CUDA_SUCCESS && cuDeviceGet(&cu, d) == CUDA_SUCCESS
+        && cuDevicePrimaryCtxGetState(cu, &flags, &active) == CUDA_SUCCESS && active;
+}
+
+// VRAM の空きがいちばん多い GPU（NVML。他のプロセスの分も引いた空き）。候補は表示用 GPU と、もう動いている GPU。
+//   空きが取れなければ表示用 GPU
+int pickShotDevice(int displayDev, double& freeBytes)
+{
+    int count = 0;
+    if (cudaGetDeviceCount(&count) != cudaSuccess) { cudaGetLastError(); count = 0; }
+    int best = -1;
+    freeBytes = 0;
+    for (int d = 0; d < count; ++d) {
+        if (d != displayDev && !primaryCtxActive(d)) continue;
+        unsigned long long f = 0, t = 0;
+        if (!gpuMemoryInfo(d, f, t)) continue;
+        if (best < 0 || double(f) > freeBytes) { best = d; freeBytes = double(f); }
+    }
+    if (best < 0) { best = displayDev; freeBytes = -1; }   // 空きが分からない: 表示用 GPU で試す
+    return best;
+}
+
+// 1 回の保存で使う GPU の資源（保存のスレッドが最後に放す）
+struct ShotJob {
+    int dev = -1;
+    cudaStream_t stream = nullptr;
+    void*  raw = nullptr;  size_t rawPitch = 0;    // 全解像度の処理後をそのまま（RGBA8 / RGBA16）
+    void*  out8 = nullptr; size_t out8Pitch = 0;   // 10bit 経路で 8bit 保存のときの RGBA8
+    cudaTextureObject_t rawTex = 0;                // raw を読む texture（8bit に丸めるカーネル用）
+
+    // 呼ぶ側は dev を選んでおく。資源を放す（GPU の仕事の終わりを待ってから）
+    void release()
+    {
+        if (stream) cudaStreamSynchronize(stream);
+        if (rawTex) cudaDestroyTextureObject(rawTex);
+        if (out8) cudaFree(out8);
+        if (raw)  cudaFree(raw);
+        if (stream) cudaStreamDestroy(stream);
+        cudaGetLastError();
+        *this = ShotJob{};
+    }
+};
+
+} // namespace
+
+void VideoEngine::waitScreenshotSaved()
+{
+    while (screenshotSaving.load())
+        QThread::msleep(1);
+}
+
+void VideoEngine::doScreenshot(const VideoFrame& Frame)
+{
+    bool idle = false;
+    if (!screenshotSaving.compare_exchange_strong(idle, true)) {
+        qDebug() << "前のキャプチャを保存中のため今回は見送り";
+        return;
+    }
+
+    // 保存を開始できなかった経路でも必ず screenshot_finished を出す
+    auto abortScreenshot = [this](const QString& why) {
+        qWarning().noquote() << "スクリーンショット中止:" << why;
+        screenshotSaving.store(false);
+        emit screenshot_finished();
+    };
+    if (!frames_.valid() || !screenshot_event) {
+        abortScreenshot("未初期化");
+        return;
+    }
+
+    // 保存形式を先に決める。10bit 経路の PNG / TIFF は screenshot_depth が "16" なら 16bit、それ以外は 8bit
+    QString ext;
+    gpuimg::EncodeParams params = makeScreenshotParams(ext);
+    const bool save16 = rgba16_ && (ext == "png" || ext == "tif") && g_AppSettings.screenshot_depth != "8";
+    const bool to8 = rgba16_ && !save16;   // 10bit 経路で 8bit に丸めて保存
+    const size_t srcBpp = rgba16_ ? 8 : 4;
+
+    // 1. 保存する GPU（空きがいちばん多い GPU）と必要な量
+    int displayDev = 0;
+    if (!CUDA_OK(cudaGetDevice(&displayDev))) { abortScreenshot("GPU を選べない"); return; }
+    double freeB = 0;
+    ShotJob job;
+    job.dev = pickShotDevice(displayDev, freeB);
+    const double need = double(width_) * height_ * srcBpp + (to8 ? double(width_) * height_ * 4 : 0.0)
+                      + kEncoderBytes + kShotKeepBytes;
+    if (freeB >= 0 && need > freeB) {
+        abortScreenshot(QString("VRAM が足りないので保存できません（必要 約 %1 GB、いちばん空いている GPU %2 の空き %3 GB）")
+                            .arg(need / 1e9, 0, 'f', 1).arg(job.dev).arg(freeB / 1e9, 0, 'f', 1));
+        return;
+    }
+
+    // 2. その GPU に写し先とストリームを作る（作るときだけその GPU を選ぶ。終わったら表示用 GPU に戻す）
+    bool ok = CUDA_OK(cudaSetDevice(job.dev))
+           && CUDA_OK(cudaStreamCreateWithFlags(&job.stream, cudaStreamNonBlocking))
+           && CUDA_OK(cudaMallocPitch(&job.raw, &job.rawPitch, size_t(width_) * srcBpp, size_t(height_)))
+           && (!to8 || CUDA_OK(cudaMallocPitch(&job.out8, &job.out8Pitch, size_t(width_) * 4, size_t(height_))));
+    if (!ok) {
+        job.release();
+        CUDA_OK(cudaSetDevice(displayDev));
+        abortScreenshot(QString("GPU %1 に写し先を確保できない（%2）").arg(job.dev).arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError()))));
+        return;
+    }
+    if (!CUDA_OK(cudaSetDevice(displayDev))) { abortScreenshot("表示用 GPU に戻せない"); return; }
+
+    //   全解像度の処理後（上の行が 0 行目）を面ごとにその位置へ写して 1 枚にする（split_image.h）。
+    //   面（CUDA の array）からは要素の数で範囲を指定する
+    const FrameStore::Plane& src = procPlane();
+    const SplitGrid& g = frames_.grid();
+    for (int i = 0; i < g.count() && ok; i++) {
+        cudaMemcpy3DPeerParms pp = {};
+        pp.srcArray  = src.array[i];
+        pp.srcDevice = displayDev;
+        pp.dstPtr    = make_cudaPitchedPtr(static_cast<uint8_t*>(job.raw) + size_t(g.originY(i)) * job.rawPitch
+                                           + size_t(g.originX(i)) * srcBpp,
+                                           job.rawPitch, size_t(g.planeW(i)) * srcBpp, size_t(g.planeH(i)));
+        pp.dstDevice = job.dev;
+        pp.extent    = make_cudaExtent(size_t(g.planeW(i)), size_t(g.planeH(i)), 1);
+        ok = CUDA_OK(cudaMemcpy3DPeerAsync(&pp, interop_stream));
+    }
+    ok = ok && CUDA_OK(cudaEventRecord(screenshot_event, interop_stream))
+            && CUDA_OK(cudaStreamWaitEvent(job.stream, screenshot_event, 0));
+
+    // 3. 10bit 経路で 8bit 保存: 写し先を texture にして RGBA16 → RGBA8（screenshot_dither ならディザ）
+    if (ok && to8) {
+        ok = CUDA_OK(cudaSetDevice(job.dev));
+        if (ok) {
+            cudaResourceDesc rd = {};
+            rd.resType = cudaResourceTypePitch2D;
+            rd.res.pitch2D.devPtr = job.raw;
+            rd.res.pitch2D.desc = cudaCreateChannelDesc<ushort4>();
+            rd.res.pitch2D.width = size_t(width_);
+            rd.res.pitch2D.height = size_t(height_);
+            rd.res.pitch2D.pitchInBytes = job.rawPitch;
+            cudaTextureDesc td = {};
+            td.addressMode[0] = td.addressMode[1] = cudaAddressModeClamp;
+            td.filterMode = cudaFilterModePoint;
+            td.readMode = cudaReadModeElementType;
+            ok = CUDA_OK(cudaCreateTextureObject(&job.rawTex, &rd, &td, nullptr))
+              && CUDA_IMG_Proc->rgba16_to_rgba8_tex(SplitTex(job.rawTex), static_cast<uint8_t*>(job.out8), job.out8Pitch,
+                                                    width_, height_, g_AppSettings.screenshot_dither != "off", job.stream);
+        }
+        if (!CUDA_OK(cudaSetDevice(displayDev))) ok = false;
+    }
+    if (!ok) {
+        const QString why = QString::fromUtf8(cudaGetErrorString(cudaGetLastError()));
+        CUDA_OK(cudaSetDevice(job.dev));
+        job.release();
+        CUDA_OK(cudaSetDevice(displayDev));
+        abortScreenshot(QString("全解像度の画像を GPU %1 へ写せない（%2）").arg(job.dev).arg(why));
+        return;
+    }
+    qInfo().noquote() << QString("[screenshot] GPU %1 で保存する（必要 約 %2 GB、空き %3 GB）")
+                             .arg(job.dev).arg(need / 1e9, 0, 'f', 1).arg(freeB / 1e9, 0, 'f', 1);
+
+    QString saveDir = g_AppSettings.saveScreenshot_folder;
+    if (saveDir.isEmpty() || !QDir(saveDir).exists())
+        saveDir = QDir::homePath();
+    const QString baseName = QFileInfo(g_AppSettings.decode_path).completeBaseName();
+    const QString savePath = QDir(saveDir).filePath(
+        QString("screenshot_%1_No.%2.%3").arg(baseName).arg(Frame.FrameNo).arg(ext));
+
+    params.stream(job.stream);   // 写し（と丸め）の終わりを GPU 側で待ってから圧縮（全解像度の画像は上の行から並ぶので反転しない）
+    const gpuimg::Image img = save16 ? gpuimg::Image::rgba16(job.raw, width_, height_, job.rawPitch)
+                            : to8    ? gpuimg::Image::rgba8 (job.out8, width_, height_, job.out8Pitch)
+                                     : gpuimg::Image::rgba8 (job.raw, width_, height_, job.rawPitch);
+
+    // 4. 圧縮・書き出し（別スレッド。その GPU を選んで Encoder を作り、終わったら全部放す）
+    QThreadPool::globalInstance()->start(QRunnable::create(
+        [this, job, img, params, savePath]() mutable {
+            cudaSetDevice(job.dev);
+            try {
+                gpuimg::Encoder enc(job.dev, kEncoderBand);
+                gpuimg_stats st = enc.save(savePath.toUtf8().constData(), img, params);
+                qDebug() << "screenshot saved:" << savePath << st.seconds << "s";
+            } catch (const std::exception& e) {
+                qWarning() << "screenshot:" << e.what();
+            }
+            job.release();
+            // emit を先に（store(false) の瞬間にデストラクタが進みうる）
+            emit screenshot_finished();
+            screenshotSaving.store(false);
+        }));
+}

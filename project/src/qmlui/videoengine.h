@@ -35,7 +35,6 @@
 #include <vector>
 #include <deque>
 
-namespace gpuimg { class Encoder; }
 class QFile;
 class QTextStream;
 class QQuickWindow;
@@ -275,8 +274,7 @@ private:
     enum class FramesOn { D3d11, D3d11Uav, Cuda };
     FramesOn framesOn_ = FramesOn::D3d11;
     D3D11Planes d3dPlanes_;
-    void initCudaScreenshot(int width, int height);
-    void doScreenshot(const VideoFrame& Frame);
+    void doScreenshot(const VideoFrame& Frame);   // 画像保存（videoengine_screenshot.cpp）
 
     bool mergeToSurface(const VideoFrame& Frame, const SplitSurf& surf);
     bool yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf);
@@ -562,11 +560,8 @@ private:
     std::vector<int> hist_labels_;
     int num_bins = 256;            // 表のコマの段数（8bit 経路 256、10bit 経路 1024 = HIST10_BINS）
 
-    // ---- スクリーンショット ----
-    uint8_t* d_cudaScreenshot = nullptr;
-    size_t d_cudaScreenshotPitch = 0;
-    cudaStream_t screenshotStream = nullptr;
-    std::unique_ptr<gpuimg::Encoder> screenshotEncoder;
+    // ---- 画像保存（videoengine_screenshot.cpp）----
+    //   写し先・圧縮の作業領域は保存のたびに、VRAM の空きがいちばん多い GPU に作って、終わったら放す（常駐させない）
     std::atomic<bool> screenshotSaving{false};
 };
 

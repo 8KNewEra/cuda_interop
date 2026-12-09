@@ -35,7 +35,6 @@
 #include <algorithm>
 #include <utility>
 #include <thread>
-#include <gpuimg/gpuimg.hpp>
 #include <QKeyEvent>
 #include <QGuiApplication>
 #include <QScreen>
@@ -56,7 +55,6 @@ VideoEngine::VideoEngine(QObject* parent)
 VideoEngine::~VideoEngine()
 {
     waitScreenshotSaved();
-    screenshotEncoder.reset();
 
     if (save_encoder) {
         delete save_encoder;
@@ -90,10 +88,6 @@ VideoEngine::~VideoEngine()
         if (frameDone[i]) { cudaEventDestroy(frameDone[i]); frameDone[i] = nullptr; }
         frameDoneValid[i] = false;
     }
-    if (screenshotStream) { cudaStreamSynchronize(screenshotStream); cudaStreamDestroy(screenshotStream); screenshotStream = nullptr; }
-
-    if (d_cudaScreenshot) { cudaFree(d_cudaScreenshot); d_cudaScreenshot = nullptr; }
-
     delete CUDA_IMG_Proc;
     CUDA_IMG_Proc = nullptr;
 
@@ -136,7 +130,6 @@ bool VideoEngine::initialize()
         }
         frameDoneValid[i] = false;
     }
-    if (!CUDA_OK(cudaStreamCreate(&screenshotStream))) screenshotStream = nullptr;   // 作れなければ画像保存だけ使えない
 
     // 出してよい時刻を待つコマの保険（vblank の拍が来ないとき、時刻の少し後に sync へ拾わせる）
     releaseTimer_ = new QTimer(this);
@@ -343,7 +336,6 @@ void VideoEngine::upload(const VideoFrame& Frame)
         width_  = want_w;
         height_ = want_h;
         initFrameStore(want_w, want_h);
-        initCudaScreenshot(want_w, want_h);
         frame_valid_ = false;
         ringDecided_ = false;
         // 作り直した画像にこのコマをそのまま書いて描く（捨てると一時停止中に画面が空になる）
@@ -1483,165 +1475,6 @@ QVariantMap VideoEngine::pickResult()
 {
     pickCollect();
     return pickX_ < 0 ? QVariantMap() : pickResult_;
-}
-
-// ==============================================================
-// 画像保存
-// ==============================================================
-
-// 画像保存の形式（GLWidget の同名関数と同じ）
-static gpuimg::EncodeParams makeScreenshotParams(QString& ext)
-{
-    gpuimg_compression level = GPUIMG_COMPRESSION_FAST;
-    if (g_AppSettings.screenshot_mode == "normal")    level = GPUIMG_COMPRESSION_NORMAL;
-    else if (g_AppSettings.screenshot_mode == "high") level = GPUIMG_COMPRESSION_HIGH;
-
-    if (g_AppSettings.screenshot_format == "tiff") {
-        ext = "tif";
-        gpuimg::EncodeParams p(GPUIMG_FORMAT_TIFF);
-        if (g_AppSettings.screenshot_tiff_compression == "none") p.tiffUncompressed();
-        else                                                       p.tiffDeflate().compressionLevel(level);
-        return p;
-    }
-    if (g_AppSettings.screenshot_format == "bmp") {
-        ext = "bmp";
-        return gpuimg::EncodeParams(GPUIMG_FORMAT_BMP);
-    }
-    if (g_AppSettings.screenshot_format == "jpg") {
-        ext = "jpg";
-        return gpuimg::EncodeParams(GPUIMG_FORMAT_JPEG)
-            .jpegQuality(g_AppSettings.screenshot_jpeg_quality)
-            .jpegSubsampling(g_AppSettings.screenshot_jpeg_subsampling.toInt());
-    }
-    ext = "png";
-    gpuimg::EncodeParams p(GPUIMG_FORMAT_PNG);
-    p.compressionLevel(level);
-    return p;
-}
-
-// 画像保存用のバッファ（全解像度。保存の圧縮はこれを読む）
-void VideoEngine::initCudaScreenshot(int width, int height)
-{
-    waitScreenshotSaved();
-
-    if (d_cudaScreenshot) { cudaFree(d_cudaScreenshot); d_cudaScreenshot = nullptr; }
-
-    // 1 画素 4 バイト（RGBA8）。10bit 経路は PNG / TIFF を 16bit で保存するので 8 バイト（RGBA16）
-    cudaError_t err = cudaMallocPitch(&d_cudaScreenshot, &d_cudaScreenshotPitch, width * (rgba16_ ? 8 : 4), height);
-    if (err != cudaSuccess) {
-        qWarning() << "cudaMallocPitch error:" << cudaGetErrorString(err);
-        d_cudaScreenshot = nullptr;
-        d_cudaScreenshotPitch = 0;
-    }
-
-    if (screenshotStream) {
-        cudaStreamSynchronize(screenshotStream);
-        cudaStreamDestroy(screenshotStream);
-        screenshotStream = nullptr;
-    }
-    err = cudaStreamCreateWithFlags(&screenshotStream, cudaStreamNonBlocking);
-    if (err != cudaSuccess) {
-        qWarning() << "cudaStreamCreateWithFlags error:" << cudaGetErrorString(err);
-        screenshotStream = nullptr;
-    }
-}
-
-void VideoEngine::waitScreenshotSaved()
-{
-    while (screenshotSaving.load())
-        QThread::msleep(1);
-}
-
-void VideoEngine::doScreenshot(const VideoFrame& Frame)
-{
-    bool idle = false;
-    if (!screenshotSaving.compare_exchange_strong(idle, true)) {
-        qDebug() << "前のキャプチャを保存中のため今回は見送り";
-        return;
-    }
-
-    // 保存を開始できなかった経路でも必ず screenshot_finished を出す
-    auto abortScreenshot = [this](const char* why) {
-        qWarning() << "スクリーンショット中止:" << why;
-        screenshotSaving.store(false);
-        emit screenshot_finished();
-    };
-
-    if (!screenshotEncoder) {
-        try {
-            screenshotEncoder = std::make_unique<gpuimg::Encoder>();
-        } catch (const std::exception& e) {
-            qWarning() << "gpuimg::Encoder 作成失敗:" << e.what();
-        }
-    }
-
-    if (!d_cudaScreenshot || !frames_.valid() || !screenshotStream || !screenshotEncoder || !screenshot_event) {
-        abortScreenshot("未初期化");
-        return;
-    }
-
-    // 保存形式を先に決める。10bit 経路の PNG / TIFF は screenshot_depth が "16" なら 16bit、それ以外は 8bit
-    QString ext;
-    gpuimg::EncodeParams params = makeScreenshotParams(ext);
-    const bool save16 = rgba16_ && (ext == "png" || ext == "tif") && g_AppSettings.screenshot_depth != "8";
-
-    // 全解像度の処理後（上の行が 0 行目）を保存用のバッファへ写す。写すのは変換のストリーム（このコマの処理の後、
-    //   次のコマが処理後を書き換える前）。圧縮は保存のストリームで、写し終えた印を待ってから
-    const FrameStore::Plane& src = procPlane();
-    bool ok = false;
-    if (!rgba16_ || save16) {
-        // そのままコピー（8bit 経路は RGBA8、10bit 経路の PNG / TIFF は RGBA16）。面に分かれた画像は面ごとに
-        //   その位置へ写して 1 枚にする（split_image.h）
-        const SplitGrid& g = frames_.grid();
-        const size_t bpp = save16 ? 8 : 4;
-        ok = true;
-        for (int i = 0; i < g.count() && ok; i++) {
-            uint8_t* dst = static_cast<uint8_t*>(d_cudaScreenshot) + size_t(g.originY(i)) * d_cudaScreenshotPitch
-                         + size_t(g.originX(i)) * bpp;
-            ok = CUDA_OK(cudaMemcpy2DFromArrayAsync(dst, d_cudaScreenshotPitch, src.array[i], 0, 0,
-                                                    size_t(g.planeW(i)) * bpp, size_t(g.planeH(i)),
-                                                    cudaMemcpyDeviceToDevice, interop_stream));
-        }
-    } else {
-        // 10bit 経路で 8bit 保存: RGBA16 を RGBA8 に丸める（screenshot_dither ならディザ）
-        ok = CUDA_IMG_Proc->rgba16_to_rgba8_tex(src.tex, static_cast<uint8_t*>(d_cudaScreenshot),
-                                                d_cudaScreenshotPitch, width_, height_,
-                                                g_AppSettings.screenshot_dither != "off", interop_stream);
-    }
-    ok = ok && CUDA_OK(cudaEventRecord(screenshot_event, interop_stream))
-            && CUDA_OK(cudaStreamWaitEvent(screenshotStream, screenshot_event, 0));
-    if (!ok) {
-        abortScreenshot(cudaGetErrorString(cudaGetLastError()));
-        return;
-    }
-
-    QString saveDir = g_AppSettings.saveScreenshot_folder;
-    if (saveDir.isEmpty() || !QDir(saveDir).exists())
-        saveDir = QDir::homePath();
-    const QString baseName = QFileInfo(g_AppSettings.decode_path).completeBaseName();
-
-    params.stream(screenshotStream);  // 上のコピー完了を GPU 側で待ってから圧縮（全解像度の画像は上の行から並ぶので反転しない）
-    const QString savePath = QDir(saveDir).filePath(
-        QString("screenshot_%1_No.%2.%3").arg(baseName).arg(Frame.FrameNo).arg(ext));
-
-    // pitch は cudaMallocPitch が返した値を使う
-    const gpuimg::Image img = save16
-        ? gpuimg::Image::rgba16(d_cudaScreenshot, width_, height_, d_cudaScreenshotPitch)
-        : gpuimg::Image::rgba8 (d_cudaScreenshot, width_, height_, d_cudaScreenshotPitch);
-    gpuimg::Encoder* enc = screenshotEncoder.get();
-
-    QThreadPool::globalInstance()->start(QRunnable::create(
-        [this, enc, img, params, savePath]() {
-            try {
-                gpuimg_stats st = enc->save(savePath.toUtf8().constData(), img, params);
-                qDebug() << "screenshot saved:" << savePath << st.seconds << "s";
-            } catch (const std::exception& e) {
-                qWarning() << "screenshot:" << e.what();
-            }
-            // emit を先に（store(false) の瞬間にデストラクタが進みうる）
-            emit screenshot_finished();
-            screenshotSaving.store(false);
-        }));
 }
 
 // ==============================================================

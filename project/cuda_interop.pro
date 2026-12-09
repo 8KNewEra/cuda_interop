@@ -86,6 +86,7 @@ SOURCES += \
     $$PWD/src/qmlui/videoengine.cpp \
     $$PWD/src/qmlui/videoengine_ring.cpp \
     $$PWD/src/qmlui/videoengine_display.cpp \
+    $$PWD/src/qmlui/videoengine_screenshot.cpp \
     $$PWD/src/qmlui/videoitem.cpp \
     $$PWD/src/qmlui/displayprobe.cpp \
     $$PWD/src/qmlui/perfmeter.cpp \

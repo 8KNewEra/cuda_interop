@@ -75,7 +75,7 @@ flowchart LR
 - 表示（D3D11）との順番は共有フェンス（`D3D11FrameSync`。`RENDER_CORE.md` 1.4）: 次のコマの仕事は前の描画の後、組に書くのは
   描画がその組を読み終えた後、描画は engine が組を書き終えた後。
 - GPU 上で同時に処理中のフレームは 2 まで（`kMaxFramesInFlight`。`frameDone` イベント）。
-- 画像保存の圧縮は別のストリーム（`screenshotStream`）とスレッドプール。
+- 画像保存は保存する GPU のストリーム（保存のたびに作る）とスレッドプール（11 節）。
 
 ### 3.2 資源の一覧
 
@@ -87,7 +87,6 @@ flowchart LR
 | トーンカーブの表（`procCurve_`） | デバイス、256 段 × RGB の float | color のパスが引く（5.1） |
 | 組のテクスチャ（`Slot::tex`） | D3D11 の R16G16B16A16_FLOAT、表示の大きさ | 表示用の縮小と表示ツールの出力。VideoItem が貼る（`RENDER_CORE.md` 6.1） |
 | ヒストグラムの集計先 `d_hist_` と読み出しの輪 `histReads_` | デバイス 1 つ ＋ ピン留め 8 枠 | 9 節 |
-| `d_cudaScreenshot` | `cudaMallocPitch`、4 / 8 バイト/画素 | 画像保存のコピー先 |
 | `h_pick_` | ピン留め 16 バイト | スポイトの読み出し先 |
 
 - **全解像度の画像の置き場**（`CUDA_VIEWER_FRAMES`）: 既定（`d3d`）は D3D11 のテクスチャ（BindFlags に RENDER_TARGET）を
@@ -311,8 +310,14 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 ## 11. 画像保存
 
 - `player.screenshot()` → `screenshot_flag` → 次の `FBO_Rendering` の処理パスの後で `doScreenshot`（表示ツールは入らない）。
-- 全解像度の処理後を `d_cudaScreenshot` へコピー（変換のストリーム。次のコマが処理後を書き換える前）→ 保存のストリームが
-  コピーの終わりを待ってから、スレッドプールで `gpuimg::Encoder::save`（GPU で圧縮。上の行から並ぶので反転しない）。
+- `src/qmlui/videoengine_screenshot.cpp`。写し先・作業領域は常駐させず、保存のたびに作って終わったら放す
+  （32K 10bit で写し先だけ 4.25 GB。表示用 GPU に常駐させると再生の余裕を食い、保存の作業領域が取れずに OOM になった）。
+- 保存する GPU: VRAM の空き（NVML）がいちばん多い GPU。候補は表示用 GPU と primary context がもう動いている GPU
+  （動いていない GPU に作ると、後でその GPU をデコードに使うときに FFmpeg の primary_ctx が失敗する）。
+  必要な量（写し先 ＋ 8bit の写し先 ＋ `gpuimg::Encoder` の作業 256MB × 7 ＋ 残し 0.5GB）が入らなければ保存しない（ログに理由）。
+- 全解像度の処理後を面ごとにその GPU の写し先へ `cudaMemcpy3DPeerAsync`（変換のストリーム。次のコマが処理後を書き換える前。
+  圧縮はしない）→ 保存のストリームが写しの終わりを待つ → 10bit で 8bit 保存なら写し先を texture にして `rgba16_to_rgba8_tex`
+  → スレッドプールでその GPU の `gpuimg::Encoder(dev, 256MB)` で `save`（上の行から並ぶので反転しない）→ 全部放す。
   保存中に次の要求が来たら見送る（`screenshotSaving`）。終わったら `screenshot_finished`。
 - 形式: PNG / TIFF / JPEG / BMP（`ScreenshotSettings`、ini `[Screenshot]`）。
   - 10bit 経路の PNG / TIFF は `screenshot_depth = "16"` なら RGBA16 のまま 16bit で保存（`gpuimg::Image::rgba16`）。

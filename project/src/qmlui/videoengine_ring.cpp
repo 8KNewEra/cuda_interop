@@ -49,11 +49,10 @@ QString VideoEngine::ringMemoryText() const
 {
     const qint64 one = DisplayTexture::bytes(displayCap_);
     const qint64 full = frames_.bytes();
-    const qint64 shot = d_cudaScreenshot ? qint64(d_cudaScreenshotPitch) * height_ : 0;   // 画像保存の写し先
     const qint64 proc = CUDA_IMG_Proc ? CUDA_IMG_Proc->proc_buf_bytes() : 0;           // 処理パスの間（ON のときだけ）
-    return QString("全解像度 %1 GB ＋ 組 %2 個 × %3 GB = %4 GB ＋ 画像保存 %5 GB ＋ 処理パスの作業 %6 GB")
+    return QString("全解像度 %1 GB ＋ 組 %2 個 × %3 GB = %4 GB ＋ 処理パスの作業 %5 GB")
         .arg(full / 1e9, 0, 'f', 2).arg(slotsMade_).arg(one / 1e9, 0, 'f', 3)
-        .arg(one * slotsMade_ / 1e9, 0, 'f', 2).arg(shot / 1e9, 0, 'f', 2).arg(proc / 1e9, 0, 'f', 2);
+        .arg(one * slotsMade_ / 1e9, 0, 'f', 2).arg(proc / 1e9, 0, 'f', 2);
 }
 
 // ファイルを開いた（最初のコマ）: 組の数を決めて足りない分を作る。処理済みのコマは出さない。
@@ -282,7 +281,7 @@ void VideoEngine::releaseFileResources()
     releaseRenders_ = 0;
     releaseFreedBytes_ = 0;
     releaseDeleteMs_ = 0;
-    // 全解像度の画像・画像保存用（大きさはファイルごと。次のファイルの最初のコマで作り直す:
+    // 全解像度の画像（大きさはファイルごと。次のファイルの最初のコマで作り直す:
     //   forceInputReinit_）。読み書きしている CUDA の仕事を終えてから放す
     waitScreenshotSaved();
     const qint64 t0 = mono_now_ns();
@@ -290,12 +289,6 @@ void VideoEngine::releaseFileResources()
     releaseFreedBytes_ += frames_.bytes();
     releaseFrameStore();
     procIsInput_ = true;
-    if (d_cudaScreenshot) {
-        releaseFreedBytes_ += qint64(d_cudaScreenshotPitch) * height_;
-        cudaFree(d_cudaScreenshot);
-        d_cudaScreenshot = nullptr;
-        d_cudaScreenshotPitch = 0;
-    }
     // 裏と空きの組を消す（表は次の sync が外してから: syncFront → continueRelease）
     if (back_.tex.valid()) {
         Slot s = takeBack();
