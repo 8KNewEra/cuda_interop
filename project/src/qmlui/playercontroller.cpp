@@ -2236,6 +2236,10 @@ void PlayerController::start_encode()
             break;
         QCoreApplication::processEvents();
     }
+    // エンコードはここで終わり。エンコーダをすぐ閉じる（次のコマが来るのを待たない。
+    //   キャンセル後に再生が止まるとエンコーダが残り、次の開始で使い回されて不正アクセスになった）。
+    //   完了の通知（encode_finished）は閉じたときに 1 回。もう閉じていれば何もしない
+    engine_->stopEncode();
 }
 
 void PlayerController::encode_error_handler(const QString& error)
@@ -2261,6 +2265,9 @@ void PlayerController::encode_error_handler(const QString& error)
 
 void PlayerController::finished_encode()
 {
+    // エンコード中に設定画面を閉じたら、状態を戻す前にエンコーダを閉じる
+    //   （完了の通知で状態が ENCODE_READY に書かれるので、その後で NOT_ENCODE にする）
+    if (engine_) engine_->stopEncode();
     encode_state = STATE_NOT_ENCODE;
     emit frameChanged();          // エンコード中に止めていた表示をまとめて更新
     emit infoChanged();

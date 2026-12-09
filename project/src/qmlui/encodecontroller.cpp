@@ -57,11 +57,11 @@ void EncodeController::loadFromSettings()
     s.bitrate_basis = (s.bitrate_basis == "total") ? "total" : "stream";
     s.container = oneOf(s.container, {"mp4","mkv","mov"}, "mp4");
     if (!QList<int>{1,15,30,60,120,250,300}.contains(s.gop_size)) s.gop_size = 1;
-    if (!QList<int>{1,2,4,8}.contains(s.encode_tile)) s.encode_tile = 1;
+    if (!tileCountSupported(s.encode_tile)) s.encode_tile = 1;
     s.b_frames = std::clamp(s.b_frames, 0, 7);
     if (!bframe_capable_) s.b_frames = 0;
     s.cq = std::clamp(s.cq, 1, 51);
-    tileSplit(s.encode_tile, s.width_tile, s.height_tile);
+    tileGrid(s.encode_tile, s.width_tile, s.height_tile);
 
     // 保存値は常に 1 本あたり。表示単位へ戻す
     target_ = s.target_bit_rate / 1000000 * unit();
@@ -81,14 +81,6 @@ bool EncodeController::primaryAv1() const
     return false;
 }
 
-void EncodeController::tileSplit(int tiles, int& wt, int& ht)
-{
-    if (tiles == 2)      { wt = 2; ht = 1; }
-    else if (tiles == 4) { wt = 2; ht = 2; }
-    else if (tiles == 8) { wt = 4; ht = 2; }
-    else                 { wt = 1; ht = 1; }
-}
-
 // NVENC の 1 本あたりの上限は 8192（H.264 は 4096）
 // 幅・高さが奇数のときの注記（書き出しは偶数に切り詰める。save_encode）
 QString EncodeController::sizeNote() const
@@ -106,24 +98,18 @@ bool EncodeController::tileAllowed(int tiles) const
     const int W = canvasW(), H = canvasH();
     // 1 タイルの幅・高さが偶数で割り切れること（4:2:0。奇数だと NVENC が偶数に切り上げて書き出し、
     //   余った列が未初期化のまま入る。例: 1366 の 2 分割 = 683 → 1368 幅のファイルになり色がにじむ）
-    if (tiles > 1) {
-        int wt = 1, ht = 1;
-        tileSplit(tiles, wt, ht);
-        if (W % (2 * wt) != 0 || H % (2 * ht) != 0) return false;
-    }
-    switch (tiles) {
-    case 1:  return !(W > 8192 || H > 8192);
-    case 2:  return !(W / 2 > 8192 || H > 8192);
-    case 4:  return !(W / 2 > 8192 || H / 2 > 8192);
-    default: return true;
-    }
+    int wt = 1, ht = 1;
+    if (!tileGrid(tiles, wt, ht)) return false;   // 並びの決まらない本数（cuda_kernels/tile_layout.h）
+    if (tiles > 1 && (W % (2 * wt) != 0 || H % (2 * ht) != 0)) return false;
+    // 1 タイルが NVENC の上限（8192）以内。以前は 8 タイルを調べていなかった（H.264 の 4096 は codecAllowed）
+    return W / wt <= 8192 && H / ht <= 8192;
 }
 
 bool EncodeController::codecAllowed(const QString& c) const
 {
     if (c == "h264_nvenc") {
         int wt = 1, ht = 1;
-        tileSplit(es().encode_tile, wt, ht);
+        tileGrid(es().encode_tile, wt, ht);
         return !(canvasW() / wt > 4096 || canvasH() / ht > 4096);
     }
     if (c == "av1_nvenc")
@@ -161,11 +147,11 @@ void EncodeController::normalize()
     //   それも無ければ（割り切れない解像度）それ未満で一番多いもの、最後は 1
     if (!tileAllowed(s.encode_tile)) {
         int pick = 0;
-        for (int t : {1, 2, 4, 8}) if (t >= s.encode_tile && tileAllowed(t)) { pick = t; break; }
-        if (!pick) for (int t : {8, 4, 2}) if (t < s.encode_tile && tileAllowed(t)) { pick = t; break; }
+        for (int t : {1, 2, 4, 8, 16}) if (t >= s.encode_tile && tileAllowed(t)) { pick = t; break; }
+        if (!pick) for (int t : {16, 8, 4, 2}) if (t < s.encode_tile && tileAllowed(t)) { pick = t; break; }
         s.encode_tile = pick ? pick : 1;
     }
-    tileSplit(s.encode_tile, s.width_tile, s.height_tile);
+    tileGrid(s.encode_tile, s.width_tile, s.height_tile);
 
     // コーデック: H.264 / AV1 が使えないときは HEVC へ
     if (!codecAllowed(s.codec)) s.codec = "hevc_nvenc";
@@ -270,7 +256,7 @@ QVariantList EncodeController::tileOptions() const
 {
     QVariantList l;
     const struct { const char* t; int v; } items[] = {
-        {"1 Tile (通常)", 1}, {"2 Tiles (2 × 1)", 2}, {"4 Tiles (2 × 2)", 4}, {"8 Tiles (4 × 2)", 8} };
+        {"1 Tile (通常)", 1}, {"2 Tiles (2 × 1)", 2}, {"4 Tiles (2 × 2)", 4}, {"8 Tiles (4 × 2)", 8}, {"16 Tiles (4 × 4)", 16} };
     for (const auto& i : items)
         if (tileAllowed(i.v)) l << opt(QString::fromUtf8(i.t), i.v);
     return l;

@@ -504,7 +504,7 @@ static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, bool& aligne
 {
     P010Tiles t = {};
     t.count = Frame.tile_count;
-    t.cols  = std::max(1, cols);   // 横のタイル数（2×1 / 2×2 / 4×2）
+    t.cols  = std::max(1, cols);   // 横のタイル数（tileGrid。2×1 / 2×2 / 4×2 / 4×4）
     t.srcW  = Frame.tile_w;
     t.srcH  = Frame.tile_h;
     t.delta = Frame.packed_delta;
@@ -531,7 +531,9 @@ bool VideoEngine::mergeToSurface(const VideoFrame& Frame, cudaSurfaceObject_t su
     const int srcW = Frame.tile_w;
     const int srcH = Frame.tile_h;
 
-    if (Frame.tile_count == 1 || Frame.tile_count == 2 || Frame.tile_count == 4 || Frame.tile_count == 8) {
+    // 本線は行ごとのカーネル（本数によらない）。下の本数ごとのカーネルは、先頭・pitch が 16 の倍数でないときの保険で
+    //   1 / 2 / 4 / 8 本しか無い（16 本は行ごとのカーネルだけ）
+    if (tileCountSupported(Frame.tile_count)) {
         bool aligned = false, packed = false;
         const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
         if (aligned)
@@ -602,7 +604,7 @@ bool VideoEngine::wantsRgba16(const VideoFrame& Frame) const
 bool VideoEngine::p010ToSurface(const VideoFrame& Frame, cudaSurfaceObject_t surf)
 {
     const int n = Frame.tile_count;
-    if (n != 1 && n != 2 && n != 4 && n != 8) {
+    if (!tileCountSupported(n)) {
         qWarning() << "[VideoEngine] unsupported tile count:" << n;
         return false;
     }
@@ -1633,6 +1635,10 @@ void VideoEngine::encode_mode(int flag)
 {
     encode_state = flag;
 
+    // 前回のエンコーダが残っていたら使い回さない（閉じ忘れ。始める・閉じる側が stopEncode で閉じる）
+    if (flag == STATE_ENCODING && save_encoder != nullptr)
+        qWarning() << "[VideoEngine] 前回のエンコーダが閉じられていない（stopEncode の呼び忘れ）";
+
     if (flag == STATE_ENCODING && save_encoder == nullptr) {
         // save_encode のコンストラクタは VRAM 不足などで例外を投げる
         try {
@@ -1700,6 +1706,11 @@ void VideoEngine::finishEncode()
     encode_FrameCount = 0;
     if (ok) emit encode_finished();
     else    emit encode_error(QStringLiteral("中断: %1（ファイルは不完全）").arg(failMsg));
+}
+
+void VideoEngine::stopEncode()
+{
+    finishEncode();
 }
 
 void VideoEngine::abortEncode(const char* what, cudaError_t err)

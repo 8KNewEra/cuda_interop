@@ -76,6 +76,9 @@ public:
 
     // エンコード状態（GLWidget::encode_mode と同じ）
     void encode_mode(int flag);
+    // エンコードを今すぐ終える（キャンセル・設定画面を閉じたとき）。積んだ分は書き出して閉じ、
+    //   結果は encode_finished / encode_error で知らせる。エンコーダが無ければ何もしない
+    void stopEncode();
 
     // フィルタの ON/OFF・パラメータを変えたら立てる（次の描画で処理パスの値 procParams_ を作り直す）
     bool filter_change_flag = true;

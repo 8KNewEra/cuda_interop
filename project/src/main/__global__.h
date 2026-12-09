@@ -7,6 +7,7 @@
 #include <string>
 #include <map>
 #include <cuda_runtime.h>
+#include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
 #include <atomic>
 #include <memory>
 #include <chrono>
@@ -436,7 +437,7 @@ struct PendingExpand {
 
 //デコードフレーム
 struct VideoFrame {
-    static const int MAX_TILES = 8;
+    static const int MAX_TILES = kMaxTiles;   // cuda_kernels/tile_layout.h
 
     //映像の受け渡し形式
     int src_mode = SRC_NONE;
@@ -444,7 +445,7 @@ struct VideoFrame {
     // --- SRC_NV12_TILE のとき使用 ---
     //   NVDEC が出力した NV12 タイルを直接指す（コピーしない）
     //   有効期間はデコード側のリング（vd[i].hw_frames）が一周するまで
-    int      tile_count = 0;                  // 1 / 2 / 4 / 8
+    int      tile_count = 0;                  // 1 / 2 / 4 / 8 / 16（tileGrid）
     int      tile_w     = 0;                  // 1タイルの幅  (= VideoInfo.width)
     int      tile_h     = 0;                  // 1タイルの高さ(= VideoInfo.height)
     uint8_t* d_y     [MAX_TILES] = {};

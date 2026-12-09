@@ -303,8 +303,8 @@ void save_encode::init(int h,int w,bool srcRgba16_,bool srcTopDown) {
         fmt_ctx = open_fmt(encodeSettings.encode_path);
 
     // ② Encoder / Stream を複数作る
-    //   タイルは 8 まで（NV12Tiles の配列）。GPU の割り当て（tile_gpu_map）はタイル数ぶん要る（開始時に作る）
-    if (encodeSettings.encode_tile < 1 || encodeSettings.encode_tile > 8 ||
+    //   タイルの本数と並びは cuda_kernels/tile_layout.h（NV12Tiles の配列も kMaxTiles）。GPU の割り当て（tile_gpu_map）はタイル数ぶん要る（開始時に作る）
+    if (!tileCountSupported(encodeSettings.encode_tile) ||
         (int)encodeSettings.tile_gpu_map.size() < encodeSettings.encode_tile)
         throw_text(QStringLiteral("タイル数か GPU の割り当てが不正"));
     if (encodeSettings.encode_tile > 1 &&
@@ -1125,7 +1125,9 @@ NV12Tiles save_encode::encodeRowsTiles(int slot)
     t.cols  = (t.count == 1) ? 1 : encodeSettings.width_tile;
     t.outW  = (t.count == 1) ? width_  : width_  / encodeSettings.width_tile;
     t.outH  = (t.count == 1) ? height_ : height_ / encodeSettings.height_tile;
-    for (int i = 0; i < t.count && i < 8; i++) {
+    // 全タイルに書き込み先を入れる（入れ損ねたタイルはカーネルが空の先へ書いて不正アクセスになる）。
+    //   本数はコンストラクタで tileCountSupported を確かめ済み（kMaxTiles 以下）
+    for (int i = 0; i < t.count; i++) {
         VideoEncoder& e = *ve[i];
         if (e.codec) {
             cudaEvent_t reuse = nullptr;

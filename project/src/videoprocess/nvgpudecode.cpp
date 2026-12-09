@@ -184,6 +184,13 @@ bool nvgpudecode::initialized_ffmpeg()
         Error_String = "No video streams found";
         return false;
     }
+    // タイル分割の動画は 1 / 2 / 4 / 8 / 16 本（cuda_kernels/tile_layout.h）。ほかの本数は並びが決まらないので開かない
+    //   （以前は 1×1 として開き、タイル数とずれた画像になっていた）
+    if (!tileCountSupported(int(video_stream_indices.size()))) {
+        Error_String = QString("映像ストリームが %1 本あります（タイル分割として扱えるのは 1 / 2 / 4 / 8 / 16 本）")
+                           .arg(video_stream_indices.size());
+        return false;
+    }
 
     // ------------------------
     // ビット深度取得
@@ -337,22 +344,14 @@ bool nvgpudecode::initialized_ffmpeg()
     // ------------------------
     // デコードモード設定
     // ------------------------
-    if (vd.size() == 2) {
-        VideoInfo.decode_mode = "Tiled Multi-Stream:stream_x2(tile:2×1)\n";
-        VideoInfo.width_scale = 2;
-        VideoInfo.height_scale = 1;
-    } else if (vd.size() == 4) {
-        VideoInfo.decode_mode = "Tiled Multi-Stream:stream_x4(tile:2×2)\n";
-        VideoInfo.width_scale = 2;
-        VideoInfo.height_scale = 2;
-    } else if (vd.size() == 8) {
-        VideoInfo.decode_mode = "Tiled Multi-Stream:stream_x8(tile:4×2)\n";
-        VideoInfo.width_scale = 4;
-        VideoInfo.height_scale = 2;
-    } else {
-        VideoInfo.decode_mode = "Tiled Multi-Stream:stream_x1(tile:1)\n";
-        VideoInfo.width_scale = 1;
-        VideoInfo.height_scale = 1;
+    {
+        int cols = 1, rows = 1;
+        tileGrid(int(vd.size()), cols, rows);   // 本数は開くときに確かめた
+        VideoInfo.width_scale  = cols;
+        VideoInfo.height_scale = rows;
+        VideoInfo.decode_mode  = vd.size() > 1
+            ? QString("Tiled Multi-Stream:stream_x%1(tile:%2×%3)\n").arg(vd.size()).arg(cols).arg(rows)
+            : QStringLiteral("Tiled Multi-Stream:stream_x1(tile:1)\n");
     }
 
     // GPU ごとの NVDEC の基数と、割り振りの表示（"Decode GPU: 0×3 + 1×1"。複数 GPU のときだけ）

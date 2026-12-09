@@ -268,7 +268,6 @@ private:
     bool codecAllowed(const QString& c) const;
     bool bframeAllowed(int bf) const;
     bool tuneAllowed(const QString& t) const;
-    static void tileSplit(int tiles, int& wt, int& ht);
 
     // 表示中のビットレート（Mbps）。"total" のときはファイル全体の合計
     //   EncodeSettings へは start() で 1 本あたりに割り戻して入れる

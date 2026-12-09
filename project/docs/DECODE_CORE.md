@@ -90,8 +90,11 @@ classDiagram
 | それ以外で拡張子 `.avi` | `avidecode` |
 | その他 | 「非対応の動画です」 |
 
-- タイル分割の動画 = 1 ファイルに映像ストリームが 2 / 4 / 8 本（2×1 / 2×2 / 4×2。左上から行ごとの順）。NVDEC 経路だけが扱う。
-  1 本の大きさが上の上限以下なら、全体は 16K（15360×8640 = 3840×4320 × 4×2）でもよい。
+- タイル分割の動画 = 1 ファイルに映像ストリームが 2 / 4 / 8 / 16 本（2×1 / 2×2 / 4×2 / 4×4。左上から行ごとの順）。NVDEC 経路だけが扱う。
+  本数の上限と並びは `cuda_kernels/tile_layout.h`（`kMaxTiles` / `tileGrid`）の 1 か所で決め、デコード・変換・書き出し・UI が同じものを見る。
+  ほかの本数（3 本など）は並びが決まらないので開かない（以前は 1×1 として開き、ずれた画像になっていた。2026-12-09）。
+  1 本の大きさが上の上限以下なら、全体は 16K（15360×8640 = 3840×4320 × 4×2）・32K（30720×17280 = 7680×4320 × 4×4）でもよい。
+  上限は 4×4 × 8192 = 32768×32768。
 
 ### 3.2 ループとハンドシェイク
 
@@ -305,7 +308,7 @@ flowchart TD
 
 | 入力 | 8bit 経路（RGBA8） | 10bit 経路（RGBA16） |
 |---|---|---|
-| NVDEC NV12 / P010（1・2・4・8 タイル、マルチ GPU・圧縮も） | `decode_rows_nv12_to_rgba8`（`decode_8bit.cu`） | `decode_rows_p010_to_rgba16`（`decode_10bit.cu`） |
+| NVDEC NV12 / P010（1・2・4・8・16 タイル、マルチ GPU・圧縮も） | `decode_rows_nv12_to_rgba8`（`decode_8bit.cu`） | `decode_rows_p010_to_rgba16`（`decode_10bit.cu`） |
 | 　同、先頭・pitch が 16 の倍数でないとき（予備） | `nv12x*_to_rgba_merge_surf` / `NV12_to_RGBA_8bit_surf` | `p010_tiles_to_rgba16_surf` |
 | `YUV420P_8` | `yuv420p_to_RGBA_8bit_surf` | — |
 | `YUV420P_10` | `yuv420p_to_RGBA_10bit_surf`（8bit に落とす。Widgets 版） | `yuv420p10_to_rgba16_surf` |
