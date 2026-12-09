@@ -266,6 +266,12 @@ private:
     int  rawCanvasH() const { return VideoInfo.height * VideoInfo.height_scale; }
     int  canvasW() const { return rawCanvasW() & ~1; }
     int  canvasH() const { return rawCanvasH() & ~1; }
+    // 1 タイルの大きさ（書き出す大きさをタイルの並びで割ったもの）と、エンコーダのリングの段数（save_encode と同じ式）
+    int  tileW() const { return canvasW() / std::max(1, es().width_tile); }
+    int  tileH() const { return canvasH() / std::max(1, es().height_tile); }
+    int  encodeRing() const;
+    static const GPUInfo* findGpu(int deviceId);   // g_GPUInfo から（無ければ nullptr）
+    void refuseStart(const QString& why);          // 始めない理由を status_ に出す（start の前の確かめ）
     bool tileAllowed(int tiles) const;
     bool codecAllowed(const QString& c) const;
     bool bframeAllowed(int bf) const;
@@ -276,8 +282,8 @@ private:
     int target_ = 100;
     int max_    = 1000;
 
-    bool bframe_capable_ = true;
-    bool src_high_bit_ = false;     // 素材が 10bit 経路（10bit 出力を選べる条件の 1 つ）   // CC 7.5 以上（Turing 以降）
+    bool bframe_capable_ = true;    // B フレームを使える GPU（CC 7.5 以上 = Turing 以降）
+    bool src_high_bit_ = false;     // 素材が 10bit 経路（10bit 出力を選べる条件の 1 つ）
     bool encoding_ = false;
     bool canceled_ = false;
     bool finished_ok_ = false;

@@ -1,5 +1,5 @@
 #include "src/videoprocess/save_encode.h"
-#include "qdebug.h"
+#include <QDebug>
 #include <cmath>
 
 // ======================================================================
@@ -76,11 +76,9 @@ struct MmcssScope
 // ==============================================================
 namespace {
 
-// UI 側が指定しうる B-frame の絶対上限
+// UI 側が指定しうる B-frame の絶対上限（nvenc_max_bframes / nvenc_surface_estimate / encode_ring_size は
+//   設定画面の VRAM の見積もりと共有するので __global__.h）
 const int kMaxBFrames = 7;
-
-// ★ nvenc_max_bframes() / nvenc_surface_estimate() / encode_ring_size() は
-//   __global__.h へ移した。設定画面が同じ式で VRAM を見積もるため。
 
 bool frame_is_unreferenced(const AVFrame* f)
 {
@@ -346,7 +344,7 @@ void save_encode::init(int h,int w,bool srcRgba16_,bool srcTopDown) {
         if (ret < 0) throw_text(QStringLiteral("GPU %1 を開けません（%2）").arg(dev).arg(av_err_text(ret)));
 
         initialized_ffmpeg_hardware_context(i);   // ここで hw_frames.resize() される
-        initialized_ffmpeg_codec_context(i,encodeSettings.encode_tile);
+        initialized_ffmpeg_codec_context(i);
 
         // ★ stream 作成だけ
         ve[i]->stream = avformat_new_stream(ve[i]->fmt, nullptr);
@@ -377,23 +375,16 @@ void save_encode::init(int h,int w,bool srcRgba16_,bool srcTopDown) {
 
         //event作成（ready は記録するストリームの GPU に作る。transfer_remote なら別 GPU の rst）
         //  cudaEventBlockingSync は効果が無かったので付けない（スピン待ちのまま）
-        if (ve[i]->remoteXfer) cudaSetDevice(dev);
-        cudaError_t evErr = cudaSuccess;
-        for(int j=0;j<encodeRingSize && evErr==cudaSuccess;j++){
-            evErr = cudaEventCreateWithFlags(
-                &ve[i]->hw_frames[j].ready,
-                cudaEventDisableTiming
-                );
-        }
-        cudaSetDevice(g_openglDeviceID);
+        cudaError_t evErr = ve[i]->remoteXfer ? cudaSetDevice(dev) : cudaSuccess;
+        for (int j = 0; j < encodeRingSize && evErr == cudaSuccess; j++)
+            evErr = cudaEventCreateWithFlags(&ve[i]->hw_frames[j].ready, cudaEventDisableTiming);
+        const cudaError_t backErr = cudaSetDevice(g_openglDeviceID);
         cuda_check(evErr, "CUDA イベントの作成");
+        cuda_check(backErr, "GPU の選択");
 
         // ★ パイプライン用の初期化
         ve[i]->pkt = av_packet_alloc();
         if (!ve[i]->pkt) throw_text(QStringLiteral("メモリ不足（パケット）"));
-        ve[i]->ring_capacity = encodeRingSize;
-        ve[i]->submitted = 0;
-        ve[i]->completed = 0;
     }
 
     //音声エンコーダー作成
@@ -641,7 +632,7 @@ void save_encode::release_all(bool finalize)
 }
 
 //コーデックコンテキスト初期化
-void save_encode::initialized_ffmpeg_codec_context(int i,int max_split){
+void save_encode::initialized_ffmpeg_codec_context(int i){
     //エンコーダの取得とコンテキスト作成
     const AVCodec* codec = avcodec_find_encoder_by_name(encodeSettings.codec.toUtf8().constData());
     if (!codec) throw_text(QStringLiteral("エンコーダ %1 がありません").arg(encodeSettings.codec));
@@ -649,22 +640,16 @@ void save_encode::initialized_ffmpeg_codec_context(int i,int max_split){
     ve[i]->codec_ctx = avcodec_alloc_context3(codec);
     if (!ve[i]->codec_ctx) throw_text(QStringLiteral("メモリ不足（エンコーダ）"));
 
-    //これは codec_ctx->pix_fmt に設定するものです
+    // codec_ctx->pix_fmt: NVENC が hw_frames_ctx で受け取る形式（AV_PIX_FMT_CUDA）
     enum AVPixelFormat hw_pix_fmt = AV_PIX_FMT_NONE;
-    for (int k = 0; ; k++) {                     // ★ 引数 i のシャドーイングを解消
-        const AVCodecHWConfig *config = avcodec_get_hw_config(codec, k);
-        if (!config) {
-            fprintf(stderr, "Encoder %s does not support any hardware config.\n", codec->name);
-            break;
-        }
-        if (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_FRAMES_CTX ) {
-            hw_pix_fmt = config->pix_fmt; // この config->pix_fmt が NVENC が実際に期待するフォーマットです
+    for (int k = 0; const AVCodecHWConfig* config = avcodec_get_hw_config(codec, k); k++) {
+        if (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_FRAMES_CTX) {
+            hw_pix_fmt = config->pix_fmt;
             break;
         }
     }
-    if (hw_pix_fmt == AV_PIX_FMT_NONE) {
-        fprintf(stderr, "No suitable hardware pixel format found for encoder %s.\n", codec->name);
-    }
+    if (hw_pix_fmt == AV_PIX_FMT_NONE)
+        throw_text(QStringLiteral("エンコーダ %1 が GPU のフレームを受け取れません").arg(encodeSettings.codec));
 
     //メタデータ設定
     ve[i]->codec_ctx->width = width_/encodeSettings.width_tile;
@@ -767,12 +752,10 @@ void save_encode::initialized_ffmpeg_codec_context(int i,int max_split){
     }
 
     // 1pass / 2pass 切り替え
-    qDebug()<<encodeSettings.pass_mode;
     if (encodeSettings.pass_mode == "2pass-quarter-res") {
         av_dict_set_int(&opts, "multipass", 1, 0);
     } else if (encodeSettings.pass_mode == "2pass-full-res") {
         av_dict_set_int(&opts, "multipass", 2, 0);
-        qDebug()<<"full";
     } else {
         av_dict_set_int(&opts, "multipass", 0, 0);
     }
@@ -996,11 +979,11 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
     }
 
     // ==========================================================
-    // 1) primary GPUの場合、hw_frameを直接書き込み先にする
+    // 1) 表示用 GPU のタイルは NVENC の入力フレームを直接書き込み先にする
     // ==========================================================
     for (int i = 0; i < (int)ve.size(); i++)
     {
-        if (encodeSettings.tile_gpu_map[i] == g_openglDeviceID)
+        if (ve[i]->dev == g_openglDeviceID)
         {
             AVFrame* out = ve[i]->hw_frames[slot].frame;
             ve[i]->hw_frames[slot].d_y      = out->data[0];
@@ -1039,15 +1022,8 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
     }
 
     // ==========================================================
-    // 3) ★ 変換完了を「イベントで記録するだけ」。CPUは待たない。
-    //
-    //    以前はここで cudaEventSynchronize していたが、その理由は
-    //      ・texture object を破棄する前に完了させる
-    //      ・別ストリーム(ve[i]->st)のコピーに変換結果を見せる
-    //    の2つだった。前者は呼び出し側のキャッシュ化で不要になり、
-    //    後者は下の cudaStreamWaitEvent で GPU 側に移した。
-    //
-    //    これで convert(N+1) が copy(N) / encode(N) と本当に重なる。
+    // 3) ★ 変換完了を「イベントで記録するだけ」。CPU は待たない
+    //    （各タイルのストリームは下の cudaStreamWaitEvent で GPU 側で待つ。convert(N+1) が copy(N) / encode(N) と重なる）
     // ==========================================================
     ck(cudaEventRecord(ev, st), "変換の完了の記録");
 
@@ -1069,7 +1045,7 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
         // 変換が終わるまでこのストリームを進ませない
         ck(cudaStreamWaitEvent(ve[i]->st, ev, 0), "変換の完了待ち");
 
-        if (encodeSettings.tile_gpu_map[i] == g_openglDeviceID)
+        if (ve[i]->dev == g_openglDeviceID)
         {
             // 変換結果が直接 hw_frame に入っているのでコピー不要。
             // 直前の wait があるので、この ready は変換完了後に発火する。
@@ -1481,13 +1457,7 @@ void save_encode::drain_video_encoder(VideoEncoder& enc)
 //     1) ワーカーがこの slot を送出済み
 //        （= cudaEventSynchronize(ready) を抜けて send_frame を終えた）
 //     2) NVENC がこの AVFrame の参照を離した（ref_count == 1）
-//
-//   旧実装の occupied = submitted - completed は
-//     ・出力パケット順 == 入力フレーム順
-//     ・1フレーム = 1パケット
-//   を仮定しており、B-frame や複数パケットで崩れると
-//   「まだ読まれている面」を空きと誤判定して上書きしていた。
-//   上の2条件はどちらの仮定も必要としない。
+//   出力パケットの順・1 フレーム = 1 パケットを仮定しないので、B フレームや複数パケットでも崩れない
 // ==============================================================
 void save_encode::wait_slot_free(VideoEncoder& enc, int slot)
 {
@@ -1518,7 +1488,7 @@ void save_encode::wait_slot_free(VideoEncoder& enc, int slot)
                    << " b_frames ="  << b_frames_
                    << " async ="     << async_depth_
                    << " surfaces ="  << nvenc_surfaces_
-                   << " ring ="      << enc.ring_capacity
+                   << " ring ="      << encodeRingSize
                    << " submitted =" << (qulonglong)enc.submitted
                    << " completed =" << (qulonglong)enc.completed;
 
@@ -1735,16 +1705,10 @@ void save_encode::audio_loop()
             audioQueue.pop();
         }
 
-        {
-            std::lock_guard<std::mutex> lock(audioEncMutex);
-            encode_audio(job);
-        }
+        encode_audio(job);   // 音声エンコーダを触るのはこのスレッドだけ
     }
 
-    {
-        std::lock_guard<std::mutex> lock(audioEncMutex);
-        audio_flush();
-    }
+    audio_flush();
 }
 
 //音声エンコード終了処理（途中で失敗していたら何もしない。映像側の close が結果を返す）

@@ -83,7 +83,6 @@ bool EncodeController::primaryAv1() const
     return false;
 }
 
-// NVENC の 1 本あたりの上限は 8192（H.264 は 4096）
 // 幅・高さが奇数のときの注記（書き出しは偶数に切り詰める。save_encode）
 QString EncodeController::sizeNote() const
 {
@@ -103,7 +102,7 @@ bool EncodeController::tileAllowed(int tiles) const
     int wt = 1, ht = 1;
     if (!tileGrid(tiles, wt, ht)) return false;   // 並びの決まらない本数（cuda_kernels/tile_layout.h）
     if (tiles > 1 && (W % (2 * wt) != 0 || H % (2 * ht) != 0)) return false;
-    // 1 タイルが NVENC の上限（8192）以内。以前は 8 タイルを調べていなかった（H.264 の 4096 は codecAllowed）
+    // 1 タイルが NVENC の上限（8192）以内（H.264 の 4096 は codecAllowed）
     return W / wt <= 8192 && H / ht <= 8192;
 }
 
@@ -487,18 +486,20 @@ QString EncodeController::rateInfoMax() const
     return showMax() ? rateLine("最大", max_, unit(), std::max(1, es().encode_tile)) : QString();
 }
 
-// 式は __global__.h（save_encode と共有。表示と実体をずらさない）
-QString EncodeController::vramInfo() const
+// エンコーダのリングの段数（式は __global__.h。save_encode と共有して、表示・見積もりと実体をずらさない）
+int EncodeController::encodeRing() const
 {
     const EncodeSettings& s = es();
-    const int tiles = std::max(1, s.encode_tile);
-    const int bf   = std::clamp(std::min(s.b_frames, nvenc_max_bframes(s.codec)), 0, 7);
-    const int ring = encode_ring_size(bf);
-    const int tw   = canvasW() / std::max(1, s.width_tile);
-    const int th   = canvasH() / std::max(1, s.height_tile);
-    const int mb   = encode_pool_mb(tw, th, ring, tiles, out10() ? 2 : 1);   // P010 は 1 サンプル 2 バイト
+    return encode_ring_size(std::clamp(std::min(s.b_frames, nvenc_max_bframes(s.codec)), 0, 7));
+}
+
+QString EncodeController::vramInfo() const
+{
+    const int tiles = std::max(1, es().encode_tile);
+    const int ring  = encodeRing();
+    const int mb    = encode_pool_mb(tileW(), tileH(), ring, tiles, out10() ? 2 : 1);   // P010 は 1 サンプル 2 バイト
     return QString("想定使用 VRAM %1 MB   (%2 x %3 x %4 面 x %5 タイル)")
-        .arg(mb).arg(tw).arg(th).arg(ring + 4).arg(tiles);
+        .arg(mb).arg(tileW()).arg(tileH()).arg(ring + 4).arg(tiles);
 }
 
 // 始める前の VRAM の見積もり（GPU ごと）。save_encode が確保するもののうち大きいものを数える:
@@ -520,12 +521,9 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap) const
     constexpr int    kNvencFrames   = 10;      // NVENC の中の分（エンコーダ 1 本あたり、面の数。実測）
     constexpr double kGpuFixedBytes = 1.6e9;   // エンコーダを置く GPU ごとの決まった分（実測）
     constexpr int    kSendFrames    = 5;       // 別 GPU へ送るタイル 1 本の表示用 GPU 側（圧縮あり。面の数。実測）
-    const EncodeSettings& s = es();
-    const int bf    = std::clamp(std::min(s.b_frames, nvenc_max_bframes(s.codec)), 0, 7);
-    const int ring  = encode_ring_size(bf);
-    const double F  = double(canvasW() / std::max(1, s.width_tile)) * double(canvasH() / std::max(1, s.height_tile))
-                    * 1.5 * (out10() ? 2 : 1);   // 1 面（NV12 / P010）
-    const bool comp = s.xfer_codec != "none";
+    const int    ring = encodeRing();
+    const double F    = double(tileW()) * double(tileH()) * 1.5 * (out10() ? 2 : 1);   // 1 面（NV12 / P010）
+    const bool   comp = es().xfer_codec != "none";
 
     std::map<int, double> need;   // CUDA のデバイス → バイト
     for (int dev : tileGpuMap) {
@@ -564,11 +562,9 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap) const
 QString EncodeController::summary() const
 {
     const EncodeSettings& s = es();
-    const int tw = canvasW() / std::max(1, s.width_tile);
-    const int th = canvasH() / std::max(1, s.height_tile);
     return QString("%1×%2 · %3fps  →  %4 · %5bit · %6 タイル · %7×%8/本")
         .arg(canvasW()).arg(canvasH()).arg(VideoInfo.fps)
-        .arg(s.codec).arg(out10() ? 10 : 8).arg(s.encode_tile).arg(tw).arg(th);
+        .arg(s.codec).arg(out10() ? 10 : 8).arg(s.encode_tile).arg(tileW()).arg(tileH());
 }
 
 // ==============================================================
@@ -699,13 +695,18 @@ static QString displayGpuName(QString name)
     return name;
 }
 
+const GPUInfo* EncodeController::findGpu(int deviceId)
+{
+    for (const auto& g : g_GPUInfo) if (g.deviceID == deviceId) return &g;
+    return nullptr;
+}
+
 QVariantList EncodeController::gpuStats() const
 {
     QVariantList list;
     for (const auto& [id, tiles] : gpu_tiles_) {
         (void)tiles;
-        const GPUInfo* g = nullptr;
-        for (const auto& x : g_GPUInfo) if (x.deviceID == id) { g = &x; break; }
+        const GPUInfo* g = findGpu(id);
         if (!g) continue;   // gpus() と同じ条件で飛ばす → 並びが一致する
         QVariantMap m;
         m["id"]       = id;
@@ -725,8 +726,7 @@ QVariantList EncodeController::gpus() const
     QVariantList list;
     const int totalTiles = std::max(1, es().encode_tile);
     for (const auto& [id, tiles] : gpu_tiles_) {
-        const GPUInfo* g = nullptr;
-        for (const auto& x : g_GPUInfo) if (x.deviceID == id) { g = &x; break; }
+        const GPUInfo* g = findGpu(id);
         if (!g) continue;
 
         QVariantMap m;
@@ -814,6 +814,13 @@ void EncodeController::setProgress(int value)
     emit progressChanged();
 }
 
+void EncodeController::refuseStart(const QString& why)
+{
+    status_ = why;
+    finished_ok_ = false;
+    emit stateChanged();
+}
+
 void EncodeController::start()
 {
     if (encoding_) return;
@@ -832,9 +839,7 @@ void EncodeController::start()
 
     // 保存先フォルダがあるか
     if (!QDir(QFileInfo(s.encode_path).absolutePath()).exists()) {
-        status_ = "保存先のフォルダがありません";
-        finished_ok_ = false;
-        emit stateChanged();
+        refuseStart("保存先のフォルダがありません");
         return;
     }
     // 空き容量の見込み（CBR / VBR は目標ビットレート × 本数 × 長さ。CQ / CQP は中身次第なので見ない）
@@ -845,10 +850,8 @@ void EncodeController::start()
         QStorageInfo si(QFileInfo(s.encode_path).absolutePath());
         si.refresh();
         if (si.isValid() && si.bytesAvailable() >= 0 && need > double(si.bytesAvailable())) {
-            status_ = QString("空き容量不足の見込み（必要 %1 GB / 空き %2 GB）")
-                          .arg(need / 1e9, 0, 'f', 1).arg(si.bytesAvailable() / 1e9, 0, 'f', 1);
-            finished_ok_ = false;
-            emit stateChanged();
+            refuseStart(QString("空き容量不足の見込み（必要 %1 GB / 空き %2 GB）")
+                            .arg(need / 1e9, 0, 'f', 1).arg(si.bytesAvailable() / 1e9, 0, 'f', 1));
             return;
         }
     }
@@ -861,9 +864,7 @@ void EncodeController::start()
     // VRAM が足りなければ始めない（途中の確保の失敗で止まるより先に、どの GPU が足りないかを出す）
     const QString vram = vramShortage(s.tile_gpu_map);
     if (!vram.isEmpty()) {
-        status_ = vram;
-        finished_ok_ = false;
-        emit stateChanged();
+        refuseStart(vram);
         return;
     }
 

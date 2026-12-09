@@ -24,14 +24,24 @@ protected:
     void get_multidecode_image();
     void high_res_seek_frame(int targetFrameNo,bool heavy_UI_flag)override;
 
-    // ★ 旧 CUDA_RGBA_to_merge()
-    //   NVDEC が出力した NV12 タイルのポインタを VideoFrame に載せて
-    //   GUI スレッドへ渡すだけ。NV12→RGBA 結合は GUI スレッドが
-    //   全解像度の画像へ直接書き込む形で行う（Qt Quick 版は VideoEngine::upload、Widgets 版は GLWidget）。
-    //
-    //   got : 今回のラウンドで各タイルがフレームを取れたか。
-    //         1 タイルでも取れていなければ中身が null なので、
-    //         新しい Frame は作らず前回の Frame を再送する。
+    // ---- 開く（initialized_ffmpeg の中身）----
+    bool create_display_device(bool& ctxShared);              // 表示用 GPU の FFmpeg デバイスコンテキスト（primary context）
+    bool open_tile_decoder(int i, int streamIndex, int gpu);  // タイル i のデコーダ（vd に足す）
+    void describe_tile_layout(AVCodecID codec);               // タイルの並び・GPU ごとの NVDEC の基数と割り振りの表示
+    bool init_ready_events(bool ctxShared);                   // decode_ready / consumed のイベント
+
+    // ---- 1 コマの下ごしらえ（単一・マルチ共通）----
+    bool prepare_next_frame();      // シーク・逆再生の flush と範囲の端。false = 端で high_res_seek_frame が送った
+    void flush_decoders();          // 映像・音声のデコーダを flush して保留パケットも捨てる
+    void send_eof(int i);           // 終端: デコーダの残りを出させる
+    bool decode_single_packet();    // 1 本（タイル分割なし）: packet を送ってコマを受け取る
+    bool collect_tile_frames(std::vector<bool>& got, std::vector<int64_t>& pts, int& got_count);   // 各タイルから 1 枚。true = 終端
+    int64_t half_frame_pts() const { return VideoInfo.pts_per_frame > 1.0 ? int64_t(VideoInfo.pts_per_frame / 2.0) : 0; }   // タイル間の pts の許容差
+
+    // デコード結果の引き渡し: NVDEC が出力したタイル（NV12 / P010）のポインタを VideoFrame に載せて GUI スレッドへ渡す
+    //   （RGBA への変換は GUI スレッドが全解像度の画像へ直接書く。Qt Quick 版は VideoEngine::upload、Widgets 版は GLWidget）。
+    //   got: 今回のラウンドで各タイルがフレームを取れたか。1 タイルでも取れていなければ中身が null なので、
+    //        新しい Frame は作らず前回の Frame を再送する
     void publish_decode_frame(const std::vector<bool>* got = nullptr);
 
     void high_res_seek_frame_single(int FrameNo);

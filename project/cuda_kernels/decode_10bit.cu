@@ -4,7 +4,7 @@
 //   10bit 以上の素材のときだけ使う（8bit 素材は decode_8bit.cu の RGBA8 経路）。
 //   切り替えは VideoEngine::upload が素材ごとに自動で行う。
 //
-//   前半: NVDEC の P010（10bit を 16bit の上位に詰めた NV12 形式）。タイル分割 x1 / x2 / x4 / x8 は
+//   前半: NVDEC の P010（10bit を 16bit の上位に詰めた NV12 形式）。タイル分割（1〜16 本。tile_layout.h）は
 //         1 本のカーネルで扱う（タイルは左上から行ごとの順。列数 cols で位置を決める）。
 //         本線は行ごとのカーネル（decode_rows_p010_to_rgba16_kernel、decode_rows.cuh。圧縮転送の詰めたタイルも読む）、
 //         画素ごとの p010_tiles_to_rgba16_surf_kernel は先頭・pitch が 16 の倍数でないときの予備
@@ -48,7 +48,7 @@ __device__ __forceinline__ void yuv10_to_rgb(int Y10, int U10, int V10, float& R
 }
 
 // ##############################################################
-// NVDEC の P010（タイル分割 x1 / x2 / x4 / x8 共通）
+// NVDEC の P010（画素ごと。先頭・pitch が 16 の倍数でないときの予備。8bit の nv12_tiles_to_rgba8_surf_kernel と対）
 // ##############################################################
 extern "C"
 __global__ void p010_tiles_to_rgba16_surf_kernel(
@@ -78,7 +78,7 @@ __global__ void p010_tiles_to_rgba16_surf_kernel(
 }
 
 // ##############################################################
-// NVDEC の P010 タイル → RGBA16（10bit の NVDEC 経路の本線。タイル分割 x1 / x2 / x4 / x8 共通）
+// NVDEC の P010 タイル → RGBA16（10bit の NVDEC 経路の本線。タイルの本数によらない）
 //   行ごとの共通部（decode_rows.cuh）で読み、圧縮転送の詰めたタイルは差分を戻しながら変換する
 // ##############################################################
 namespace {

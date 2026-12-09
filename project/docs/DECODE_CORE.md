@@ -40,8 +40,7 @@ classDiagram
     class audio_decode
     class VideoEngine {
         upload(VideoFrame)
-        mergeToSurface()
-        p010ToSurface()
+        nvdecTilesToSurface()
         yuvToSurface()
     }
     class CUDA_ImageProcess
@@ -75,7 +74,7 @@ classDiagram
 | `src/videoprocess/yuv_plane_ring.h` | CPU デコード系の GPU 上のプレーン（3 面のリング） |
 | `src/videoprocess/audio_decode.*` | 再生の音声（別スレッド） |
 | `src/videoprocess/decode_gpu_map.h` / `xfer_codec.*` | マルチ GPU のタイル割り振り / 圧縮転送（8 節） |
-| `src/qmlui/videoengine.cpp` | `upload`（変換の選択）、`mergeToSurface` / `p010ToSurface` / `yuvToSurface` |
+| `src/qmlui/videoengine.cpp` | `upload`（変換の選択）、`nvdecTilesToSurface`（NVDEC のタイル。8bit / 10bit）/ `yuvToSurface`（CPU デコード） |
 | `cuda_kernels/decode_8bit.cu` / `decode_10bit.cu` / `decode_rows.cuh` | 変換カーネル（5 節） |
 | `src/main/__global__.h` | `VideoFrame`（受け渡し）、`DecodeInfo`（`VideoInfo`。大きさ・ビット深度・タイル構成） |
 
@@ -185,6 +184,9 @@ sequenceDiagram
 - 表示のペースの最中は、受け取りの返事を待ち行列から出したときに 1 枚ずつ返す（`receve_decode_flag`。リングの勘定は変わらない）。
 - 出せる速さより速い再生では、どのみち出ないコマをデコーダが送らずに捨てる（`can_skip_for_display`。`CUDA_VIEWER_DECODE_SKIP=0` で使わない）。
   判断の式と経緯は `RENDER_CORE.md` 2.3。
+  ★ 捨てたコマではリングを回さない（次のデコードは同じ枠へ書く）。捨てるたびに回すと、GUI が vblank を待って持っている
+  コマ（未受け取り）の枠まで一周して上書きする。60Hz・重い画像処理（1 コマ約 33ms）で 1 秒に約 190 コマ捨てたとき、
+  表示用 GPU でデコードしたタイルだけ新しいコマになって絵が割れた（別 GPU のタイルは捨てたコマを転送しないので古いまま）。
 
 ### 3.7 ファイルの切り替え（前のデコーダの片付けを GUI スレッドで待たない）
 
@@ -242,7 +244,7 @@ flowchart TD
     A --> YP
     Q -- はい --> N{映像ストリーム数}
     N -- 1 --> S[get_singledecode_image]
-    N -- 2/4/8 --> M[get_multidecode_image<br/>タイル間の pts 整列]
+    N -- 2/4/8/16 --> M[get_multidecode_image<br/>タイル間の pts 整列]
     S --> PUB[publish_decode_frame]
     M --> PUB
     PUB --> G{タイルの GPU}
@@ -281,6 +283,8 @@ flowchart TD
 - cuvid は出力コピーを積むだけで戻るので、完了は `decode_ready` イベントで GUI に待たせる（`VideoEngine::upload` が `cudaStreamWaitEvent`）。
 - 受信は `receive_into_slot`（`tmp_frame` へ受けて成功時だけリングへ移す。失敗でリングのコマを壊さない）。
 - 1 タイルの動画は常に表示用 GPU でデコードする（マルチ GPU の重みは効かない）。
+- パケットの投入は `decode_single_packet`（再生・シーク共通）。EAGAIN（出力が満杯）なら 1 枚受け取ってから同じパケットを送り直す
+  （受け取れたときも送り直す。以前は受け取れたらそのパケットを捨てていて、そのぶんコマが欠けた）。
 
 ### 4.4 NVDEC マルチタイル・1 GPU（get_multidecode_image）
 
@@ -290,6 +294,18 @@ flowchart TD
   （`check_tile_pts_mismatch`、連続 8 回で諦めて通す）。
 - `publish_decode_frame` で全タイルのポインタを `Frame` に載せる（`tile_count`、`tile_w / tile_h` = 1 本の大きさ）。
   画面の大きさは `VideoInfo.width × width_scale` × `height × height_scale`。
+- 各タイルから 1 枚ずつ取り出すのは `collect_tile_frames`（再生・シーク共通。まだ取れていないタイルにだけ投入し、
+  読み足しの回数 `kLoopGuard` で打ち切る）。
+
+### 4.6 nvgpudecode の関数の分け方（2026-12-09 に整理）
+
+| 段 | 関数 |
+|---|---|
+| 開く | `initialized_ffmpeg` → `create_display_device`（表示用 GPU の FFmpeg デバイスコンテキスト。primary_ctx → current_ctx → 既定）→ ファイル・映像ストリームの本数（`tileCountSupported`）→ `open_tile_decoder`（タイルごと。別 GPU は `remote_hw_ctx`）→ 動画情報 → `describe_tile_layout`（並び・NVDEC の基数・割り振りの表示）→ `init_ready_events`（`decode_ready` / `consumed`）→ 音声 |
+| 1 コマの下ごしらえ | `prepare_next_frame`（シーク・逆再生の flush と範囲の端。単一・マルチ共通）、`flush_decoders`（映像・音声の flush と保留パケットの破棄）、`send_eof` |
+| 取り出し | 単一 `decode_single_packet`、マルチ `collect_tile_frames` → `align_tiles_pts` |
+| 引き渡し | `publish_decode_frame`（別 GPU のタイルは `transfer_remote` / `transfer_compressed`） |
+| シーク | `high_res_seek_frame_single` / `_multi`（目標のコマまでデコード。届かなければ `publish_seek_fallback`） |
 
 ### 4.5 NVDEC マルチ GPU（圧縮なし / 圧縮あり）
 
@@ -315,7 +331,7 @@ flowchart TD
 | 入力 | 8bit 経路（RGBA8） | 10bit 経路（RGBA16） |
 |---|---|---|
 | NVDEC NV12 / P010（1・2・4・8・16 タイル、マルチ GPU・圧縮も） | `decode_rows_nv12_to_rgba8`（`decode_8bit.cu`） | `decode_rows_p010_to_rgba16`（`decode_10bit.cu`） |
-| 　同、先頭・pitch が 16 の倍数でないとき（予備） | `nv12x*_to_rgba_merge_surf` / `NV12_to_RGBA_8bit_surf` | `p010_tiles_to_rgba16_surf` |
+| 　同、先頭・pitch が 16 の倍数でないとき（予備。本数によらない） | `nv12_tiles_to_rgba8_surf` | `p010_tiles_to_rgba16_surf` |
 | `YUV420P_8` | `yuv420p_to_RGBA_8bit_surf` | — |
 | `YUV420P_10` | `yuv420p_to_RGBA_10bit_surf`（8bit に落とす。Widgets 版） | `yuv420p10_to_rgba16_surf` |
 | `YUV422P_8` | `yuv422p_to_RGBA_8bit_surf`（full range として読む旧仕様） | — |
@@ -523,8 +539,9 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 - 1 ブロック = 1 タイルの Y 2 行と UV 1 行。1 スレッド 16 バイトずつ読み、詰めたタイルは差分を戻し、
   共有メモリを介して隣り合うスレッドが隣り合う画素を書く（8 画素おきに書く最初の版は書き込みがばらけて遅かった）。
 - 条件は y / uv の先頭と pitch が 16 の倍数（NVDEC の出力・cudaMallocPitch は常に満たす）。満たさないときだけ
-  画素ごとの旧版（8bit はタイル数ごとの `nv12x*_to_rgba_merge_surf_kernel` / `nv12_to_rgba_8bit_surf_kernel`、
-  10bit は `p010_tiles_to_rgba16_surf_kernel`）。旧版は詰めたタイルを読めない。
+  画素ごとの予備（8bit は `nv12_tiles_to_rgba8_surf_kernel`、10bit は `p010_tiles_to_rgba16_surf_kernel`。どちらも本数によらない
+  同じ形）。予備は詰めたタイルを読めない（そのときは変換の失敗としてログ）。選ぶのは `VideoEngine::nvdecTilesToSurface`。
+  Widgets 版（GLWidget）は従来どおり 1 ストリーム / x2 / x4 / x8 の結合カーネル（`nv12x*_to_rgba_merge_surf`）を使う。
 - CPU デコード（`yuvToSurface`）・AVI と Widgets 版は別の経路のまま（形式が違い、GPU 律速でもないため）。
 - 幅・高さが 16 の倍数でない素材（1366×768 など）も、行末は pitch の中まで読んで画面外を書かないので扱える（右端・下端を実機で確認済み）。
 

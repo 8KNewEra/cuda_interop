@@ -24,7 +24,8 @@ public:
     ~CUDA_ImageProcess();
 
     // ---- NVDEC の NV12 → RGBA の surface（RGBA8。surface に直接書く）----
-    //   x2 / x4 / x8 はタイル分割の動画を 1 枚につなぐ
+    //   Widgets 版（GLWidget）の経路。x2 / x4 / x8 はタイル分割の動画を 1 枚につなぐ。
+    //   QML 版は下の decode_rows_nv12_to_rgba8 / nv12_tiles_to_rgba8_surf（本数によらない）
     bool NV12_to_RGBA_8bit_surf(SplitSurf out,
                                 uint8_t* d_y, size_t pitch_y,
                                 uint8_t* d_uv, size_t pitch_uv,
@@ -94,16 +95,17 @@ public:
     // ==========================================================
     // 10bit 経路（RGBA16 テクスチャ。10bit 以上の素材のとき VideoEngine が使う）
     // ==========================================================
-    // NVDEC の P010 → RGBA の surface（RGBA16）。タイル分割 x1 / x2 / x4 / x8 共通
-    //   rows: 10bit の NVDEC 経路の本線（行ごと。圧縮転送の詰めたタイルも扱う。先頭と pitch が 16 の倍数）
-    //   to  : 画素ごとの旧版。先頭・pitch が 16 の倍数でないときの保険（詰めたタイルは扱えない）
+    // NVDEC のタイル → RGBA の surface（QML 版。タイルの本数によらない。P010Tiles に NV12 / P010 のタイルを入れて渡す）
+    //   decode_rows_*: 本線（行ごと。圧縮転送の詰めたタイルも扱う。条件: 先頭と pitch が 16 の倍数）
+    //   *_tiles_*    : 画素ごとの予備。先頭・pitch が 16 の倍数でないとき（詰めたタイルは扱えない）
+    bool decode_rows_nv12_to_rgba8(SplitSurf out, const P010Tiles& tiles,
+                                   int outW, int outH, cudaStream_t stream);
+    bool decode_rows_p010_to_rgba16(SplitSurf out, const P010Tiles& tiles,
+                                    int outW, int outH, cudaStream_t stream);
+    bool nv12_tiles_to_rgba8_surf(SplitSurf out, const P010Tiles& tiles,
+                                  int outW, int outH, cudaStream_t stream);
     bool p010_tiles_to_rgba16_surf(SplitSurf out, const P010Tiles& tiles,
                                    int outW, int outH, cudaStream_t stream);
-    // 8bit の NVDEC 経路の本線（行ごと。P010Tiles に NV12 のタイルを入れて渡す。条件は rows と同じ）
-    bool decode_rows_nv12_to_rgba8(SplitSurf out, const P010Tiles& tiles,
-                                       int outW, int outH, cudaStream_t stream);
-    bool decode_rows_p010_to_rgba16(SplitSurf out, const P010Tiles& tiles,
-                                        int outW, int outH, cudaStream_t stream);
     // CPU デコードの 10bit プレーン → RGBA の surface（RGBA16）
     bool yuv420p10_to_rgba16_surf(SplitSurf out,
                                   uint8_t* d_y, size_t pitch_y,

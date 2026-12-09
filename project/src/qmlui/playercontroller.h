@@ -407,6 +407,8 @@ private:
     void start_encode();
     void finished_encode();
     void encode_error_handler(const QString& error);
+    // エンコードの状態をここ・デコーダ・VideoEngine に揃えて stateChanged（VideoEngine は ENCODING でエンコーダを作る）
+    void setEncodeState(int state);
 
     void jumpBy(bool forward);
     QString formatFrames(int frames) const;

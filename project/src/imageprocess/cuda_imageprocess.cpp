@@ -91,7 +91,8 @@ extern "C"{
     // ---- decode_10bit.cu: デコード結果 → RGBA の surface（RGBA16） ----
     __global__ void p010_tiles_to_rgba16_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
     __global__ void decode_rows_p010_to_rgba16_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
-    __global__ void decode_rows_nv12_to_rgba8_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
+    __global__ void decode_rows_nv12_to_rgba8_kernel(SplitSurf out, P010Tiles t, int outW, int outH);   // decode_8bit.cu
+    __global__ void nv12_tiles_to_rgba8_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH);    // decode_8bit.cu
     __global__ void yuv420p10_to_rgba16_surf_kernel(
         SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
@@ -495,7 +496,19 @@ bool CUDA_ImageProcess::histgram_normalize(float* vbo,int num_bins,HistData* His
 // 10bit 経路（RGBA16 テクスチャ）
 // ##############################################################
 
-// NVDEC の P010 → RGBA の surface（RGBA16。タイル分割 x1 / x2 / x4 / x8 共通。decode_10bit.cu）
+// NVDEC の NV12 タイル → RGBA8（画素ごとの予備。本数によらない。decode_8bit.cu）
+bool CUDA_ImageProcess::nv12_tiles_to_rgba8_surf(SplitSurf out, const P010Tiles& tiles,
+                                                 int outW, int outH, cudaStream_t stream)
+{
+    P010Tiles t = tiles;
+    void* args[] = { &out, &t, &outW, &outH };
+    dim3 block(32, 32);
+    dim3 grid((outW + block.x - 1) / block.x, (outH + block.y - 1) / block.y);
+    cudaError_t err = cudaLaunchKernel((const void*)nv12_tiles_to_rgba8_surf_kernel, grid, block, args, 0, stream);
+    return launch_check(err, "nv12_tiles_to_rgba8_surf_kernel");
+}
+
+// NVDEC の P010 タイル → RGBA16（画素ごとの予備。本数によらない。decode_10bit.cu）
 bool CUDA_ImageProcess::p010_tiles_to_rgba16_surf(SplitSurf out, const P010Tiles& tiles,
                                                   int outW, int outH, cudaStream_t stream)
 {

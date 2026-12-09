@@ -2202,10 +2202,7 @@ void PlayerController::openEncodeSettings()
     resume_frame_   = frameNo();
     resume_playing_ = play_intent_ && !pause_flag && !reverse_flag;
 
-    encode_state = STATE_ENCODE_READY;
-    engine_->encode_mode(encode_state);
-    decodestream->encode_state = encode_state;
-    emit stateChanged();
+    setEncodeState(STATE_ENCODE_READY);
 
     // ここから先はタイマー駆動を切り離す（二重駆動の防止）
     set_fps_driving(false);
@@ -2235,13 +2232,10 @@ void PlayerController::start_encode()
     connect(this, &PlayerController::decode_please, decodestream,
             &decode_thread::receve_decode_flag, Qt::SingleShotConnection);
 
-    encode_state = STATE_ENCODING;
     set_fps_driving(false);
-    decodestream->encode_state = encode_state;
-    engine_->encode_mode(encode_state);
+    setEncodeState(STATE_ENCODING);   // ここで VideoEngine がエンコーダを作る（失敗は encode_error）
     engine_->MinFrame = VideoInfo.start_range_framesNo;
     engine_->MaxFrame = VideoInfo.end_range_framesNo;
-    emit stateChanged();
 
     emit send_manual_high_res_slider(VideoInfo.start_range_framesNo);
     emit send_manual_resumeplayback();
@@ -2255,10 +2249,7 @@ void PlayerController::start_encode()
         wasCanceled = true;
         emit send_manual_pause();
 
-        encode_state = STATE_ENCODE_READY;
-        if (decodestream) decodestream->encode_state = encode_state;
-        engine_->encode_mode(encode_state);
-        emit stateChanged();
+        setEncodeState(STATE_ENCODE_READY);
         emit frameChanged();
 
         const double seconds = timer.nsecsElapsed() / 1e9;
@@ -2287,13 +2278,8 @@ void PlayerController::encode_error_handler(const QString& error)
     wasCanceled = true;
     emit send_manual_pause();
 
-    encode_state = STATE_ENCODE_READY;
-    if (decodestream) decodestream->encode_state = encode_state;
-    if (engine_) {
-        engine_->encode_mode(encode_state);
-        engine_->encode_FrameCount = 0;
-    }
-    emit stateChanged();
+    setEncodeState(STATE_ENCODE_READY);
+    if (engine_) engine_->encode_FrameCount = 0;
 
     disconnect(encodeFinishedConn_);   // この回の完了は来ない
 
@@ -2303,18 +2289,23 @@ void PlayerController::encode_error_handler(const QString& error)
         encoder_->encodeFailed(error);
 }
 
+void PlayerController::setEncodeState(int state)
+{
+    encode_state = state;
+    if (decodestream) decodestream->encode_state = state;
+    if (engine_) engine_->encode_mode(state);
+    emit stateChanged();
+}
+
 void PlayerController::finished_encode()
 {
     // エンコード中に設定画面を閉じたら、状態を戻す前にエンコーダを閉じる
     //   （完了の通知で状態が ENCODE_READY に書かれるので、その後で NOT_ENCODE にする）
     if (engine_) engine_->stopEncode();
-    encode_state = STATE_NOT_ENCODE;
+    if (fpsstream) fpsstream->change_speed(g_AppSettings.video_speed_ratio * VideoInfo.fps);
+    setEncodeState(STATE_NOT_ENCODE);
     emit frameChanged();          // エンコード中に止めていた表示をまとめて更新
     emit infoChanged();
-    if (fpsstream) fpsstream->change_speed(g_AppSettings.video_speed_ratio * VideoInfo.fps);
-    engine_->encode_mode(encode_state);
-    if (decodestream) decodestream->encode_state = encode_state;
-    emit stateChanged();
 
     if (!run_decode_thread) return;
 

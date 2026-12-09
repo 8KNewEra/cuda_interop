@@ -26,10 +26,12 @@ classDiagram
     class PlayerController {
         openEncodeSettings()
         start_encode()
+        setEncodeState()
     }
     class VideoEngine {
         encode_mode()
         encodeFrame()
+        stopEncode()
     }
     class save_encode {
         encode(Frame, srcTex)
@@ -57,7 +59,7 @@ classDiagram
     PlayerController --> EncodeController
     PlayerController --> VideoEngine : encode_mode
     VideoEngine *-- save_encode : エンコード中だけ
-    save_encode *-- "1..8" VideoEncoder : タイルごと
+    save_encode *-- "1..16" VideoEncoder : タイルごと
     VideoEncoder *-- FrameSlot : リング
     VideoEncoder o-- XferCodec : 別GPU・圧縮時
     save_encode ..> CUDA_ImageProcess : encode_rows_*
@@ -103,8 +105,8 @@ sequenceDiagram
         W->>W: ready を待つ → NVENC → mux
         E-->>D: 受け取り → 次のフレーム
     end
-    E->>S: 範囲の終端で delete（ワーカー終了・trailer）
-    E->>P: encode_finished
+    P->>E: 範囲の終端・キャンセルで stopEncode → close（ワーカー終了・trailer）→ delete
+    E->>P: encode_finished（失敗なら encode_error）
 ```
 
 - 書き出すのは**再生範囲（開始〜終了）**、**画像処理を反映した全解像度の処理後**（表示ツールは入らない）。
@@ -117,6 +119,8 @@ sequenceDiagram
   `encode_error`（「中断: …」）を出す（Widgets 版の GLWidget も同じ）。終わりの通知はエンコーダを閉じたときの 1 回だけ。
   VideoEngine 側の受け渡し（処理の終わりの印を付ける・全解像度の画像が無い）の失敗も中断する（`abortEncode`。黙って戻ると毎コマ同じ失敗を繰り返して終わらない）。途中までのファイルは残す（MP4 / MOV は trailer を書けないと再生できないことがある）。
   開始前は、CBR / VBR なら目標ビットレート × 本数 × 長さで保存先の空き容量を見積もり、足りなければ開始しない（EncodeController::start。CQ / CQP は見ない）。
+  始めない理由は `EncodeController::refuseStart` で設定画面の状態欄に出す。1 タイルの大きさ（`tileW` / `tileH`）とリングの段数（`encodeRing`）は
+  VRAM の表示（`vramInfo`）と見積もり（`vramShortage`）で同じ関数を使う。
   VRAM も GPU ごとに見積もって空き（NVML。0.5 GB は残す）と比べ、足りない GPU があれば開始しない（`EncodeController::vramShortage`。
   数えるのはタイルのプール ring + 4 面、NVENC の中の分 1 本あたり 10 面、エンコーダを置く GPU ごとの決まった分 1.6 GB、
   別 GPU へ送るタイルの XferCodec（表示用 GPU に ≒ 5 面・受け取る GPU に ≒ 2 面）か圧縮なしの中継 ring 面。
@@ -127,7 +131,11 @@ sequenceDiagram
   エンコード中に GUI が数秒ずつ止まり、終わった後の再生も遅いままだった（2026-12-09）。見積もりは `[encode] VRAM:`、準備の後の実際は `[mem] エンコードの準備の後:` に出るので、ずれたら式を直す。
 - エンコードの終わり（範囲の終端・キャンセル・終端に届いた・設定画面を閉じた）では必ずエンコーダを閉じる（`VideoEngine::stopEncode`。`start_encode` の
   待ちのループを抜けたとき、`finished_encode` の先頭）。以前は「次のコマが来たら閉じる」だけで、キャンセル後に再生が止まると残り、
-  次の開始で使い回されて不正アクセスになった。開始時に前回のエンコーダが残っていたら警告を出す。
+  次の開始で使い回されて不正アクセスになった。開始時（`encode_mode(ENCODING)`）に前回のエンコーダが残っていたら、警告を出して
+  結果を通知せずに閉じてから作り直す（使い回さない）。
+- 状態（`STATE_NOT_ENCODE` / `ENCODE_READY` / `ENCODING`）は `PlayerController::setEncodeState` で PlayerController・デコーダ・
+  VideoEngine に同時に入れる（VideoEngine は `ENCODING` を受けたときにエンコーダを作る。失敗は `encode_error`）。
+  閉じるのは `VideoEngine::stopEncode` の 1 か所（close → 結果を `encode_finished` / `encode_error` で 1 回だけ通知 → delete）。
 - CUDA API・nvCOMP の戻り値はエンコード中も全部見る（`save_encode::ck`、XferCodec の戻り値）。nvCOMP のチャンクごとの結果と展開後の大きさ、
   受け渡しのヘッダは GPU 上で検査して印を立て（`XferCodec::deviceError`、数フレーム遅れて分かる）、見つけたら中断する。
 - VRAM 不足は開始時に出る（NVENC のフレーム・エンコーダ・転送の中継・XferCodec）。XferCodec は確保できなければ圧縮なしへ、
@@ -247,6 +255,8 @@ flowchart LR
   → パケットを `av_interleaved_write_frame`（1 ファイル構成ではロックを共有）。Windows ではスレッド優先度と MMCSS を固定
   （前面のウィンドウが変わると fps が落ちるため）。
 - レート制御は `rc` を必ず明示（CBR / VBR / CQ / CQP）。ビットレートの設定値は常に「1 ストリームあたり」。
+- エンコーダが GPU のフレーム（`AV_CODEC_HW_CONFIG_METHOD_HW_FRAMES_CTX`）を受け取れなければ開始時に例外（`initialized_ffmpeg_codec_context`）。
+- 表示用 GPU のタイルかどうかは `VideoEncoder::dev == g_openglDeviceID` で見る（`tile_gpu_map` は開始時にだけ読む）。
 
 ## 8. 音声
 
@@ -254,6 +264,7 @@ flowchart LR
   音声スレッド（`audio_loop`）が FIFO でコーデックのフレーム長にそろえてエンコードする。
 - AAC / FLAC / PCM（16 / 24 / 32bit float）。コンテナに入らない組み合わせは UI が出さない（MOV に FLAC は AAC に落とす）。ゲインは float のうちに掛ける。
 - 音声を含めない設定、または素材に音声が無いときは音声ストリーム自体を作らない。
+- 音声エンコーダ（`audio_enc_ctx` / `audio_fifo` / `swr_enc`）を触るのは音声スレッドだけ（ロックは要らない。書き込みの `muxMutex` は映像と共有）。
 
 ## 9. 設定（ini `Encodesetting/*`）
 

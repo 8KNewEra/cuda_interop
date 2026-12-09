@@ -406,8 +406,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
         }
 
         perf_.convertBegin(interop_stream);   // 変換カーネルの時間（デコード完了待ちの後から測る）
-        const bool converted = Frame.src_mode == SRC_NV12_TILE ? (rgba16_ ? p010ToSurface(Frame, surf) : mergeToSurface(Frame, surf))
-                                                               : yuvToSurface(Frame, surf);
+        const bool converted = Frame.src_mode == SRC_NV12_TILE ? nvdecTilesToSurface(Frame, surf) : yuvToSurface(Frame, surf);
         static int convFails = 0;   // 理由は launch_check が出す。ここは何コマ目かだけ（最初の 5 回）
         if (!converted && ++convFails <= 5) qWarning() << "[VideoEngine] 変換に失敗 FrameNo =" << Frame.FrameNo;
         perf_.convertEnd(interop_stream);
@@ -520,71 +519,26 @@ static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, bool& aligne
     return t;
 }
 
-// 8bit 経路: NVDEC の NV12 タイル → RGBA8（10bit は p010ToSurface）
-bool VideoEngine::mergeToSurface(const VideoFrame& Frame, const SplitSurf& surf)
+// NVDEC のタイル → 全解像度の入力（8bit 経路は NV12 → RGBA8、10bit 経路は P010 → RGBA16。タイルの本数によらない）
+//   本線は行ごとのカーネル（decode_rows.cuh）。先頭・pitch が 16 の倍数でないときだけ画素ごとの予備
+//   （cuvid の出力・cudaMallocPitch の転送先は 16 の倍数なので通常は通らない。詰めたタイルは予備では読めない）
+bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& surf)
 {
-    const int outW = width_;
-    const int outH = height_;
-    const int srcW = Frame.tile_w;
-    const int srcH = Frame.tile_h;
-
-    // 本線は行ごとのカーネル（本数によらない）。下の本数ごとのカーネルは、先頭・pitch が 16 の倍数でないときの保険で
-    //   1 / 2 / 4 / 8 本しか無い（16 本は行ごとのカーネルだけ）
-    if (tileCountSupported(Frame.tile_count)) {
-        bool aligned = false, packed = false;
-        const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
-        if (aligned)
-            return CUDA_IMG_Proc->decode_rows_nv12_to_rgba8(surf, t, outW, outH, interop_stream);
-        if (packed) {
-            qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
-            return false;
-        }
-    }
-
-    uint8_t* y [VideoFrame::MAX_TILES];
-    uint8_t* uv[VideoFrame::MAX_TILES];
-    size_t   yp[VideoFrame::MAX_TILES];
-    size_t   up[VideoFrame::MAX_TILES];
-    for (int i = 0; i < VideoFrame::MAX_TILES; i++) {
-        y [i] = Frame.d_y[i];
-        uv[i] = Frame.d_uv[i];
-        yp[i] = Frame.y_pitch[i];
-        up[i] = Frame.uv_pitch[i];
-    }
-
-    switch (Frame.tile_count) {
-    case 1:
-        return CUDA_IMG_Proc->NV12_to_RGBA_8bit_surf(surf, y[0], yp[0], uv[0], up[0], outW, outH, interop_stream);
-    case 2:
-        return CUDA_IMG_Proc->nv12x2_to_rgba_merge_surf(
-            surf,
-            y[0], yp[0], uv[0], up[0],
-            y[1], yp[1], uv[1], up[1],
-            outW, outH, srcW, srcH, interop_stream);
-    case 4:
-        return CUDA_IMG_Proc->nv12x4_to_rgba_merge_surf(
-            surf,
-            y[0], yp[0], uv[0], up[0],
-            y[1], yp[1], uv[1], up[1],
-            y[2], yp[2], uv[2], up[2],
-            y[3], yp[3], uv[3], up[3],
-            outW, outH, srcW, srcH, interop_stream);
-    case 8:
-        return CUDA_IMG_Proc->nv12x8_to_rgba_merge_surf(
-            surf,
-            y[0], yp[0], uv[0], up[0],
-            y[1], yp[1], uv[1], up[1],
-            y[2], yp[2], uv[2], up[2],
-            y[3], yp[3], uv[3], up[3],
-            y[4], yp[4], uv[4], up[4],
-            y[5], yp[5], uv[5], up[5],
-            y[6], yp[6], uv[6], up[6],
-            y[7], yp[7], uv[7], up[7],
-            outW, outH, srcW, srcH, interop_stream);
-    default:
+    if (!tileCountSupported(Frame.tile_count)) {
         qWarning() << "[VideoEngine] unsupported tile count:" << Frame.tile_count;
         return false;
     }
+    bool aligned = false, packed = false;
+    const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
+    if (aligned)
+        return rgba16_ ? CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, interop_stream)
+                       : CUDA_IMG_Proc->decode_rows_nv12_to_rgba8 (surf, t, width_, height_, interop_stream);
+    if (packed) {
+        qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
+        return false;
+    }
+    return rgba16_ ? CUDA_IMG_Proc->p010_tiles_to_rgba16_surf(surf, t, width_, height_, interop_stream)
+                   : CUDA_IMG_Proc->nv12_tiles_to_rgba8_surf (surf, t, width_, height_, interop_stream);
 }
 
 // この素材を 10bit 経路（RGBA16）で処理するか（NVDEC: bitdepth が 9 以上。CPU デコード: 10bit のプレーン）
@@ -595,26 +549,6 @@ bool VideoEngine::wantsRgba16(const VideoFrame& Frame) const
         return Frame.plane_format == YUVFMT_YUV420P_10 || Frame.plane_format == YUVFMT_YUV422P_10
             || Frame.plane_format == YUVFMT_GBRP_10;
     return false;
-}
-
-// 10bit 経路: NVDEC の P010 タイル → RGBA16（タイル数によらず 1 本のカーネル）
-bool VideoEngine::p010ToSurface(const VideoFrame& Frame, const SplitSurf& surf)
-{
-    const int n = Frame.tile_count;
-    if (!tileCountSupported(n)) {
-        qWarning() << "[VideoEngine] unsupported tile count:" << n;
-        return false;
-    }
-    bool aligned = false, packed = false;
-    const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
-    // 本線は行ごとのカーネル。先頭・pitch が 16 の倍数でないときだけ旧版（通常は通らない）
-    if (aligned)
-        return CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, interop_stream);
-    if (packed) {
-        qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
-        return false;
-    }
-    return CUDA_IMG_Proc->p010_tiles_to_rgba16_surf(surf, t, width_, height_, interop_stream);
 }
 
 bool VideoEngine::yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf)
@@ -1484,33 +1418,35 @@ QVariantMap VideoEngine::pickResult()
 void VideoEngine::encode_mode(int flag)
 {
     encode_state = flag;
+    if (flag != STATE_ENCODING) return;
 
-    // 前回のエンコーダが残っていたら使い回さない（閉じ忘れ。始める・閉じる側が stopEncode で閉じる）
-    if (flag == STATE_ENCODING && save_encoder != nullptr)
-        qWarning() << "[VideoEngine] 前回のエンコーダが閉じられていない（stopEncode の呼び忘れ）";
-
-    if (flag == STATE_ENCODING && save_encoder == nullptr) {
-        // save_encode のコンストラクタは VRAM 不足などで例外を投げる
-        try {
-            // 全解像度の処理後の形式（10bit 経路は RGBA16、上の行が 0 行目）。10bit（P010）で出すかは save_encode が設定から決める
-            save_encoder = new save_encode(height_, width_, rgba16_, /*srcTopDown=*/true);
-            // 見積もり（[encode] VRAM）と比べる実際の使用量
-            qInfo().noquote() << "[mem] エンコードの準備の後:" << gpuMemoryText();
-        }
-        catch (const std::exception& e) {
-            save_encoder = nullptr;
-            encode_state = STATE_NOT_ENCODE;
-            const QString msg = QString::fromUtf8(e.what());
-            qWarning() << "[VideoEngine] save_encode init failed:" << msg;
-            emit encode_error(QStringLiteral("開始できません: %1").arg(msg));
-        }
-        catch (...) {
-            save_encoder = nullptr;
-            encode_state = STATE_NOT_ENCODE;
-            qWarning() << "[VideoEngine] save_encode init failed (unknown exception)";
-            emit encode_error(QStringLiteral("開始できません: 不明なエラー"));
-        }
+    // 前回のエンコーダが残っていたら使い回さない（使い回すと前回のリング・転送の状態のまま書いて不正アクセスになった）。
+    //   通常は始める側・閉じる側が stopEncode で閉じている。残っていたら結果を通知せずに閉じてから作り直す
+    if (save_encoder) {
+        qWarning() << "[VideoEngine] 前回のエンコーダが閉じられていないので閉じてから作り直す（stopEncode の呼び忘れ）";
+        save_encoder->close();
+        delete save_encoder;
+        save_encoder = nullptr;
+        encode_FrameCount = 0;
     }
+
+    // save_encode のコンストラクタは VRAM 不足などで例外を投げる
+    QString error;
+    try {
+        // 全解像度の処理後の形式（10bit 経路は RGBA16、上の行が 0 行目）。10bit（P010）で出すかは save_encode が設定から決める
+        save_encoder = new save_encode(height_, width_, rgba16_, /*srcTopDown=*/true);
+        // 見積もり（[encode] VRAM）と比べる実際の使用量
+        qInfo().noquote() << "[mem] エンコードの準備の後:" << gpuMemoryText();
+        return;
+    } catch (const std::exception& e) {
+        error = QString::fromUtf8(e.what());
+    } catch (...) {
+        error = QStringLiteral("不明なエラー");
+    }
+    save_encoder = nullptr;
+    encode_state = STATE_NOT_ENCODE;
+    qWarning() << "[VideoEngine] save_encode init failed:" << error;
+    emit encode_error(QStringLiteral("開始できません: %1").arg(error));
 }
 
 // 全解像度の処理後をエンコーダへ渡す（texture object は FrameStore が作ったまま持っている）
@@ -1543,11 +1479,12 @@ void VideoEngine::encodeFrame(const VideoFrame& Frame)
     if (convertDone && !CUDA_OK(cudaStreamWaitEvent(interop_stream, convertDone, 0)))
         CUDA_OK(cudaEventSynchronize(convertDone));
 
-    if (finished) finishEncode();
+    if (finished) stopEncode();
 }
 
-// 終わりの通知はエンコーダを閉じたときの 1 回だけ（エラーの後に「完了」で上書きしないため）
-void VideoEngine::finishEncode()
+// エンコーダを閉じて結果を通知する（完了 / 中断）。通知は閉じたときの 1 回だけ（エラーの後に「完了」で上書きしないため）。
+//   エンコーダが無ければ何もしない
+void VideoEngine::stopEncode()
 {
     if (!save_encoder) return;
     // close で吐き切りと trailer まで済ませ、結果を見る（空き不足は trailer でも出る）
@@ -1560,15 +1497,10 @@ void VideoEngine::finishEncode()
     else    emit encode_error(QStringLiteral("中断: %1（ファイルは不完全）").arg(failMsg));
 }
 
-void VideoEngine::stopEncode()
-{
-    finishEncode();
-}
-
 void VideoEngine::abortEncode(const char* what, cudaError_t err)
 {
     if (!save_encoder) return;   // エンコードしていない（表示だけ）なら今までどおり
     cudaGetLastError();
     save_encoder->abort(QStringLiteral("%1に失敗（%2）").arg(QString::fromUtf8(what), QString::fromUtf8(cudaGetErrorString(err))));
-    finishEncode();
+    stopEncode();
 }

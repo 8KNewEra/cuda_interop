@@ -70,10 +70,12 @@ int nvdecEngines(int gpu, AVCodecID codec, int bitdepth)
 }
 } // namespace
 
-// ffmpeg初期化
+// ==============================================================
+// 開く（docs/DECODE_CORE.md 3）
+//   表示用 GPU のデバイスコンテキスト → ファイル → 映像ストリーム（タイル）ごとのデコーダ → 動画情報 → 完了待ちのイベント → 音声
+// ==============================================================
 bool nvgpudecode::initialized_ffmpeg()
 {
-    //最初にGPU設定
     if (const cudaError_t e = cudaSetDevice(g_openglDeviceID); e != cudaSuccess) {
         cudaGetLastError();
         Error_String = QStringLiteral("表示用 GPU を選べません（%1）").arg(QString::fromUtf8(cudaGetErrorString(e)));
@@ -86,421 +88,247 @@ bool nvgpudecode::initialized_ffmpeg()
 
     packet = av_packet_alloc();
     if (!packet) { Error_String = "メモリ不足（av_packet_alloc）"; return false; }
-    int ret;
 
-    // ------------------------
-    // CUDA デバイスコンテキスト作成
-    // ------------------------
-    QString gpuId = QString::number(g_openglDeviceID);
-    qDebug() << "GPU No:" << gpuId;
+    bool ctxShared = false;
+    if (!create_display_device(ctxShared)) return false;
 
-    // ==========================================================
-    // ★ ffmpeg を我々と同じ CUDA コンテキストに置く
-    //
-    //   既定(flags=0)だと hwcontext_cuda は cuCtxCreate で独立した
-    //   コンテキストを作る。そこに属するストリームは Runtime API から
-    //   扱えず、NVDEC の転送完了を待つ手段が無くなる。
-    //   ★ flags 引数に AV_CUDA_USE_PRIMARY_CONTEXT を渡すと環境により
-    //     -129(ENOTSUP) になる。必ず dict オプションで渡すこと。
-    // ==========================================================
-    CUDA_OK(cudaFree(0));           // プライマリコンテキストを先に作らせる
-
-    bool ctx_shared = false;        // ffmpeg が我々と同じコンテキストにいるか
-
-    {
-        // ① primary_ctx=1
-        AVDictionary* devopts = nullptr;
-        av_dict_set(&devopts, "primary_ctx", "1", 0);
-        ret = av_hwdevice_ctx_create(
-            &hw_device_ctx, AV_HWDEVICE_TYPE_CUDA,
-            gpuId.toUtf8().data(), devopts, 0);
-        av_dict_free(&devopts);
-        ctx_shared = (ret >= 0);
-
-        // ② 駄目なら current_ctx=1（今カレントなプライマリをそのまま使わせる）
-        if (ret < 0) {
-            qWarning() << "[nvgpudecode] primary_ctx 失敗:" << ffmpegErrStr(ret);
-            if (hw_device_ctx) av_buffer_unref(&hw_device_ctx);
-
-            AVDictionary* o2 = nullptr;
-            av_dict_set(&o2, "current_ctx", "1", 0);
-            ret = av_hwdevice_ctx_create(
-                &hw_device_ctx, AV_HWDEVICE_TYPE_CUDA,
-                gpuId.toUtf8().data(), o2, 0);
-            av_dict_free(&o2);
-            ctx_shared = (ret >= 0);
-        }
-
-        // ③ それも駄目なら既定（別コンテキスト）。同期できないので後で警告。
-        if (ret < 0) {
-            qWarning() << "[nvgpudecode] current_ctx 失敗:" << ffmpegErrStr(ret);
-            if (hw_device_ctx) av_buffer_unref(&hw_device_ctx);
-
-            ret = av_hwdevice_ctx_create(
-                &hw_device_ctx, AV_HWDEVICE_TYPE_CUDA,
-                gpuId.toUtf8().data(), nullptr, 0);
-            ctx_shared = false;
-        }
-    }
-
-    if (ret < 0) {
-        Error_String = QString("av_hwdevice_ctx_create failed (GPU %1): %2")
-        .arg(gpuId)
-            .arg(ffmpegErrStr(ret));
-        return false;
-    }
-
-    // ------------------------
-    // ファイルを開く
-    // ------------------------
-    ret = avformat_open_input(&fmt_ctx, input_filename, nullptr, nullptr);
-    if (ret < 0) {
-        Error_String = QString("avformat_open_input failed: %1")
-        .arg(ffmpegErrStr(ret));
-        return false;
-    }
-
-    // ------------------------
-    // ストリーム情報取得
-    // ------------------------
+    int ret = avformat_open_input(&fmt_ctx, input_filename, nullptr, nullptr);
+    if (ret < 0) { Error_String = QString("avformat_open_input failed: %1").arg(ffmpegErrStr(ret)); return false; }
     ret = avformat_find_stream_info(fmt_ctx, nullptr);
-    if (ret < 0) {
-        Error_String = QString("avformat_find_stream_info failed: %1")
-        .arg(ffmpegErrStr(ret));
-        return false;
-    }
+    if (ret < 0) { Error_String = QString("avformat_find_stream_info failed: %1").arg(ffmpegErrStr(ret)); return false; }
 
-    // ------------------------
-    // 映像ストリーム検索
-    // ------------------------
-    std::vector<int> video_stream_indices;
-    for (unsigned i = 0; i < fmt_ctx->nb_streams; i++) {
-        if (fmt_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
-            video_stream_indices.push_back(i);
-        }
-    }
-
-    if (video_stream_indices.empty()) {
-        Error_String = "No video streams found";
-        return false;
-    }
+    // 映像ストリーム = タイル（左上から行ごとの順）
+    std::vector<int> streams;
+    for (unsigned i = 0; i < fmt_ctx->nb_streams; i++)
+        if (fmt_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) streams.push_back(int(i));
+    if (streams.empty()) { Error_String = "No video streams found"; return false; }
     // タイル分割の動画は 1 / 2 / 4 / 8 / 16 本（cuda_kernels/tile_layout.h）。ほかの本数は並びが決まらないので開かない
-    //   （以前は 1×1 として開き、タイル数とずれた画像になっていた）
-    if (!tileCountSupported(int(video_stream_indices.size()))) {
-        Error_String = QString("映像ストリームが %1 本あります（タイル分割として扱えるのは 1 / 2 / 4 / 8 / 16 本）")
-                           .arg(video_stream_indices.size());
+    if (!tileCountSupported(int(streams.size()))) {
+        Error_String = QString("映像ストリームが %1 本あります（タイル分割として扱えるのは 1 / 2 / 4 / 8 / 16 本）").arg(streams.size());
         return false;
     }
 
-    // ------------------------
-    // ビット深度取得
-    // ------------------------
-    AVCodecParameters* par = fmt_ctx->streams[video_stream_indices[0]]->codecpar;
-    if (par->codec_id == AV_CODEC_ID_HEVC ||
-        par->codec_id == AV_CODEC_ID_H264 ||
-        par->codec_id == AV_CODEC_ID_AV1) {
-
-        if (par->format == AV_PIX_FMT_YUV420P10 ||
-            par->format == AV_PIX_FMT_P010) {
-            VideoInfo.bitdepth = 10;
-        } else {
-            VideoInfo.bitdepth = 8;
-        }
-    }
-
+    // ビット深度（P010 で出るのは 10bit の HEVC / H.264 / AV1）
+    const AVCodecParameters* par = fmt_ctx->streams[streams[0]]->codecpar;
+    const bool p010Codec = par->codec_id == AV_CODEC_ID_HEVC || par->codec_id == AV_CODEC_ID_H264 || par->codec_id == AV_CODEC_ID_AV1;
+    if (p010Codec)
+        VideoInfo.bitdepth = (par->format == AV_PIX_FMT_YUV420P10 || par->format == AV_PIX_FMT_P010) ? 10 : 8;
     qDebug() << "bit depth:" << VideoInfo.bitdepth;
 
-    // マルチ GPU デコード: 転送の圧縮とタイルの割り振り（開くときの設定）
+    // マルチ GPU デコード: 転送の圧縮とタイルの割り振り（開くときの設定。docs/DECODE_CORE.md 8）
     xferAlgo_  = XferCodec::parse(g_AppSettings.decode_xfer_codec);
     xferDelta_ = g_AppSettings.decode_xfer_delta;
-    const std::vector<int> tileGpu = assignDecodeTiles(
-        int(video_stream_indices.size()),
-        avcodec_get_name(fmt_ctx->streams[video_stream_indices[0]]->codecpar->codec_id));
+    const std::vector<int> tileGpu = assignDecodeTiles(int(streams.size()), avcodec_get_name(par->codec_id));
     VideoInfo.tile_gpu.clear();
+    for (int i = 0; i < int(streams.size()); i++)
+        if (!open_tile_decoder(i, streams[i], i < int(tileGpu.size()) ? tileGpu[i] : g_openglDeviceID)) return false;
 
-    // ------------------------
-    // デコーダ作成（GPU）
-    // ------------------------
-    for (int i = 0; i < video_stream_indices.size(); i++) {
-        int stream_index = video_stream_indices[i];
-
-        vd.emplace_back();
-        auto& dec = vd.back();
-        dec.gpu = (i < (int)tileGpu.size()) ? tileGpu[i] : g_openglDeviceID;
-
-        //リングバッファフレーム作成
-        // ★ ゼロコピー化後は、このリングが「デコード結果の保護」そのものになる。
-        //   GUIスレッドが hw_frames[j] を直接読むので、一周する前に
-        //   上書きされないだけの面数が必要（in-flight は 3〜4 程度）。
-        dec.hw_frames.resize(ringSize);
-        for (int j = 0; j < ringSize; j++) {
-            dec.hw_frames[j] = av_frame_alloc();
-            if (!dec.hw_frames[j]) {
-                Error_String = "av_frame_alloc failed";
-                return false;
-            }
-        }
-
-        // ★ 受信用スクラッチ（receive_into_slot が使う）
-        dec.tmp_frame = av_frame_alloc();
-        if (!dec.tmp_frame) {
-            Error_String = "av_frame_alloc(tmp) failed";
-            return false;
-        }
-
-        dec.stream_index = stream_index;
-        const AVStream* st = fmt_ctx->streams[stream_index];
-        const char* codec_name = avcodec_get_name(st->codecpar->codec_id);
-
-        const char* decoder_name = selectDecoder(codec_name);
-        if (!decoder_name) {
-            Error_String = QString("Unsupported codec: %1")
-            .arg(codec_name);
-            return false;
-        }
-
-        dec.decoder = avcodec_find_decoder_by_name(decoder_name);
-        if (!dec.decoder) {
-            Error_String = QString("Decoder not found: %1")
-            .arg(decoder_name);
-            return false;
-        }
-
-        dec.codec_ctx = avcodec_alloc_context3(dec.decoder);
-        if (!dec.codec_ctx) {
-            Error_String = "avcodec_alloc_context3 failed";
-            return false;
-        }
-
-        // 別 GPU のタイルはその GPU のデバイスコンテキストで開く
-        AVBufferRef* devctx = hw_device_ctx;
-        if (dec.gpu != g_openglDeviceID) {
-            devctx = remote_hw_ctx(dec.gpu);
-            if (!devctx) {
-                qWarning() << "[nvgpudecode] GPU" << dec.gpu << "で開けないので表示用 GPU でデコードします tile" << i;
-                dec.gpu = g_openglDeviceID;
-                devctx = hw_device_ctx;
-            }
-        }
-        VideoInfo.tile_gpu.push_back(dec.gpu);
-        dec.codec_ctx->hw_device_ctx = av_buffer_ref(devctx);
-        if (!dec.codec_ctx->hw_device_ctx) { Error_String = "メモリ不足（av_buffer_ref）"; return false; }
-        dec.codec_ctx->pkt_timebase = st->time_base;
-
-        ret = avcodec_parameters_to_context(dec.codec_ctx, st->codecpar);
-        if (ret < 0) {
-            Error_String = QString("avcodec_parameters_to_context failed: %1")
-            .arg(ffmpegErrStr(ret));
-            return false;
-        }
-
-        AVDictionary* opts = nullptr;
-        // ★ extra_hw_frames は「指定しない」。FFmpeg 既定の -1（自動）に任せる。
-        //
-        //   *_cuvid は hwaccel ではなく独立したデコーダで、出力サーフェスは
-        //   自前のプール（surfaces オプション、既定 25 枚）から確保する。
-        //   ここに extra_hw_frames を 1 以上で与えると
-        //   ulNumDecodeSurfaces との整合が崩れ、デコード自体は通るのに
-        //   シーク（avcodec_flush_buffers + av_seek_frame）後に
-        //   "cuvid decode callback error" で落ちる。
-        //   0 を明示するのも「追加ゼロ」という明示指示になるので外す。
-        //
-        //   アプリが hw_frames を ringSize(=8) 枚保持しても、
-        //   既定 25 枚のプールに対しては十分余裕がある。
-        //   どうしても枚数を明示したい場合は extra_hw_frames ではなく
-        //   cuvid の surfaces を使うこと（extra_hw_frames とは併用しない）:
-        //     av_dict_set_int(&opts, "surfaces", ringSize + 20, 0);
-        //   ★ リングを 8 段にした（GUI が 3 枚まで持つ。max_decode_ahead）ので、プールの余裕を保つため surfaces を明示する
-        av_dict_set_int(&opts, "surfaces", ringSize + 20, 0);
-
-        ret = avcodec_open2(dec.codec_ctx, dec.decoder, &opts);
-        av_dict_free(&opts);
-
-        if (ret < 0) {
-            Error_String = QString("avcodec_open2 failed (%1): %2")
-            .arg(decoder_name)
-                .arg(ffmpegErrStr(ret));
-            return false;
-        }
-    }
-
-    // ------------------------
-    // 動画情報取得
-    // ------------------------
+    // 動画情報（フレームの間隔は欠番の多いファイルで avg_frame_rate が下振れするので実測で補正する）
     VideoInfo.fps = getFrameRate(fmt_ctx, vd[0].stream_index);
-
-    double time_base_d = av_q2d(fmt_ctx->streams[vd[0].stream_index]->time_base);
+    const double time_base_d = av_q2d(fmt_ctx->streams[vd[0].stream_index]->time_base);
     VideoInfo.pts_per_frame = 1.0 / (VideoInfo.fps * time_base_d);
     qDebug() << "1フレームのPTS数:" << VideoInfo.pts_per_frame;
-
-    // ★ 欠番の多いファイルでは avg_frame_rate が下振れする。実測で補正する。
     fix_frame_grid(vd[0].stream_index, time_base_d);
+    if (!get_last_frame_pts()) { Error_String = "get_last_frame_pts failed"; return false; }
 
-    if (!get_last_frame_pts()) {
-        Error_String = "get_last_frame_pts failed";
-        return false;
-    }
-
-    // ------------------------
-    // デコードモード設定
-    // ------------------------
-    {
-        int cols = 1, rows = 1;
-        tileGrid(int(vd.size()), cols, rows);   // 本数は開くときに確かめた
-        VideoInfo.width_scale  = cols;
-        VideoInfo.height_scale = rows;
-        VideoInfo.decode_mode  = vd.size() > 1
-            ? QString("Tiled Multi-Stream:stream_x%1(tile:%2×%3)\n").arg(vd.size()).arg(cols).arg(rows)
-            : QStringLiteral("Tiled Multi-Stream:stream_x1(tile:1)\n");
-    }
-
-    // GPU ごとの NVDEC の基数と、割り振りの表示（"Decode GPU: 0×3 + 1×1"。複数 GPU のときだけ）
-    {
-        std::map<int, int> per;
-        for (int g : VideoInfo.tile_gpu) per[g]++;
-        VideoInfo.gpu_nvdecs.clear();
-        const AVCodecParameters* vpar = fmt_ctx->streams[video_stream_indices[0]]->codecpar;
-        for (const auto& [g, n] : per) {
-            const int e = nvdecEngines(g, vpar->codec_id, VideoInfo.bitdepth);
-            if (e > 0) VideoInfo.gpu_nvdecs[g] = e;
-            qDebug().noquote() << QString("[nvgpudecode] GPU%1: NVDEC %2 基、%3 タイル").arg(g).arg(e > 0 ? QString::number(e) : "?").arg(n);
-        }
-        if (per.size() > 1) {
-            QStringList parts;
-            parts << QString("%1×%2").arg(g_openglDeviceID).arg(per[g_openglDeviceID]);
-            for (const auto& [g, n] : per) if (g != g_openglDeviceID) parts << QString("%1×%2").arg(g).arg(n);
-            VideoInfo.decode_mode = VideoInfo.decode_mode.trimmed() + "\nDecode GPU: " + parts.join(" + ") + "\n";
-            qDebug().noquote() << "[nvgpudecode] マルチ GPU デコード:" << parts.join(" + ");
-        }
-    }
-
-    // ------------------------
-    // CUDA メモリ確保
-    // ------------------------
-    // ★ ゼロコピー化により、中間の RGBA バッファは入口・出口とも不要。
-    //   入口: NV12→RGBA結合はGUIスレッドが全解像度の画像（Qt Quick 版は D3D11 のテクスチャ、Widgets 版は OpenGL テクスチャ）へ直接書き込む
-    //   出口: NV12変換カーネルが処理後の画像を texture object 経由で直読みする
-    //   16K RGBA 1面 = 約531MB。入口4面 + 出口1面 = 約2.6GB の削減。
-
-    // ==========================================================
-    // ★ NVDEC 転送完了イベントの用意
-    //
-    //   全デコーダが hw_device_ctx を共有しているので、タイルの出力
-    //   コピーは全部まとめて同じストリームに積まれる。よって全タイルを
-    //   受け取った後に 1 回記録するだけで全タイルの完了を表せる。
-    // ==========================================================
-    {
-        AVHWDeviceContext*   dctx = (AVHWDeviceContext*)hw_device_ctx->data;
-        AVCUDADeviceContext* cu   = (AVCUDADeviceContext*)dctx->hwctx;
-
-        // ★ hwcontext_cuda.c は hwctx->stream に *常に NULL* を入れる
-        //   （= 既定ストリームを使う、の意味）。正常値なので弾かないこと。
-        //   cuvid も NULL ストリームへコピーを積むので対象が一致する。
-        dec_stream = (cudaStream_t)cu->stream;
-
-        cudaEvent_t probe = nullptr;
-        bool rec_ok = false;
-        if (cudaEventCreateWithFlags(&probe, cudaEventDisableTiming) == cudaSuccess) {
-            rec_ok = (cudaEventRecord(probe, dec_stream) == cudaSuccess);
-            cudaGetLastError();
-            cudaEventDestroy(probe);
-        }
-
-        dec_sync_by_event = (ctx_shared && rec_ok);
-
-        if (dec_sync_by_event) {
-            decode_ready_ev.assign(ringSize, nullptr);
-            for (int j = 0; j < ringSize; j++) {
-                if (cudaEventCreateWithFlags(&decode_ready_ev[j],
-                                             cudaEventDisableTiming) != cudaSuccess) {
-                    Error_String = "cudaEventCreate(decode_ready) failed";
-                    return false;
-                }
-            }
-            qDebug() << "[nvgpudecode] NVDEC 完了待ち: イベント方式";
-            // engine が枠を読み終えた印（VideoFrame::consumed）。作れなければ付けない（engine は blocking のまま）
-            consumed_ev.assign(ringSize, nullptr);
-            for (int j = 0; j < ringSize; j++) {
-                if (cudaEventCreateWithFlags(&consumed_ev[j], cudaEventDisableTiming) != cudaSuccess) {
-                    cudaGetLastError();
-                    for (auto& e : consumed_ev) if (e) { cudaEventDestroy(e); e = nullptr; }
-                    consumed_ev.clear();
-                    qWarning() << "[nvgpudecode] 読み終えた印のイベントを作れません（変換は blocking のまま）";
-                    break;
-                }
-            }
-
-        } else {
-            decode_ready_ev.clear();
-
-            // ======================================================
-            // ★ ここに来たら NVDEC の転送完了を待てていない。
-            //   症状はタイルの途中に水平の継ぎ目が出る形の破綻で、
-            //   pts は正しいので TILE PTS MISMATCH には引っかからない。
-            //
-            //  【ctx_shared = false】上に primary_ctx / current_ctx の
-            //   失敗行が出ているはず。ffmpeg がオプション名を変えた。
-            //   libavutil/hwcontext_cuda.c の cuda_flags_from_opts を見て
-            //   現在の名前に合わせる（従来は primary_ctx / current_ctx）。
-            //
-            //  【rec_ok = false】ffmpeg のエラーは無いのに記録できない。
-            //   hwctx->stream が Runtime API から触れない値になった。
-            //   cuda_context_init を見る（従来は常に NULL = 既定ストリーム）。
-            //
-            //  【警告は出ないのに割れる】イベントの記録先と cuvid の
-            //   コピー先がズレている。Driver API の NULL は常にレガシー
-            //   既定ストリームだが、Runtime API の 0 は
-            //   --default-stream per-thread 付きでビルドするとスレッド毎の
-            //   既定ストリームになる。その構成にするなら dec_stream へ
-            //   cudaStreamLegacy を明示すること。
-            //   ここ（イベントが確立できない）に来たときは VideoFrame::consumed を付けないので、
-            //   engine の interop_stream は blocking のまま = レガシー既定ストリームとの暗黙同期が保険になる。
-            //
-            //  【コンテキストをどうしても共有できない場合】
-            //   確実に待つには Driver API を使う（cuda.h / cuda.lib が必要、
-            //   CPU は止まる）:
-            //       CUcontext prev;
-            //       cuCtxPushCurrent(cu->cuda_ctx);
-            //       cuStreamSynchronize(cu->stream);
-            //       cuCtxPopCurrent(&prev);
-            //   ※ publish_decode_frame のフォールバックにある
-            //      cudaDeviceSynchronize() はカレントコンテキストしか
-            //      待たないので、この状況では役に立たない。
-            //
-            //  【再現手順】16K タイル動画の再生中に裏で YouTube を流す。
-            //   NVDEC を取り合わせるのが最も出やすい。
-            // ======================================================
-            qWarning() << "[nvgpudecode] NVDEC 完了待ちを確立できません"
-                       << "ctx_shared =" << ctx_shared << "rec_ok =" << rec_ok
-                       << "- 映像が割れる可能性があります";
-        }
-    }
-
-    // ------------------------
-    // 音声ストリーム探索
-    // ------------------------
-    for (unsigned i = 0; i < fmt_ctx->nb_streams; i++) {
-        if (fmt_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
-            audio_stream_index = i;
-            break;
-        }
-    }
+    describe_tile_layout(par->codec_id);
+    if (!init_ready_events(ctxShared)) return false;
 
     // 音声（エンコード入力用）。開けなければ音声なしで続ける（decode_thread::open_audio_decoder）
+    for (unsigned i = 0; i < fmt_ctx->nb_streams; i++) {
+        if (fmt_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) { audio_stream_index = int(i); break; }
+    }
     open_audio_decoder();
 
-    // ------------------------
-    // 再生初期化
-    // ------------------------
     emit send_slider_info();
-
     video_play_flag = true;
     video_reverse_flag = false;
     slider_No = 0;
-
     return true;
 }
 
+// 表示用 GPU の FFmpeg デバイスコンテキスト。FFmpeg を Runtime API と同じ CUDA コンテキスト（primary context）に置く
+//   既定（flags=0）だと hwcontext_cuda は cuCtxCreate で別のコンテキストを作り、そこに属するストリームは Runtime API から
+//   扱えない（NVDEC の出力コピーの完了をイベントで待てなくなる）。
+//   ★ AV_CUDA_USE_PRIMARY_CONTEXT を flags 引数で渡すと環境により -129（ENOTSUP）になるので、dict オプションで渡す。
+//   primary_ctx → current_ctx（今カレントの primary context を使わせる）→ 既定 の順に試す。ctxShared = 同じコンテキストか
+bool nvgpudecode::create_display_device(bool& ctxShared)
+{
+    CUDA_OK(cudaFree(nullptr));   // primary context を先に作らせる
+    const QByteArray gpuId = QByteArray::number(g_openglDeviceID);
+    qDebug() << "GPU No:" << g_openglDeviceID;
+
+    auto create = [&](const char* opt) {
+        AVDictionary* o = nullptr;
+        if (opt) av_dict_set(&o, opt, "1", 0);
+        const int r = av_hwdevice_ctx_create(&hw_device_ctx, AV_HWDEVICE_TYPE_CUDA, gpuId.constData(), o, 0);
+        av_dict_free(&o);
+        if (r < 0 && hw_device_ctx) av_buffer_unref(&hw_device_ctx);
+        return r;
+    };
+    int ret = create("primary_ctx");
+    if (ret < 0) {
+        qWarning() << "[nvgpudecode] primary_ctx 失敗:" << ffmpegErrStr(ret);
+        ret = create("current_ctx");
+    }
+    ctxShared = ret >= 0;
+    if (ret < 0) {
+        // 同期できない（イベントで待てない）ので init_ready_events で警告する
+        qWarning() << "[nvgpudecode] current_ctx 失敗:" << ffmpegErrStr(ret);
+        ret = create(nullptr);
+    }
+    if (ret < 0) {
+        Error_String = QString("av_hwdevice_ctx_create failed (GPU %1): %2").arg(g_openglDeviceID).arg(ffmpegErrStr(ret));
+        return false;
+    }
+    return true;
+}
+
+// タイル i（映像ストリーム streamIndex）のデコーダを開く。gpu = デコードする GPU（開けなければ表示用 GPU に戻す）
+bool nvgpudecode::open_tile_decoder(int i, int streamIndex, int gpu)
+{
+    vd.emplace_back();
+    VideoDecorder& dec = vd.back();
+    dec.gpu = gpu;
+    dec.stream_index = streamIndex;
+
+    // リング（GUI が hw_frames を直接読むので、読み終える前に上書きされない段数。ringSize の勘定）と受信用の作業フレーム
+    dec.hw_frames.resize(ringSize);
+    for (AVFrame*& f : dec.hw_frames) {
+        f = av_frame_alloc();
+        if (!f) { Error_String = "av_frame_alloc failed"; return false; }
+    }
+    dec.tmp_frame = av_frame_alloc();   // receive_into_slot が使う
+    if (!dec.tmp_frame) { Error_String = "av_frame_alloc(tmp) failed"; return false; }
+
+    const AVStream* st = fmt_ctx->streams[streamIndex];
+    const char* codec_name = avcodec_get_name(st->codecpar->codec_id);
+    const char* decoder_name = selectDecoder(codec_name);
+    if (!decoder_name) { Error_String = QString("Unsupported codec: %1").arg(codec_name); return false; }
+    dec.decoder = avcodec_find_decoder_by_name(decoder_name);
+    if (!dec.decoder) { Error_String = QString("Decoder not found: %1").arg(decoder_name); return false; }
+    dec.codec_ctx = avcodec_alloc_context3(dec.decoder);
+    if (!dec.codec_ctx) { Error_String = "avcodec_alloc_context3 failed"; return false; }
+
+    // 別 GPU のタイルはその GPU のデバイスコンテキストで開く
+    AVBufferRef* devctx = hw_device_ctx;
+    if (dec.gpu != g_openglDeviceID) {
+        devctx = remote_hw_ctx(dec.gpu);
+        if (!devctx) {
+            qWarning() << "[nvgpudecode] GPU" << dec.gpu << "で開けないので表示用 GPU でデコードします tile" << i;
+            dec.gpu = g_openglDeviceID;
+            devctx = hw_device_ctx;
+        }
+    }
+    VideoInfo.tile_gpu.push_back(dec.gpu);
+    dec.codec_ctx->hw_device_ctx = av_buffer_ref(devctx);
+    if (!dec.codec_ctx->hw_device_ctx) { Error_String = "メモリ不足（av_buffer_ref）"; return false; }
+    dec.codec_ctx->pkt_timebase = st->time_base;
+
+    int ret = avcodec_parameters_to_context(dec.codec_ctx, st->codecpar);
+    if (ret < 0) { Error_String = QString("avcodec_parameters_to_context failed: %1").arg(ffmpegErrStr(ret)); return false; }
+
+    // ★ 出力サーフェスの数は cuvid の surfaces で明示する（既定 25 枚。リング 8 段 ＋ 余裕）。
+    //   extra_hw_frames は使わない: *_cuvid は hwaccel ではなく自前のプールを持つデコーダで、extra_hw_frames を与えると
+    //   ulNumDecodeSurfaces との整合が崩れ、シーク（flush + av_seek_frame）の後に "cuvid decode callback error" で落ちる
+    AVDictionary* opts = nullptr;
+    av_dict_set_int(&opts, "surfaces", ringSize + 20, 0);
+    ret = avcodec_open2(dec.codec_ctx, dec.decoder, &opts);
+    av_dict_free(&opts);
+    if (ret < 0) {
+        Error_String = QString("avcodec_open2 failed (%1): %2").arg(decoder_name).arg(ffmpegErrStr(ret));
+        return false;
+    }
+    return true;
+}
+
+// タイルの並び（VideoInfo.width_scale / height_scale）と表示用の説明。GPU ごとの NVDEC の基数（性能 HUD のデコード上限の目安）
+//   と割り振り（"Decode GPU: 0×3 + 1×1"。複数 GPU のときだけ）
+void nvgpudecode::describe_tile_layout(AVCodecID codec)
+{
+    int cols = 1, rows = 1;
+    tileGrid(int(vd.size()), cols, rows);   // 本数は開くときに確かめた
+    VideoInfo.width_scale  = cols;
+    VideoInfo.height_scale = rows;
+    VideoInfo.decode_mode  = vd.size() > 1
+        ? QString("Tiled Multi-Stream:stream_x%1(tile:%2×%3)\n").arg(vd.size()).arg(cols).arg(rows)
+        : QStringLiteral("Tiled Multi-Stream:stream_x1(tile:1)\n");
+
+    std::map<int, int> per;
+    for (int g : VideoInfo.tile_gpu) per[g]++;
+    VideoInfo.gpu_nvdecs.clear();
+    for (const auto& [g, n] : per) {
+        const int e = nvdecEngines(g, codec, VideoInfo.bitdepth);
+        if (e > 0) VideoInfo.gpu_nvdecs[g] = e;
+        qDebug().noquote() << QString("[nvgpudecode] GPU%1: NVDEC %2 基、%3 タイル").arg(g).arg(e > 0 ? QString::number(e) : "?").arg(n);
+    }
+    if (per.size() > 1) {
+        QStringList parts;
+        parts << QString("%1×%2").arg(g_openglDeviceID).arg(per[g_openglDeviceID]);
+        for (const auto& [g, n] : per) if (g != g_openglDeviceID) parts << QString("%1×%2").arg(g).arg(n);
+        VideoInfo.decode_mode = VideoInfo.decode_mode.trimmed() + "\nDecode GPU: " + parts.join(" + ") + "\n";
+        qDebug().noquote() << "[nvgpudecode] マルチ GPU デコード:" << parts.join(" + ");
+    }
+}
+
+// NVDEC の出力コピーの完了（decode_ready）と、engine が枠を読み終えた印（consumed）のイベント（リングの段ごと）
+//   表示用 GPU のデコーダは hw_device_ctx を共有しているので、タイルの出力コピーは全部同じストリーム（dec_stream）に積まれる。
+//   全タイルを受け取った後に 1 回記録すれば全タイルの完了を表せる
+bool nvgpudecode::init_ready_events(bool ctxShared)
+{
+    // ★ hwcontext_cuda.c は hwctx->stream に常に NULL（既定ストリーム）を入れる。正常値なので弾かない。cuvid も同じ所へ積む
+    const AVCUDADeviceContext* cu = static_cast<const AVCUDADeviceContext*>(
+        reinterpret_cast<const AVHWDeviceContext*>(hw_device_ctx->data)->hwctx);
+    dec_stream = (cudaStream_t)cu->stream;
+
+    bool recordOk = false;
+    cudaEvent_t probe = nullptr;
+    if (cudaEventCreateWithFlags(&probe, cudaEventDisableTiming) == cudaSuccess) {
+        recordOk = cudaEventRecord(probe, dec_stream) == cudaSuccess;
+        cudaEventDestroy(probe);
+    }
+    cudaGetLastError();
+
+    dec_sync_by_event = ctxShared && recordOk;
+    if (!dec_sync_by_event) {
+        decode_ready_ev.clear();
+        // ★ ここに来たら NVDEC の転送完了を待てていない（症状: タイルの途中に水平の継ぎ目。pts は正しいので
+        //   TILE PTS MISMATCH には出ない）。VideoFrame::consumed を付けないので、engine の interop_stream は blocking のまま
+        //   （レガシー既定ストリームとの暗黙の同期が保険）。切り分け:
+        //   - ctxShared = false: 上に primary_ctx / current_ctx の失敗が出ている。FFmpeg がオプション名を変えた
+        //     （libavutil/hwcontext_cuda.c の cuda_flags_from_opts）
+        //   - recordOk = false: hwctx->stream が Runtime API から触れない値になった（cuda_context_init）
+        //   - 警告は出ないのに割れる: --default-stream per-thread でビルドすると Runtime API の 0 がスレッドごとの既定ストリーム
+        //     になり、cuvid のコピー先（Driver API の NULL = レガシー既定ストリーム）とずれる。dec_stream に cudaStreamLegacy を入れる
+        //   再現しやすいのは、16K タイル動画の再生中に裏で YouTube を流す（NVDEC を取り合う）
+        qWarning() << "[nvgpudecode] NVDEC 完了待ちを確立できません" << "ctxShared =" << ctxShared << "recordOk =" << recordOk
+                   << "- 映像が割れる可能性があります";
+        return true;
+    }
+
+    decode_ready_ev.assign(ringSize, nullptr);
+    for (cudaEvent_t& e : decode_ready_ev) {
+        if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
+            cudaGetLastError();
+            Error_String = "cudaEventCreate(decode_ready) failed";
+            return false;
+        }
+    }
+    qDebug() << "[nvgpudecode] NVDEC 完了待ち: イベント方式";
+
+    // engine が枠を読み終えた印（VideoFrame::consumed）。作れなければ付けない（engine は blocking のまま）
+    consumed_ev.assign(ringSize, nullptr);
+    for (cudaEvent_t& e : consumed_ev) {
+        if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
+            cudaGetLastError();
+            for (cudaEvent_t& x : consumed_ev) if (x) cudaEventDestroy(x);
+            consumed_ev.clear();
+            qWarning() << "[nvgpudecode] 読み終えた印のイベントを作れません（変換は blocking のまま）";
+            break;
+        }
+    }
+    return true;
+}
 
 //デコーダ設定
 const char*nvgpudecode::selectDecoder(const char* codec_name) {
@@ -838,19 +666,17 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
     pending->ring = ringNo;
     for (auto& [g, idx] : byGpu) {
         XferCodec& c = *codecs_[g];
-        if (c.packed()) {
-            // 詰めたまま渡す: 取り込みだけ。解凍は engine が upload で変換の直前に行う（出すコマだけ・Present の直後だけ。
-            //   以前はここで送ったコマを全部解凍していて、240Hz・16K の 4 倍速で表示用 GPU の解凍が 1 秒に 170〜220 回（出すのは 120）、
-            //   時刻も vblank と無関係なので描画・画面合成の時間帯に重なり、描画が vblank に遅れていた（docs/DECODE_CORE.md 8.5.3）
-            ok = ok && c.fetch(s, ringNo, xfer_stream_);
-            pending->codecs.push_back(codecs_[g]);
-        } else {
+        if (!c.packed()) {
             std::vector<XferCodec::Dst> dst;
             for (int i : idx) dst.push_back({ vd[i].r_y[ringNo], vd[i].r_ypitch, vd[i].r_uv[ringNo], vd[i].r_uvpitch });
             ok = ok && c.decompress(s, ringNo, xfer_stream_, dst);
-        }
-        if (c.packed()) {
-            // 詰めたまま渡す: Frame のタイルを展開先（リングの ringNo 段）に向ける
+        } else {
+            // 詰めたまま渡す: 取り込みだけ。解凍は engine が upload で変換の直前に行う（出すコマだけ・Present の直後だけ。
+            //   ここで送ったコマを全部解凍すると、出さないコマの解凍が描画・画面合成の時間帯に重なり、描画が vblank に遅れる。
+            //   docs/DECODE_CORE.md 8.5.3）
+            ok = ok && c.fetch(s, ringNo, xfer_stream_);
+            pending->codecs.push_back(codecs_[g]);
+            // Frame のタイルを展開先（リングの ringNo 段）に向ける
             for (size_t k = 0; k < idx.size(); k++) {
                 const int i = idx[k];
                 Frame.d_y[i]         = c.packedPlane(ringNo, int(2 * k));
@@ -1129,10 +955,7 @@ bool nvgpudecode::align_tiles_pts(std::vector<int64_t>& pts)
     if (N <= 1) return true;
     if ((int)pending_.size() != N) pending_.resize(N);
 
-    // 許容誤差は半フレーム
-    const int64_t tol = (VideoInfo.pts_per_frame > 1.0)
-                            ? (int64_t)(VideoInfo.pts_per_frame / 2.0)
-                            : 0;
+    const int64_t tol = half_frame_pts();   // 許容誤差は半フレーム
 
     std::vector<bool> dummy_got(N, true);   // ここでは got を進めない
     int dummy_count = N;                    // pump_stream の参照引数を埋めるだけ
@@ -1203,10 +1026,7 @@ bool nvgpudecode::check_tile_pts_mismatch()
     const int N = (int)vd.size();
     if (N <= 1) return true;
 
-    const int64_t tol = (VideoInfo.pts_per_frame > 1.0)
-                            ? (int64_t)(VideoInfo.pts_per_frame / 2.0)
-                            : 0;
-
+    const int64_t tol = half_frame_pts();
     const int64_t base = vd[0].hw_frames[ringNo]->best_effort_timestamp;
 
     for (int i = 1; i < N; i++) {
@@ -1230,112 +1050,130 @@ bool nvgpudecode::check_tile_pts_mismatch()
 }
 
 
-//映像シングルストリーム
-void nvgpudecode::get_singledecode_image() {
-    //----------- シーク処理 -----------
+// ==============================================================
+// 再生の 1 コマ（get_singledecode_image / get_multidecode_image 共通の下ごしらえ）
+// ==============================================================
+// シーク・逆再生なら flush して目標の手前のキーフレームへ。範囲の端に来たら high_res_seek_frame で反対の端へ行き、
+//   そこでコマを送るので false（このコマは済んだ）
+bool nvgpudecode::prepare_next_frame()
+{
     if (slider_No != Frame.FrameNo || video_reverse_flag) {
-        // ----------- 逆再生、通常シーク処理 -----------
         if (video_reverse_flag) {
             slider_No--;
-            if (Frame.FrameNo-1 < VideoInfo.start_range_framesNo){
-                high_res_seek_frame(Frame.FrameNo-1,false);
-                return;
+            if (Frame.FrameNo - 1 < VideoInfo.start_range_framesNo) {
+                high_res_seek_frame(Frame.FrameNo - 1, false);
+                return false;
             }
         }
-
-        avcodec_flush_buffers(vd[0].codec_ctx);
-        if (audio_ctx)
-            avcodec_flush_buffers(audio_ctx);
-
-        seek_file(vd[0].stream_index,
-                      frame_to_pts(slider_No),
-                      AVSEEK_FLAG_BACKWARD);
-
+        flush_decoders();
+        seek_file(vd[0].stream_index, frame_to_pts(slider_No), AVSEEK_FLAG_BACKWARD);
         Frame.FrameNo = slider_No;
         seek_flag = true;
-    }else if(Frame.FrameNo+1 > VideoInfo.end_range_framesNo){
-        // ----------- 範囲外シーク処理 -----------
-        //終端、始端に戻す
-        if(!video_reverse_flag){
-            high_res_seek_frame(Frame.FrameNo+1,false);
-            return;
-        }
+    } else if (Frame.FrameNo + 1 > VideoInfo.end_range_framesNo) {   // 順再生で範囲の終端: 始端へ
+        high_res_seek_frame(Frame.FrameNo + 1, false);
+        return false;
     }
+    return true;
+}
 
-    // ----------- パケット読み込みループ -----------
+// 全デコーダ（映像・音声）を flush し、保留パケットも捨てる（シーク前のパケットをシーク後のデコーダへ入れない）
+void nvgpudecode::flush_decoders()
+{
+    if (audio_ctx) avcodec_flush_buffers(audio_ctx);
+    for (auto& dec : vd) avcodec_flush_buffers(dec.codec_ctx);
+    clear_pending();
+}
+
+// 終端: デコーダに残っている出力を出させる（2 回目以降は AVERROR_EOF が返るだけ）
+void nvgpudecode::send_eof(int i)
+{
+    const int r = avcodec_send_packet(vd[i].codec_ctx, nullptr);
+    if (r < 0 && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet(EOF)", r);
+}
+
+// 1 本（タイル分割なし）: packet を送り、出たコマをリングへ受け取る。コマが出たら true
+//   ★ EAGAIN（出力が満杯）でパケットを捨てない（そのぶんコマが欠けてカクつく）。1 枚受け取って空けてから送り直す。
+//     受け取れたときも送り直す（以前は受け取れたらそのパケットを捨てていた）
+bool nvgpudecode::decode_single_packet()
+{
+    int r = avcodec_send_packet(vd[0].codec_ctx, packet);
+    bool got = false;
+    if (r == AVERROR(EAGAIN)) {
+        got = receive_into_slot(0);
+        r = avcodec_send_packet(vd[0].codec_ctx, packet);
+    }
+    if (r < 0 && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
+    if (got) return true;
+    return r == 0 && receive_into_slot(0);
+}
+
+//映像シングルストリーム
+void nvgpudecode::get_singledecode_image() {
+    if (!prepare_next_frame()) return;
+
     // ★ 終端（読めない失敗も）を何回見たか。終端 → 読み直し → 終端 を永久に繰り返さない
     //   （ここは processFrame のミューテックスの中なので、回り続けると GUI まで固まる）
     int eof_rounds = 0;
     while (!thread_stop_flag) {
-        int ret = read_packet();
+        const int ret = read_packet();
 
         // ---------- EOF（読めない失敗も。そのときは read_packet が fail_decode 済みなので抜ける）----------
         if (ret < 0) {
-            if (decode_failed_) { av_packet_unref(packet); return; }
-
-            avcodec_send_packet(vd[0].codec_ctx, nullptr);
-
-            if (receive_into_slot(0)) {
-                av_packet_unref(packet);
-                break;
-            }
+            av_packet_unref(packet);
+            if (decode_failed_) return;
+            send_eof(0);
+            if (receive_into_slot(0)) break;
 
             // 終端→先頭に戻ってループ（2 回目の終端は範囲の終わりと同じ扱い）
             if (Frame.FrameNo < VideoInfo.end_range_framesNo - 1 && ++eof_rounds < 2) {
-                avcodec_flush_buffers(vd[0].codec_ctx);
-                if (audio_ctx)
-                    avcodec_flush_buffers(audio_ctx);
-
-                seek_file(vd[0].stream_index,
-                              frame_to_pts(Frame.FrameNo + 1),
-                              AVSEEK_FLAG_ANY);
-            } else {
-                emit decode_end();
-                high_res_seek_frame(VideoInfo.start_range_framesNo,false);
-                // ★ high_res_seek_frame の中で既に1フレーム emit しているので、
-                //   ここでループを抜けて二重 emit を避ける
-                av_packet_unref(packet);
-                return;
+                flush_decoders();
+                seek_file(vd[0].stream_index, frame_to_pts(Frame.FrameNo + 1), AVSEEK_FLAG_ANY);
+                continue;
             }
-
-            av_packet_unref(packet);
-            continue;
+            emit decode_end();
+            high_res_seek_frame(VideoInfo.start_range_framesNo, false);   // ここで 1 コマ送るので、下の送り出しはしない
+            return;
         }
 
-        // ----------- AUDIO PACKET -----------
-        if (packet->stream_index == audio_stream_index) {
-            get_decode_audio();
-            av_packet_unref(packet);
-            continue;
-        }
-
-        // ----------- VIDEO PACKET -----------
-        if (packet->stream_index == vd[0].stream_index) {
-            // ★ EAGAIN でパケットを捨てない（マルチと同じ理由）。
-            //   単一ストリームではタイルズレにはならないが、
-            //   そのぶんフレームが欠けてカクつきの原因になる。
-            int r = avcodec_send_packet(vd[0].codec_ctx, packet);
-            if (r == AVERROR(EAGAIN)) {
-                if (receive_into_slot(0)) {
-                    av_packet_unref(packet);
-                    break;
-                }
-                r = avcodec_send_packet(vd[0].codec_ctx, packet);   // ★ 再送
-            }
-            if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
-            if (r == 0) {
-                if (receive_into_slot(0)) {
-                    av_packet_unref(packet);
-                    break;
-                }
-            }
-        }
+        bool got = false;
+        if (packet->stream_index == audio_stream_index) get_decode_audio();
+        else if (packet->stream_index == vd[0].stream_index) got = decode_single_packet();
         av_packet_unref(packet);
+        if (got) break;
     }
-    if (thread_stop_flag) { av_packet_unref(packet); return; }   // 閉じる途中
+    if (thread_stop_flag) return;   // 閉じる途中
 
     publish_decode_frame();
-    av_packet_unref(packet);
+}
+
+// 各タイルから 1 枚ずつ取り出す。戻り値 = 終端に当たった
+//   ★ パケットは pending_ に積んでから、まだフレームを取れていないタイルにだけ投入する（全員へ一斉に送らない。
+//     遅れているタイルだけが進む）。投入したら必ず受け取る（cuvid のプールを食わない）。
+//     pump_stream が送れず受け取れもしない・映像パケットがいつまでも来ないときに回り続けないよう、読み足しの回数で打ち切る
+bool nvgpudecode::collect_tile_frames(std::vector<bool>& got, std::vector<int64_t>& pts, int& got_count)
+{
+    const int N = (int)vd.size();
+    int read_guard = 0;
+    while (got_count < N && read_guard < kLoopGuard) {
+        // ① 保留分から、まだ取れていないタイルを進める
+        for (int i = 0; i < N; i++) {
+            for (int spin = 0; !got[i] && !pending_[i].empty() && spin < kLoopGuard; spin++)
+                pump_stream(i, got, pts, got_count);
+        }
+        if (got_count >= N) return false;
+
+        // ② 足りなければ読み足す（pending_ に積むだけ）
+        QElapsedTimer tr;
+        tr.start();
+        const bool more = read_into_pending();
+        prof_.read += tr.nsecsElapsed() / 1e6;
+        if (!more) return true;
+        read_guard++;
+    }
+    if (read_guard >= kLoopGuard)
+        warn_once_in_a_while(QString("[nvgpudecode] フレームを揃えられずに打ち切りました FrameNo=%1 (取得 %2/%3)")
+                                 .arg(Frame.FrameNo).arg(got_count).arg(N));
+    return false;
 }
 
 //映像マルチストリーム
@@ -1350,85 +1188,16 @@ void nvgpudecode::get_multidecode_image() {
     std::vector<int64_t> pts(N, AV_NOPTS_VALUE);   // ★ 各タイルが掴んだ絵の pts
     int got_count = 0;
 
-    //----------- シーク処理 -----------
-    if (slider_No != Frame.FrameNo || video_reverse_flag) {
-        // ----------- 逆再生、通常シーク処理 -----------
-        if (video_reverse_flag) {
-            slider_No--;
-            if (Frame.FrameNo-1 < VideoInfo.start_range_framesNo){
-                high_res_seek_frame(Frame.FrameNo-1,false);
-                return;
-            }
-        }
+    if (!prepare_next_frame()) return;
 
-        if (audio_ctx)
-            avcodec_flush_buffers(audio_ctx);
-        for (auto& dec : vd) {
-            avcodec_flush_buffers(dec.codec_ctx);
-        }
-        clear_pending();          // ★ flush したら保留パケットも捨てる
-
-        seek_file(vd[0].stream_index,
-                      frame_to_pts(slider_No),
-                      AVSEEK_FLAG_BACKWARD);
-
-        Frame.FrameNo = slider_No;
-        seek_flag = true;
-    }else if(Frame.FrameNo+1 > VideoInfo.end_range_framesNo){
-        // ----------- 範囲外シーク処理 -----------
-        //終端、始端に戻す
-        if(!video_reverse_flag){
-            high_res_seek_frame(Frame.FrameNo+1,false);
-            return;
-        }
-    }
-
-    // -------------------------------------------------------------
-    // ★ 各ストリームから 1 枚ずつ取り出す。
-    //
-    //   パケットは pending_ に積んでから、まだフレームを取れていない
-    //   ストリームにだけ投入する。全員へ一斉に送らないのが要点で、
-    //   これによって「遅れているタイルだけを進める」ことができる。
-    //   投入したら必ず受け取る（cuvid のプールを食わないため）。
-    // -------------------------------------------------------------
-    bool eof = false;
-    // ★ 空回りガード。pump_stream が EAGAIN で送れず受け取れもしない、
-    //   あるいは映像パケットがいつまでも来ない場合に無限ループしないよう、
-    //   読み足し回数で上限を切る。
-    int read_guard = 0;
-    while (got_count < N && read_guard < kLoopGuard) {
-
-        // ① 保留分から、まだ取れていないストリームを進める
-        for (int i = 0; i < N; i++) {
-            int spin = 0;
-            while (!got_frame[i] && !pending_[i].empty() && spin < kLoopGuard) {
-                pump_stream(i, got_frame, pts, got_count);
-                spin++;
-            }
-        }
-        if (got_count >= N) break;
-
-        // ② 足りなければ読み足す（pending_ に積むだけ）
-        QElapsedTimer tr;
-        tr.start();
-        const bool more = read_into_pending();
-        prof_.read += tr.nsecsElapsed() / 1e6;
-        if (!more) { eof = true; break; }
-        read_guard++;
-    }
-
-    if (read_guard >= kLoopGuard) {
-        warn_once_in_a_while(
-            QString("[nvgpudecode] フレームを揃えられずに打ち切りました FrameNo=%1 (取得 %2/%3)")
-                .arg(Frame.FrameNo).arg(got_count).arg(N));
-    }
+    const bool eof = collect_tile_frames(got_frame, pts, got_count);
 
     // ----------- EOF 処理 -----------
     if (eof) {
         for (int i = 0; i < N; i++) {
             // ★ 取得済みのタイルには触らない（receive が消してしまう）
             if (got_frame[i]) continue;
-            avcodec_send_packet(vd[i].codec_ctx, nullptr);
+            send_eof(i);
             if (receive_into_slot(i, &pts[i])) {
                 got_frame[i] = true; got_count++;
             }
@@ -1484,18 +1253,11 @@ void nvgpudecode::emit_decode_breakdown(double totalMs)
 }
 
 // ==============================================================
-// ★ デコード結果の引き渡し（旧 CUDA_RGBA_to_merge）
-//
-//   ここではもう RGBA を作らない。
-//   NVDEC が出力した NV12 タイルのポインタを VideoFrame に載せるだけ。
-//   NV12→RGBA 結合は GUI スレッドが全解像度の画像へ surface object 経由で直接書き込む
-//   （Qt Quick 版は VideoEngine::upload、Widgets 版は GLWidget::uploadToGLTexture）。
-//
-//   ・★ cuvid は出力コピーを積むだけで同期せずに戻る。待ちは下で記録する
-//     decode_ready イベントを使って GUI 側に取らせる。
-//   ・タイルの寿命は vd[i].hw_frames のリングが一周するまで。
-//     枠を使い回す前に engine の「読み終えた」印（VideoFrame::consumed）を GPU 側で待つ
-//     （wait_slot_consumed。engine の変換は non-blocking のストリームなので、段数の余裕だけには頼らない）。
+// デコード結果の引き渡し（タイルのポインタを VideoFrame に載せて送る。RGBA への変換は GUI スレッド）
+//   ・★ cuvid は出力コピーを積むだけで同期せずに戻る。待ちは下で記録する decode_ready を GUI 側に GPU で待たせる
+//   ・タイルの寿命は vd[i].hw_frames のリングが一周するまで。枠を使い回す前に engine の「読み終えた」印
+//     （VideoFrame::consumed）を GPU 側で待つ（wait_slot_consumed。engine の変換は non-blocking のストリームなので、
+//     段数の余裕だけには頼らない）
 // ==============================================================
 void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
 
@@ -1553,19 +1315,11 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
         mismatch_skips_ = 0;
     }
 
-    // ★ 表示に回らないコマは送らない（vsync オンのリフレッシュより速い再生で、表示の待ち行列にコマが待っているとき）。
-    //   デコードは済んでいる（HEVC は前のコマを参照するので飛ばせない）。別 GPU からの転送（圧縮を含む）・表示用 GPU での
-    //   組み立て・GUI への受け渡しを、このコマの全タイルまとめてやめ、番号と再生位置だけ進める。
-    //   以前は表示の直前（PlayerController::decode_view）で捨てていたので、捨てるコマも表示用 GPU へ流れ込み続け
-    //   （16K 10bit・4 GPU・圧縮なしで約 26GB/s）、表示の GPU の処理が vblank に間に合わずデコードの上限が 60 に下がっていた。
-    //   判断はこのスレッドが 1 コマに 1 回だけ行うので、タイルごとに割れることはない。CUDA_VIEWER_DECODE_SKIP=0 で使わない
-    //   ★ 捨てたコマはリングを回さない（次のデコードは同じ枠へ）。GUI に渡していないので、その枠を読む人はいない。
-    //     以前は捨てるたびに回していたので、GUI が出す vblank を待って持っているコマ（未受け取り。表示のペースの待ち行列）の
-    //     枠まで一周して上書きしていた。持っている間にリングの段数（8）より多く捨てると起きる: 60Hz・重い画像処理（1 コマ
-    //     約 33ms、3 vblank ごと）でデコードが約 210 コマ/秒・捨てる約 190 コマ/秒のとき、表示用 GPU でデコードしたタイル
-    //     （画面の 1/4）だけが新しいコマになって絵が割れた（別 GPU のタイルは捨てたコマを転送しないので古いまま）。
-    //     回さなければ枠を使うのは GUI に渡したコマだけになり、未受け取り（max_decode_ahead）と GPU の読み終わり
-    //     （wait_slot_consumed）の勘定どおりに守られる
+    // ★ 表示に回らないコマは送らない（出せる速さより速い再生。判断は can_skip_for_display、経緯は RENDER_CORE.md 2.3）。
+    //   デコードは済んでいる（HEVC は前のコマを参照するので飛ばせない）。別 GPU からの転送・表示用 GPU での組み立て・
+    //   GUI への受け渡しを、このコマの全タイルまとめてやめ、番号と再生位置だけ進める（1 コマに 1 回の判断なので割れない）。
+    //   ★ 捨てたコマはリングを回さない（次のデコードは同じ枠へ）。回すと、GUI が vblank を待って持っているコマの枠まで
+    //     一周して上書きし、表示用 GPU のタイルだけ新しいコマになって絵が割れる（DECODE_CORE.md 3.6）
     if (got && can_skip_for_display()) {
         advance_frame_no(vd[0].hw_frames[ringNo]->best_effort_timestamp);
         if (decode_skipped_ < 65535) ++decode_skipped_;
@@ -1809,102 +1563,53 @@ void nvgpudecode::high_res_seek_frame(int targetFrameNo,bool heavy_UI_flag)
     }
 }
 
-//高精度シークシングルストリーム
+//高精度シークシングルストリーム（目標の手前のキーフレームから目標のコマまでデコードする）
 void nvgpudecode::high_res_seek_frame_single(int targetFrameNo){
-    // ----------- シーク処理 -----------
-    avcodec_flush_buffers(vd[0].codec_ctx);
-    if (audio_ctx)
-        avcodec_flush_buffers(audio_ctx);
+    flush_decoders();
+    seek_file(vd[0].stream_index, frame_to_pts(targetFrameNo), AVSEEK_FLAG_BACKWARD);
 
-    seek_file(vd[0].stream_index,
-                  frame_to_pts(targetFrameNo),
-                  AVSEEK_FLAG_BACKWARD);
-
-    // ----------- パケット読み込みループ -----------
-    //デコードループ(最初はback1Frame記憶用)
-    int FrameNo = targetFrameNo-1;
-    if(FrameNo<0){
-        FrameNo = 0;
-    }
-    // ★ 終端に当たってデコーダも空、という状態を何回見たか。
-    //   目標が実在しない位置だと、読み直し -> 終端 を永久に繰り返す。
+    // 1 つ手前のコマ（コマ戻し用。最初は目標の 1 つ前）
+    int FrameNo = std::max(0, targetFrameNo - 1);
+    // ★ 終端に当たってデコーダも空、という状態を何回見たか。目標が実在しない位置だと、読み直し → 終端 を永久に繰り返す
     int eof_rounds = 0;
 
-    while(!thread_stop_flag){
-        // ★ 内側にも停止要求を見せる。外側だけだと、1 回のスキャンが
-        //   長いファイルでクローズ時に待たされる。
+    while (!thread_stop_flag) {
+        // 1 コマ出るまで読む（★ 内側にも停止要求を見せる。1 回のスキャンが長いファイルで閉じるときに待たされない）
         while (!thread_stop_flag) {
-            int ret = read_packet();
+            const int ret = read_packet();
 
             // ---------- EOF（読めない失敗も。read_packet が fail_decode 済み）----------
             if (ret < 0) {
-                avcodec_send_packet(vd[0].codec_ctx, nullptr);
-                if (receive_into_slot(0)) {
-                    av_packet_unref(packet);
-                    break;
-                }
+                av_packet_unref(packet);
+                send_eof(0);
+                if (receive_into_slot(0)) break;
 
-                // ★ デコーダも空。これ以上このファイルから先へは進めない。
-                //   1 回だけ読み直しを許し、それでも届かなければ諦める。
+                // ★ デコーダも空。これ以上このファイルから先へは進めない。1 回だけ読み直しを許し、それでも届かなければ諦める
                 if (++eof_rounds >= 2) {
-                    av_packet_unref(packet);
                     publish_seek_fallback(targetFrameNo);
                     return;
                 }
-
                 // 終端→先頭に戻ってループ
-                uint64_t seek_frame{};
-                if (Frame.FrameNo < VideoInfo.end_range_framesNo - 1) {
-                    seek_frame = Frame.FrameNo + 1;
-                }
-
-                avcodec_flush_buffers(vd[0].codec_ctx);
-                if (audio_ctx)
-                    avcodec_flush_buffers(audio_ctx);
-
-                seek_file(vd[0].stream_index,
-                              frame_to_pts(seek_frame),
-                              AVSEEK_FLAG_ANY);
-
-                av_packet_unref(packet);
+                const int64_t seek_frame = (Frame.FrameNo < VideoInfo.end_range_framesNo - 1) ? Frame.FrameNo + 1 : 0;
+                flush_decoders();
+                seek_file(vd[0].stream_index, frame_to_pts(seek_frame), AVSEEK_FLAG_ANY);
                 continue;
             }
 
-            // ----------- VIDEO PACKET -----------
-            if (packet->stream_index == vd[0].stream_index) {
-                // ★ EAGAIN でパケットを捨てない
-                int r = avcodec_send_packet(vd[0].codec_ctx, packet);
-                if (r == AVERROR(EAGAIN)) {
-                    if (receive_into_slot(0)) {
-                        av_packet_unref(packet);
-                        break;
-                    }
-                    r = avcodec_send_packet(vd[0].codec_ctx, packet);   // ★ 再送
-                }
-                if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
-                if (r == 0) {
-                    if (receive_into_slot(0)) {
-                        av_packet_unref(packet);
-                        break;
-                    }
-                }
-            }
-            // ★ 映像以外（音声など）のパケットもここで解放する。
-            //   シークは最後のキーフレームから目標まで読み続けるので、
-            //   取りこぼすとその区間ぶん丸ごと漏れる。
+            // ★ 映像以外（音声など）のパケットもここで解放する（シークはキーフレームから目標まで読み続けるので、
+            //   取りこぼすとその区間ぶん丸ごと漏れる）
+            const bool got = packet->stream_index == vd[0].stream_index && decode_single_packet();
             av_packet_unref(packet);
+            if (got) break;
         }
 
         //1 つ手前のコマを覚えてから、今のコマの番号を出す
         back1FrameNo = FrameNo;
         FrameNo = pts_to_frame(vd[0].hw_frames[ringNo]->best_effort_timestamp);
-
-        //ターゲットフレームの番号かどうか判定
-        if(targetFrameNo <= FrameNo){
+        if (targetFrameNo <= FrameNo) {
             publish_decode_frame();
             break;
         }
-        av_packet_unref(packet);
     }
 }
 
@@ -1913,45 +1618,17 @@ void nvgpudecode::high_res_seek_frame_multi(int targetFrameNo){
     const int N = (int)vd.size();
     if ((int)pending_.size() != N) pending_.resize(N);
 
-    // ----------- シーク処理 -----------
-    // ビデオ/オーディオの両方 flush
-    if (audio_ctx)
-        avcodec_flush_buffers(audio_ctx);
+    flush_decoders();
+    seek_file(vd[0].stream_index, frame_to_pts(targetFrameNo), AVSEEK_FLAG_BACKWARD);
 
-    for (auto& dec : vd) {
-        avcodec_flush_buffers(dec.codec_ctx);
-    }
-    clear_pending();              // ★ flush したら保留パケットも捨てる
-
-    seek_file(vd[0].stream_index,
-                  frame_to_pts(targetFrameNo),
-                  AVSEEK_FLAG_BACKWARD);
-
-    //デコードループ(最初はback1Frame記憶用)
-    int FrameNo = targetFrameNo-1;
-    if(FrameNo<0){
-        FrameNo = 0;
-    }
+    // 1 つ手前のコマ（コマ戻し用。最初は目標の 1 つ前）
+    int FrameNo = std::max(0, targetFrameNo - 1);
 
     while(!thread_stop_flag){
         std::vector<bool>    got_frame(N, false);
         std::vector<int64_t> pts(N, AV_NOPTS_VALUE);
         int got_count = 0;
-
-        bool eof = false;
-        int  read_guard = 0;
-        while (got_count < N && read_guard < kLoopGuard) {
-            for (int i = 0; i < N; i++) {
-                int spin = 0;
-                while (!got_frame[i] && !pending_[i].empty() && spin < kLoopGuard) {
-                    pump_stream(i, got_frame, pts, got_count);
-                    spin++;
-                }
-            }
-            if (got_count >= N) break;
-            if (!read_into_pending()) { eof = true; break; }
-            read_guard++;
-        }
+        const bool eof = collect_tile_frames(got_frame, pts, got_count);
 
         // -------------------------------------------------------------
         // ★ 終端では各デコーダが出力遅延ぶんのコマを抱えている
@@ -1981,7 +1658,7 @@ void nvgpudecode::high_res_seek_frame_multi(int targetFrameNo){
             //   pts_per_frame を通るので、タイル間の関係は崩れない。
             const double ppf = VideoInfo.pts_per_frame;
             for (int i = 0; i < N; i++) {
-                avcodec_send_packet(vd[i].codec_ctx, nullptr);
+                send_eof(i);
                 for (;;) {
                     // 目標に届いているならそれ以上進めない（行き過ぎ防止）
                     if (got_frame[i] && ppf > 0.0 && pts[i] != AV_NOPTS_VALUE &&

@@ -249,7 +249,6 @@ private:
 
     void FBO_Rendering(const VideoFrame& Frame);
     void encodeFrame(const VideoFrame& Frame);   // 全解像度の処理後をエンコーダへ
-    void finishEncode();                  // エンコーダを閉じて結果を通知（完了 / 中断）
     void abortEncode(const char* what, cudaError_t err);   // 受け渡しの失敗で中断する（エンコード中だけ）
 
     FilterTaps gaussKernel_, avgKernel_;  // ガウシアン / 平均化の係数（FilterKernel から）
@@ -276,7 +275,7 @@ private:
     D3D11Planes d3dPlanes_;
     void doScreenshot(const VideoFrame& Frame);   // 画像保存（videoengine_screenshot.cpp）
 
-    bool mergeToSurface(const VideoFrame& Frame, const SplitSurf& surf);
+    bool nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& surf);   // NVDEC のタイル（8bit / 10bit）
     bool yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf);
 
     // ---- 表示（表示用の縮小と表示ツール → 裏の組のテクスチャ）----
@@ -403,7 +402,6 @@ private:
     // 処理経路: false = 8bit（RGBA8）、true = 10bit（RGBA16）。全解像度の入力・処理後がこの形式
     bool rgba16_ = false;
     bool wantsRgba16(const VideoFrame& Frame) const;   // この素材は 10bit 経路で処理するか
-    bool p010ToSurface(const VideoFrame& Frame, const SplitSurf& surf);   // 10bit 経路の NVDEC 入力
     int FrameNo = 0;
     bool frame_valid_ = false;
     quint64 frame_serial_ = 0;

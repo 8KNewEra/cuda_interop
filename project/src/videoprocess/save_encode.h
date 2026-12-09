@@ -15,7 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include "qmutex.h"
+#include <QMutex>
 #include "src/imageprocess/cuda_imageprocess.h"
 #include "src/main/__global__.h"
 #include "src/videoprocess/xfer_codec.h"
@@ -95,16 +95,10 @@ struct VideoEncoder {
     std::condition_variable slot_cv;            // slot解放通知  (メインが待つ)
     std::queue<EncodeJob>   jobs;
 
-    // ★ 統計・ログ用カウンタ（占有判定には使わない）
-    //   旧実装は occupied = submitted - completed で slot の空きを判定して
-    //   いたが、これは「出力パケット順 == 入力フレーム順」「1フレーム=1
-    //   パケット」を暗黙に仮定しており、B-frame などで崩れると
-    //   NVENC が読んでいる最中の面に次フレームを書いてしまう。
-    //   現在は FrameSlot::submitted_to_worker と AVFrame の参照カウントで
-    //   判定する（wait_slot_free 参照）。
+    // ログ用のカウンタ（slot の空きの判定には使わない。判定は FrameSlot::submitted_to_worker と
+    //   AVFrame の参照カウント: wait_slot_free）
     uint64_t submitted     = 0;                 // メインが投入したフレーム数
     uint64_t completed     = 0;                 // ワーカーが回収したパケット数
-    int      ring_capacity = 1;                 // = encodeRingSize
 };
 
 struct AudioJob
@@ -165,7 +159,7 @@ private:
     bool ck(cudaError_t e, const char* what);   // CUDA API の戻り値（失敗なら fail して false）
 
     void initialized_ffmpeg_hardware_context(int i);
-    void initialized_ffmpeg_codec_context(int i,int max_split);
+    void initialized_ffmpeg_codec_context(int i);
     int height_,width_;          // 書き出す大きさ（偶数に切り下げ済み）
     int texW_ = 0, texH_ = 0;    // 入力テクスチャ（FBO）の大きさ
 
@@ -224,8 +218,7 @@ private:
     std::condition_variable audioCV;
     std::thread audioThread;
     std::atomic<bool> audioRunning = false;
-    std::mutex audioEncMutex;
-    void audio_loop();
+    void audio_loop();                          // 音声エンコーダ（audio_enc_ctx / audio_fifo / swr_enc）を触るのはこのスレッドだけ
     void stop_audio_thread();
     void audio_flush();
     AVFrame* alloc_audio_frame(int n);          // 音声フレーム（失敗したら fail して nullptr）

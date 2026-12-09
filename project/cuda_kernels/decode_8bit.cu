@@ -3,8 +3,9 @@
 //   入力は 8bit / 10bit どちらもあるが、出力は常に RGBA8（10bit 入力も 8bit に落とす）
 //
 //   前半: NVDEC の NV12。QML 版は行ごとのカーネル（decode_rows_nv12_to_rgba8_kernel、decode_rows.cuh）が本線で、
-//         圧縮転送の詰めたタイルもこれで読む。画素ごとの旧版（1 ストリーム、x2 / x4 / x8 の結合）は
-//         Widgets 版と、先頭・pitch が 16 の倍数でないときの予備
+//         圧縮転送の詰めたタイルもこれで読む。画素ごとの nv12_tiles_to_rgba8_surf_kernel は先頭・pitch が 16 の倍数で
+//         ないときの予備（10bit の p010_tiles_to_rgba16_surf_kernel と対。本数は tile_layout.h の 1〜16 本）。
+//         1 ストリームと x2 / x4 / x8 の結合のカーネルは Widgets 版（GLWidget）だけが使う
 //   後半: CPU デコード（cpudecode / avidecode）の YUV / RGB プレーン
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
@@ -58,9 +59,8 @@ __device__ __forceinline__ uchar4 nv12_pixel_to_rgba_8bit(
 }
 
 // ==============================================================
-// NVDEC の NV12 タイル → RGBA8（8bit の NVDEC 経路の本線。タイル分割 x1 / x2 / x4 / x8 共通）
-//   行ごとの共通部（decode_rows.cuh）で読み、圧縮転送の詰めたタイルは差分を戻しながら変換する。
-//   下のタイル数ごとのカーネルは、先頭・pitch が 16 の倍数でないときの保険
+// NVDEC の NV12 タイル → RGBA8（8bit の NVDEC 経路の本線。タイルの本数によらない）
+//   行ごとの共通部（decode_rows.cuh）で読み、圧縮転送の詰めたタイルは差分を戻しながら変換する
 // ==============================================================
 namespace {
 struct WriteRgba8 {
@@ -82,7 +82,30 @@ __global__ void decode_rows_nv12_to_rgba8_kernel(
 }
 
 // ==============================================================
-// シングルストリーム 8bit
+// NVDEC の NV12 タイル → RGBA8（画素ごと。先頭・pitch が 16 の倍数でないときの予備。詰めたタイルは扱えない）
+//   タイルは左上から行ごとの順（列数 t.cols）。decode_10bit.cu の p010_tiles_to_rgba16_surf_kernel と同じ形
+// ==============================================================
+extern "C"
+__global__ void nv12_tiles_to_rgba8_surf_kernel(
+    SplitSurf out,
+    P010Tiles t,
+    int outW, int outH)
+{
+    const int ox = blockIdx.x * blockDim.x + threadIdx.x;
+    const int oy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (ox >= outW || oy >= outH) return;
+
+    const int tx = ox / t.srcW;
+    const int ty = oy / t.srcH;
+    const int q  = ty * t.cols + tx;
+    if (tx >= t.cols || q >= t.count) return;
+
+    const uchar4 pixel = nv12_pixel_to_rgba_8bit(t.y[q], t.yp[q], t.uv[q], t.uvp[q], ox - tx * t.srcW, oy - ty * t.srcH);
+    out.write(pixel, ox, oy);
+}
+
+// ==============================================================
+// シングルストリーム 8bit（Widgets 版）
 // ==============================================================
 extern "C"
 __global__ void nv12_to_rgba_8bit_surf_kernel(
