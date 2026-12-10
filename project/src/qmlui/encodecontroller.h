@@ -98,6 +98,7 @@ class EncodeController : public QObject
     Q_PROPERTY(QString vramInfo       READ vramInfo       NOTIFY changed)
     // 幅・高さが奇数で切り詰めて書き出すときの注記（偶数なら空）
     Q_PROPERTY(QString sizeNote       READ sizeNote       NOTIFY changed)
+    Q_PROPERTY(QString blockReason    READ blockReason    NOTIFY changed)   // 空でなければ書き出せない（開始ボタンを無効に）
 
     // ---- 音声 ----
     Q_PROPERTY(bool audioAvailable READ audioAvailable NOTIFY changed)
@@ -218,6 +219,7 @@ public:
     QString rateInfoMax() const;
     QString vramInfo() const;
     QString sizeNote() const;
+    QString blockReason() const;
 
     bool audioAvailable() const;
     bool audioEnabled() const { return es().audio_enable; }
@@ -272,7 +274,12 @@ private:
     int  encodeRing() const;
     static const GPUInfo* findGpu(int deviceId);   // g_GPUInfo から（無ければ nullptr）
     void refuseStart(const QString& why);          // 始めない理由を status_ に出す（start の前の確かめ）
-    bool tileAllowed(int tiles) const;
+    // GeForce（TITAN を含む）は NVENC の同時セッションがシステム全体で 8 本まで（プロ向けの GPU は制限なし）。1 タイル = 1 本
+    static constexpr int kGeForceEncodeSessions = 8;
+    static bool sessionLimitedGpu(const GPUInfo& g);
+    bool allEncodeGpusSessionLimited() const;   // エンコードに使う GPU（重み 1 以上）が全部 GeForce
+    bool tileFits(int tiles) const;             // 並び・偶数・NVENC の 1 本の上限（8192）だけを見る
+    bool tileAllowed(int tiles) const;          // tileFits ＋ GeForce の本数
     bool codecAllowed(const QString& c) const;
     bool bframeAllowed(int bf) const;
     bool tuneAllowed(const QString& t) const;

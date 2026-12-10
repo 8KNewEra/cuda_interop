@@ -451,6 +451,7 @@ Item {
                                 anchors.margins: 12
                                 anchors.leftMargin: 14
                                 spacing: 6
+                                InfoLine { visible: encoder.blockReason.length > 0; text: encoder.blockReason; dot: Theme.marker }
                                 InfoLine { visible: encoder.sizeNote.length > 0; text: encoder.sizeNote; dot: Theme.marker }
                                 InfoLine { visible: encoder.rateInfoTarget.length > 0; text: encoder.rateInfoTarget }
                                 InfoLine { visible: encoder.rateInfoMax.length > 0; text: encoder.rateInfoMax; dot: Theme.histB }
@@ -652,7 +653,7 @@ Item {
                     }
 
                     PlainButton { text: "キャンセル"; enabled: encoder.encoding; onClicked: encoder.cancel() }
-                    PlainButton { primary: true; text: "エンコード開始"; enabled: !encoder.encoding; onClicked: encoder.start() }
+                    PlainButton { primary: true; text: "エンコード開始"; enabled: !encoder.encoding && encoder.blockReason.length === 0; onClicked: encoder.start() }
                 }
             }
         }

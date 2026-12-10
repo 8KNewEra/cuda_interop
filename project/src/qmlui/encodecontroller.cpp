@@ -94,7 +94,34 @@ QString EncodeController::sizeNote() const
     return QString("幅・高さが奇数のため %1×%2 で書き出します（%3 を除く）").arg(canvasW()).arg(canvasH()).arg(cut.join("・"));
 }
 
+// GeForce か（NVENC の同時セッションの制限がある GPU。名前で見る。TITAN も GeForce と同じ扱い）
+bool EncodeController::sessionLimitedGpu(const GPUInfo& g)
+{
+    return g.deviceName.contains(QLatin1String("GeForce"), Qt::CaseInsensitive)
+        || g.deviceName.contains(QLatin1String("TITAN"), Qt::CaseInsensitive);
+}
+
+// エンコードに使う GPU（重み 1 以上。表示用 GPU は必ず 1 以上）が全部 GeForce か。
+//   そのときはタイル（= NVENC のセッション）を 8 本までしか出さない。プロ向けの GPU が混ざっていれば 16 本まで出し、
+//   GeForce に割り当てた本数は開始の前に確かめる（start）
+bool EncodeController::allEncodeGpusSessionLimited() const
+{
+    bool any = false;
+    for (const auto& g : g_GPUInfo) {
+        if (g.tile_weight <= 0) continue;
+        if (!sessionLimitedGpu(g)) return false;
+        any = true;
+    }
+    return any;
+}
+
 bool EncodeController::tileAllowed(int tiles) const
+{
+    if (tiles > kGeForceEncodeSessions && allEncodeGpusSessionLimited()) return false;
+    return tileFits(tiles);
+}
+
+bool EncodeController::tileFits(int tiles) const
 {
     const int W = canvasW(), H = canvasH();
     // 1 タイルの幅・高さが偶数で割り切れること（4:2:0。奇数だと NVENC が偶数に切り上げて書き出し、
@@ -104,6 +131,19 @@ bool EncodeController::tileAllowed(int tiles) const
     if (tiles > 1 && (W % (2 * wt) != 0 || H % (2 * ht) != 0)) return false;
     // 1 タイルが NVENC の上限（8192）以内（H.264 の 4096 は codecAllowed）
     return W / wt <= 8192 && H / ht <= 8192;
+}
+
+// 書き出せない理由（空 = 書き出せる）。選べるタイル数が 1 つも無いとき（32K は 4×4 = 16 本だけ。1 本 8192 まで）
+QString EncodeController::blockReason() const
+{
+    for (int t : {1, 2, 4, 8, 16}) if (tileAllowed(t)) return {};
+    int need = 0;   // セッションの制限が無ければ選べる最小の本数
+    for (int t : {1, 2, 4, 8, 16}) if (tileFits(t)) { need = t; break; }
+    if (need > 0)
+        return QString("この GPU 構成では %1×%2 を書き出せません（1 本 8192 までなので %3 本に分ける必要があり、"
+                       "GeForce の同時エンコードは %4 本まで）。プロ向けの GPU にタイルを割り当てると書き出せます")
+            .arg(canvasW()).arg(canvasH()).arg(need).arg(kGeForceEncodeSessions);
+    return QString("%1×%2 は書き出せません（タイル 1 本は 8192×8192 まで、並びは 4×4 まで）").arg(canvasW()).arg(canvasH());
 }
 
 bool EncodeController::codecAllowed(const QString& c) const
@@ -761,7 +801,7 @@ void EncodeController::setGpuWeight(int deviceId, int weight)
         g.tile_weight = std::clamp(weight, g.openglEnable ? 1 : 0, 10);
         break;
     }
-    updateTileAllocation();
+    normalize();   // 使う GPU が GeForce だけになると選べるタイル数が変わる（tileAllowed）。割り当ても作り直す
     emit changed();
 }
 
@@ -860,6 +900,22 @@ void EncodeController::start()
         s.encode_path = fileCheck(s.encode_path);
 
     s.tile_gpu_map = buildTileGpuMap();
+
+    // 書き出せる並びが無い（32K を GeForce だけで等。blockReason）・GeForce に割り当てた本数が同時エンコードの上限を超える
+    if (const QString why = blockReason(); !why.isEmpty()) {
+        refuseStart(why);
+        return;
+    }
+    int limited = 0;
+    for (int dev : s.tile_gpu_map) {
+        const GPUInfo* g = findGpu(dev);
+        if (g && sessionLimitedGpu(*g)) limited++;
+    }
+    if (limited > kGeForceEncodeSessions) {
+        refuseStart(QString("GeForce に割り当てたタイルが %1 本あります（GeForce の同時エンコードは %2 本まで）。"
+                            "GeForce の重みを下げてください").arg(limited).arg(kGeForceEncodeSessions));
+        return;
+    }
 
     // VRAM が足りなければ始めない（途中の確保の失敗で止まるより先に、どの GPU が足りないかを出す）
     const QString vram = vramShortage(s.tile_gpu_map);
