@@ -146,7 +146,7 @@ Item {
                     KeyLabel { text: "保存フォーマット" }
                     Select {
                         Layout.fillWidth: true
-                        tip: "JPG / BMP は常に 8bit です。PNG / TIFF は下の「ビット深度」で選べます。"
+                        tip: "JPG / BMP は 8bit のみ。PNG / TIFF は「ビット深度」で選べます。"
                         options: shotSettings.formatOptions
                         value: shotSettings.format
                         onPicked: (v) => shotSettings.setValue("format", v)
@@ -182,7 +182,7 @@ Item {
                     KeyLabel { text: "色差サンプリング" }
                     Select {
                         Layout.fillWidth: true
-                        tip: "4:4:4 は細部の色再現に優れますが、ファイルサイズが大きくなります。"
+                        tip: "4:4:4 は色の細部まで残りますが、ファイルは大きくなります。"
                         options: shotSettings.jpegSubsamplingOptions
                         value: shotSettings.jpegSubsampling
                         onPicked: (v) => shotSettings.setValue("jpegSubsampling", v)
@@ -196,7 +196,7 @@ Item {
                     KeyLabel { text: "ビット深度" }
                     Select {
                         Layout.fillWidth: true
-                        tip: "10bit を選べるのは 10bit 以上の動画のときです。ファイルは 16bit 形式になり、8bit の約 2 倍の大きさになります。"
+                        tip: "10bit 以上の動画のときだけ選べます。16bit で保存するので、ファイルは 8bit の約 2 倍です。"
                         options: shotSettings.depthOptions
                         value: shotSettings.depth
                         onPicked: (v) => shotSettings.setValue("depth", v)
@@ -210,7 +210,7 @@ Item {
                     KeyLabel { text: "ディザ" }
                     Select {
                         Layout.fillWidth: true
-                        tip: "10bit の動画を 8bit で保存するときに、細かいノイズを足してグラデーションの縞を目立たなくします。画素の値をそのまま使いたい（解析など）ときは「なし」にしてください。"
+                        tip: "10bit の動画を 8bit で保存するとき、細かいノイズを足してグラデーションの縞を抑えます。値をそのまま残したいときは「なし」。"
                         options: shotSettings.ditherOptions
                         value: shotSettings.dither
                         onPicked: (v) => shotSettings.setValue("dither", v)
@@ -224,7 +224,7 @@ Item {
                     KeyLabel { text: "圧縮レベル" }
                     Select {
                         Layout.fillWidth: true
-                        tip: "可逆圧縮のため画質は変わりません。high ほどファイルは小さくなり、保存に時間がかかります。"
+                        tip: "可逆圧縮なので画質は同じです。high ほど小さく、保存は遅くなります。"
                         options: shotSettings.modeOptions
                         value: shotSettings.mode
                         onPicked: (v) => shotSettings.setValue("mode", v)

@@ -110,8 +110,7 @@ bool PlayerController::refuseOnGpuFault()
     const QString text = gpuFaultText_;
     QMetaObject::invokeMethod(this, [text]() {
         QMessageBox::critical(nullptr, tr("GPU のエラー"),
-                              tr("GPU で回復できないエラーが起きたため、続けられません。\n%1\n\n"
-                                 "アプリを再起動してください。").arg(text), QMessageBox::Ok);
+                              tr("GPU でエラーが起きました。アプリを再起動してください。\n\n%1").arg(text), QMessageBox::Ok);
     }, Qt::QueuedConnection);
     return true;
 }
@@ -529,7 +528,7 @@ void PlayerController::start_decode_thread(const QString& filePath)
         closeFile();
         QMetaObject::invokeMethod(this, [error]() {
             QMessageBox::warning(nullptr, tr("デコードエラー"),
-                                 tr("デコード中にエラーが発生しました:\n%1").arg(error), QMessageBox::Ok);
+                                 tr("デコードに失敗しました。\n%1").arg(error), QMessageBox::Ok);
         }, Qt::QueuedConnection);
     }, Qt::SingleShotConnection);
 

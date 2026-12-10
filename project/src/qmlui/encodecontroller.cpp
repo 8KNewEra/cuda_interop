@@ -140,10 +140,9 @@ QString EncodeController::blockReason() const
     int need = 0;   // セッションの制限が無ければ選べる最小の本数
     for (int t : {1, 2, 4, 8, 16}) if (tileFits(t)) { need = t; break; }
     if (need > 0)
-        return QString("この GPU 構成では %1×%2 を書き出せません（1 本 8192 までなので %3 本に分ける必要があり、"
-                       "GeForce の同時エンコードは %4 本まで）。プロ向けの GPU にタイルを割り当てると書き出せます")
+        return QString("この GPU 構成では %1×%2 を書き出せません（%3 タイル必要、GeForce は同時 %4 本まで）")
             .arg(canvasW()).arg(canvasH()).arg(need).arg(kGeForceEncodeSessions);
-    return QString("%1×%2 は書き出せません（タイル 1 本は 8192×8192 まで、並びは 4×4 まで）").arg(canvasW()).arg(canvasH());
+    return QString("%1×%2 は書き出せません（1 タイル 8192×8192 まで）").arg(canvasW()).arg(canvasH());
 }
 
 bool EncodeController::codecAllowed(const QString& c) const
@@ -590,12 +589,12 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap) const
         logList << QString("GPU%1 見積もり %2 GB / 使える %3 GB（空き %4 GB）")
                        .arg(dev).arg(bytes / 1e9, 0, 'f', 2).arg(usable / 1e9, 0, 'f', 2).arg(freeB / 1e9, 0, 'f', 2);
         if (bytes > usable)
-            shortList << QString("GPU%1 必要 約 %2 GB / 使える %3 GB")
+            shortList << QString("GPU%1: 必要 %2 GB / 使える %3 GB")
                              .arg(dev).arg(bytes / 1e9, 0, 'f', 1).arg(std::max(0.0, usable) / 1e9, 0, 'f', 1);
     }
     qInfo().noquote() << "[encode] VRAM:" << logList.join("・");
     if (shortList.isEmpty()) return {};
-    return QString("VRAM 不足の見込み（%1。0.5 GB は残す）。足りない GPU のタイルの割り当てを減らしてください")
+    return QString("VRAM が足りません（%1）。その GPU の重みを下げてください")
         .arg(shortList.join("・"));
 }
 
@@ -890,7 +889,7 @@ void EncodeController::start()
         QStorageInfo si(QFileInfo(s.encode_path).absolutePath());
         si.refresh();
         if (si.isValid() && si.bytesAvailable() >= 0 && need > double(si.bytesAvailable())) {
-            refuseStart(QString("空き容量不足の見込み（必要 %1 GB / 空き %2 GB）")
+            refuseStart(QString("保存先の空き容量が足りません（必要 %1 GB / 空き %2 GB）")
                             .arg(need / 1e9, 0, 'f', 1).arg(si.bytesAvailable() / 1e9, 0, 'f', 1));
             return;
         }
@@ -912,8 +911,8 @@ void EncodeController::start()
         if (g && sessionLimitedGpu(*g)) limited++;
     }
     if (limited > kGeForceEncodeSessions) {
-        refuseStart(QString("GeForce に割り当てたタイルが %1 本あります（GeForce の同時エンコードは %2 本まで）。"
-                            "GeForce の重みを下げてください").arg(limited).arg(kGeForceEncodeSessions));
+        refuseStart(QString("GeForce のタイルが %1 本あります（同時 %2 本まで）。GeForce の重みを下げてください")
+                        .arg(limited).arg(kGeForceEncodeSessions));
         return;
     }
 
@@ -960,7 +959,7 @@ void EncodeController::encodeEnded(const QString& elapsed)
     const QString avg = sec > 0.0 ? QString(" · 平均 %1 fps").arg(progress_ / sec, 0, 'f', 2) : QString();
     encode_fps_ = 0.0;
     fpsTimer_.invalidate();
-    status_ = canceled_ ? QString("キャンセルしました · 途中まで書き出し済み（%1%2）").arg(elapsed, avg)
+    status_ = canceled_ ? QString("キャンセル · 途中まで保存（%1%2）").arg(elapsed, avg)
                         : QString("完了 · 処理時間 %1%2").arg(elapsed, avg);
     canceled_ = false;
     updateTileAllocation();

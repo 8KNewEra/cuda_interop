@@ -290,7 +290,7 @@ Item {
                                 font.pixelSize: 13
                                 ToolTip.visible: hovered
                                 ToolTip.delay: 600
-                                ToolTip.text: "例: out.mp4 → out.tile0.mp4, out.tile1.mp4 …（音声はタイル 0 のファイルに含まれます）"
+                                ToolTip.text: "out.mp4 → out.tile0.mp4, out.tile1.mp4 …（音声は tile0 に入ります）"
                                 indicator: Rectangle {
                                     x: sepBox.leftPadding
                                     y: (sepBox.height - height) / 2
@@ -313,25 +313,25 @@ Item {
                             title: "一般設定"
                             // 録画フォーマット → コーデックの順（コンテナで選べるコーデックが変わる）
                             RowLayout { Layout.fillWidth: true; spacing: 12
-                                KeyLabel { text: "録画フォーマット"; tip: "出力ファイルのコンテナ形式です。" }
+                                KeyLabel { text: "録画フォーマット"; tip: "出力のコンテナ形式" }
                                 Select { Layout.fillWidth: true; options: encoder.containerOptions; value: encoder.container; onPicked: (v) => encoder.setValue("container", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12
-                                KeyLabel { text: "コーデック"; tip: "映像の圧縮方式です。" }
+                                KeyLabel { text: "コーデック"; tip: "映像のコーデック" }
                                 Select { Layout.fillWidth: true; options: encoder.codecOptions; value: encoder.codec; tip: "-c:v"; onPicked: (v) => encoder.setValue("codec", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12
-                                KeyLabel { text: "プロファイル"; tip: "HEVC の Main 10、AV1 の Main（10bit）は 10bit で書き出します。10bit を選べるのは 10bit 以上の動画のときです。H.264 は 8bit のみです。" }
+                                KeyLabel { text: "プロファイル"; tip: "HEVC Main 10 / AV1 Main（10bit）は 10bit で書き出します。10bit 以上の動画のときだけ選べます。H.264 は 8bit のみ。" }
                                 Select { Layout.fillWidth: true; options: encoder.depthOptions; value: encoder.depth; onPicked: (v) => encoder.setValue("depth", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12; visible: encoder.showDither
-                                KeyLabel { text: "ディザ"; tip: "10bit の動画を 8bit で書き出すときに、細かいノイズを足してグラデーションの縞を目立たなくします。画素の値をそのまま使いたい（解析など）ときは「なし」にしてください。低いビットレートでは効果が薄れます。" }
+                                KeyLabel { text: "ディザ"; tip: "10bit の動画を 8bit で書き出すとき、細かいノイズを足してグラデーションの縞を抑えます。値をそのまま残したいときは「なし」。低いビットレートでは効果が薄れます。" }
                                 Select { Layout.fillWidth: true; options: encoder.ditherOptions; value: encoder.dither; onPicked: (v) => encoder.setValue("dither", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12
-                                KeyLabel { text: "フレームレート"; tip: "出力ファイルのフレームレートです。" }
+                                KeyLabel { text: "フレームレート"; tip: "出力のフレームレート" }
                                 Select { Layout.fillWidth: true; options: encoder.framerateOptions; value: encoder.framerate; tip: "-r"; onPicked: (v) => encoder.setValue("framerate", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12
-                                KeyLabel { text: "分割エンコード"; tip: "1 フレームを複数の NVENC で分担してエンコードします（対応 GPU のみ）。" }
+                                KeyLabel { text: "分割エンコード"; tip: "1 フレームを複数の NVENC で分担（対応 GPU のみ）" }
                                 Select { Layout.fillWidth: true; options: encoder.splitOptions; value: encoder.split; tip: "-split_encode_mode"; onPicked: (v) => encoder.setValue("split", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12
-                                KeyLabel { text: "タイル分割"; tip: "映像を複数のタイルに分割し、複数の NVENC で並列にエンコードします。" }
+                                KeyLabel { text: "タイル分割"; tip: "画面をタイルに分け、複数の NVENC で並列にエンコード" }
                                 Select { Layout.fillWidth: true; options: encoder.tileOptions; value: encoder.tile; onPicked: (v) => encoder.setValue("tile", v) } }
                         }
 
@@ -358,12 +358,12 @@ Item {
                                 enabled: encoder.audioEnabled
                                 opacity: enabled ? 1.0 : 0.45
                                 RowLayout { Layout.fillWidth: true; spacing: 12
-                                    KeyLabel { text: "音声コーデック"; tip: "音声の圧縮方式です。" }
+                                    KeyLabel { text: "音声コーデック"; tip: "音声のコーデック" }
                                     Select { Layout.fillWidth: true; options: encoder.audioCodecOptions; value: encoder.audioCodec; onPicked: (v) => encoder.setValue("audioCodec", v) } }
                                 ValueRow {
                                     Layout.fillWidth: true
                                     visible: !encoder.audioLossless
-                                    label: "音声ビットレート"; tip: "音声のビットレートです。"
+                                    label: "音声ビットレート"; tip: "音声のビットレート"
                                     from: 64; to: 512; stepSize: 16
                                     value: encoder.audioBitrate
                                     unit: "kbps"
@@ -371,7 +371,7 @@ Item {
                                 }
                                 ValueRow {
                                     Layout.fillWidth: true
-                                    label: "ゲイン"; tip: "音量を調整します（0 dB で変更なし）。"
+                                    label: "ゲイン"; tip: "音量（0 dB で変更なし）"
                                     from: -30; to: 30; stepSize: 1
                                     value: encoder.audioGain
                                     unit: "dB"
@@ -392,12 +392,12 @@ Item {
                             columns: 2
                             columnSpacing: 20
                             rowSpacing: 10
-                            Labeled { label: "プリセット"; tip: "エンコード速度と画質のバランスです。p1 が最速、p7 が最高画質です。"; options: encoder.presetOptions; value: encoder.preset; onPicked: (v) => encoder.setValue("preset", v) }
-                            Labeled { label: "チューニング"; tip: "用途に応じた最適化の種類です。"; options: encoder.tuneOptions; value: encoder.tune; onPicked: (v) => encoder.setValue("tune", v) }
-                            Labeled { label: "キーフレーム間隔"; tip: "キーフレームの間隔（フレーム数）です。短いほどシークしやすく、ファイルサイズは大きくなります。"; options: encoder.gopOptions; value: encoder.gop; onPicked: (v) => encoder.setValue("gop", v) }
-                            Labeled { label: "B フレーム"; tip: encoder.bframeEditable ? "B フレームの枚数です。" : "この GPU は B フレームに対応していません。"; options: encoder.bframeOptions; value: encoder.bframes; selectEnabled: encoder.bframeEditable; onPicked: (v) => encoder.setValue("bframes", v) }
-                            Labeled { label: "レート制御"; tip: "ビットレートの制御方式です。"; options: encoder.rcOptions; value: encoder.rc; onPicked: (v) => encoder.setValue("rc", v) }
-                            Labeled { label: "マルチパス"; tip: "解析パスを追加して画質を高めます。エンコード時間は長くなります。"; options: encoder.passOptions; value: encoder.pass; onPicked: (v) => encoder.setValue("pass", v) }
+                            Labeled { label: "プリセット"; tip: "速度と画質のバランス（p1 最速 〜 p7 最高画質）"; options: encoder.presetOptions; value: encoder.preset; onPicked: (v) => encoder.setValue("preset", v) }
+                            Labeled { label: "チューニング"; tip: "用途ごとの最適化"; options: encoder.tuneOptions; value: encoder.tune; onPicked: (v) => encoder.setValue("tune", v) }
+                            Labeled { label: "キーフレーム間隔"; tip: "キーフレームの間隔（フレーム数）。短いほどシークが速く、ファイルは大きくなります。"; options: encoder.gopOptions; value: encoder.gop; onPicked: (v) => encoder.setValue("gop", v) }
+                            Labeled { label: "B フレーム"; tip: encoder.bframeEditable ? "B フレームの枚数" : "この GPU は B フレーム非対応"; options: encoder.bframeOptions; value: encoder.bframes; selectEnabled: encoder.bframeEditable; onPicked: (v) => encoder.setValue("bframes", v) }
+                            Labeled { label: "レート制御"; tip: "ビットレートの制御方式"; options: encoder.rcOptions; value: encoder.rc; onPicked: (v) => encoder.setValue("rc", v) }
+                            Labeled { label: "マルチパス"; tip: "解析パスを足して画質を上げます（時間は長くなります）"; options: encoder.passOptions; value: encoder.pass; onPicked: (v) => encoder.setValue("pass", v) }
                         }
 
                         Rectangle { Layout.fillWidth: true; Layout.topMargin: 6; Layout.bottomMargin: 2; height: 1; color: Theme.borderSoft }
@@ -407,14 +407,14 @@ Item {
                             Text { text: "ビットレート / 品質"; color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.bold: true }
                             Item { Layout.fillWidth: true }
                             KeyLabel { visible: encoder.showBasis; text: "ビットレート基準"; Layout.preferredWidth: -1
-                                       tip: "ビットレートを 1 ストリームあたりで指定するか、ファイル全体の合計で指定するかを選択します。" }
+                                       tip: "1 ストリームあたりか、全体の合計か" }
                             Select { visible: encoder.showBasis; Layout.preferredWidth: 200; options: encoder.basisOptions; value: encoder.basis; onPicked: (v) => encoder.setValue("basis", v) }
                         }
 
                         ValueRow {
                             Layout.fillWidth: true
                             visible: encoder.showTarget
-                            label: "目標ビットレート"; tip: "平均ビットレートの目標値です。"
+                            label: "目標ビットレート"; tip: "平均ビットレートの目標"
                             from: encoder.targetMin; to: encoder.targetMax
                             value: encoder.targetRate
                             unit: encoder.rateUnit
@@ -423,7 +423,7 @@ Item {
                         ValueRow {
                             Layout.fillWidth: true
                             visible: encoder.showMax
-                            label: "最大ビットレート"; tip: "ビットレートの上限です。"
+                            label: "最大ビットレート"; tip: "ビットレートの上限"
                             from: encoder.maxMin; to: encoder.maxMax
                             value: encoder.maxRate
                             unit: encoder.rateUnit
@@ -467,7 +467,7 @@ Item {
                         enabled: encoder.multiGpu
                         opacity: enabled || root.locked ? 1.0 : 0.6
                         headerExtra: Text {
-                            text: encoder.multiGpu || root.locked ? "重みに応じて各 GPU の NVENC にタイルを割り当てます" : "GPU が 1 基のため使用できません"
+                            text: encoder.multiGpu || root.locked ? "重みの比で各 GPU の NVENC にタイルを割り当てます" : "GPU が 1 基なので使えません"
                             color: Theme.muted; font.family: Theme.font; font.pixelSize: 12
                         }
 
@@ -590,13 +590,13 @@ Item {
                             Layout.topMargin: 8
                             spacing: 12
                             enabled: encoder.xferUsed
-                            KeyLabel { text: "転送の圧縮"; tip: "表示用以外の GPU へ送るタイルを圧縮して、転送量を減らします（画質は変わりません）。ANS は圧縮率重視、Bitcomp は速さ重視です。圧縮は表示用の GPU で行います。" }
+                            KeyLabel { text: "転送の圧縮"; tip: "表示用以外の GPU へ送るタイルを可逆圧縮します。ANS は圧縮率、Bitcomp は速さ重視。圧縮は表示用 GPU で行います。" }
                             Select { Layout.preferredWidth: 220; options: encoder.xferCodecOptions; value: encoder.xferCodec; onPicked: (v) => encoder.setValue("xferCodec", v) }
-                            KeyLabel { text: "差分"; Layout.preferredWidth: 40; tip: "圧縮の前に、各画素をすぐ左の画素との差に置き換えて縮みやすくします（送り先で元に戻すので画質は変わりません）。通常は「あり」のままで構いません。" }
+                            KeyLabel { text: "差分"; Layout.preferredWidth: 40; tip: "左隣との差を取ってから圧縮します（可逆）。通常は「あり」。" }
                             Select { Layout.preferredWidth: 120; enabled: encoder.xferCodec !== "none"; options: encoder.xferDeltaOptions; value: encoder.xferDelta; onPicked: (v) => encoder.setValue("xferDelta", v) }
                             Text {
                                 Layout.fillWidth: true
-                                text: encoder.xferUsed ? "" : "すべて表示用の GPU で書き出すため使いません"
+                                text: encoder.xferUsed ? "" : "全タイルを表示用 GPU で書き出すので使いません"
                                 color: Theme.muted; font.family: Theme.font; font.pixelSize: 12
                                 elide: Text.ElideRight
                             }

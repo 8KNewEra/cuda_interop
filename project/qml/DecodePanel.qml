@@ -104,8 +104,8 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: decodeSettings.weightsEnabled ? "タイルを重みの比で GPU に割り振ってデコードします。重み 0 の GPU は使いません。"
-                                                          + "表示用 GPU は必ず 1 タイル以上を受け持ちます（重みは 1 以上）。"
+                    text: decodeSettings.weightsEnabled ? "重みの比でタイルを各 GPU に割り振ってデコードします。重み 0 の GPU は使いません。"
+                                                          + "表示用 GPU は最低 1 タイル受け持ちます（重み 1 以上）。"
                                                         : decodeSettings.weightsNote
                     color: Theme.muted; font.family: Theme.font; font.pixelSize: 13
                     lineHeight: 1.25
@@ -188,9 +188,9 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: !root.hasFile ? "次に開いたファイルから反映されます。"
+                    text: !root.hasFile ? "次に開くファイルから反映されます。"
                           : decodeSettings.fileTiles === 1
-                            ? "このファイル: タイル分割されていないので表示用 GPU だけでデコードします。重みは次に開くタイル分割の動画から使います。"
+                            ? "このファイル: タイル分割なしのため表示用 GPU だけでデコードします。"
                             : "このファイル: " + decodeSettings.fileTiles + " タイル。開き直すと反映されます。"
                     color: Theme.faint; font.family: Theme.font; font.pixelSize: 12
                 }
@@ -205,7 +205,7 @@ Item {
                     Select {
                         Layout.fillWidth: true
                         enabled: decodeSettings.multiGpu
-                        tip: "別の GPU から表示用 GPU へ送るタイルを圧縮します（可逆）。"
+                        tip: "別の GPU から表示用 GPU へ送るタイルを可逆圧縮します。"
                         options: decodeSettings.xferCodecOptions
                         value: decodeSettings.multiGpu ? decodeSettings.xferCodec : "none"
                         onPicked: (v) => decodeSettings.setXferCodec(v)
@@ -213,7 +213,7 @@ Item {
                 }
                 Text {
                     visible: !decodeSettings.multiGpu
-                    text: "GPU が 1 枚のときは転送しないので使いません。"
+                    text: "GPU が 1 枚なので使いません。"
                     color: Theme.faint; font.family: Theme.font; font.pixelSize: 12
                 }
                 RowLayout {
@@ -223,7 +223,7 @@ Item {
                     Text { text: "差分"; color: Theme.muted; font.family: Theme.font; font.pixelSize: 13; Layout.preferredWidth: 120 }
                     Select {
                         Layout.fillWidth: true
-                        tip: "左隣との差を取ってから圧縮します。圧縮率が上がります。"
+                        tip: "左隣との差を取ってから圧縮します（圧縮率が上がります）。"
                         options: [{ text: "あり", value: true }, { text: "なし", value: false }]
                         value: decodeSettings.xferDelta
                         onPicked: (v) => decodeSettings.setXferDelta(v)

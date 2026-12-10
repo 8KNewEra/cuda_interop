@@ -1494,7 +1494,7 @@ void VideoEngine::stopEncode()
     save_encoder = nullptr;
     encode_FrameCount = 0;
     if (ok) emit encode_finished();
-    else    emit encode_error(QStringLiteral("中断: %1（ファイルは不完全）").arg(failMsg));
+    else    emit encode_error(QStringLiteral("中断: %1（ファイルは途中まで）").arg(failMsg));
 }
 
 void VideoEngine::abortEncode(const char* what, cudaError_t err)
