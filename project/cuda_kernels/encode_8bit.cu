@@ -1,13 +1,11 @@
 // ==============================================================
-// 8bit 経路: RGBA8（OpenGL FBO）→ NV12（エンコード入力。タイル分割 x1 / x2 / x4 / x8 共通）
-//   FBO（cudaArray）/ 全解像度の画像を texture object 経由で直接読む（リニアへのコピーなし。面に分かれた画像は SplitTex で読む）
+// 8bit 経路: RGBA8 の全解像度の画像 → NV12（エンコード入力。タイルの本数によらない）
+//   全解像度の画像を texture object 経由で直接読む（リニアへのコピーなし。面に分かれた画像は SplitTex で読む）
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
 //   変換は行ごとのカーネル encode_rows_rgba8_to_nv12_kernel（encode_rows.cuh。圧縮転送のタイルは
 //   詰めた並びへ直接書く）。色の計算は下の luma_8bit / chroma_8bit
-//
-//   flip: FBO は GL の向き（下の行から）なので通常 1。
-//         GL を通さず直接 NV12 化する経路を作る場合は 0 を渡す。
+//   入力は上の行が 0 行目（全解像度の画像）
 // ==============================================================
 #include <cuda_runtime.h>
 #include <texture_indirect_functions.h>
@@ -62,8 +60,7 @@ extern "C"
 __global__ void encode_rows_rgba8_to_nv12_kernel(
     SplitTex In,
     NV12Tiles t,
-    int srcW, int srcH,
-    int flip)
+    int srcW, int srcH)
 {
-    encode_rows::convert(t, srcW, srcH, flip, ConvRgba8ToNv12{ In });
+    encode_rows::convert(t, srcW, srcH, ConvRgba8ToNv12{ In });
 }

@@ -2,11 +2,7 @@ message("PRO_FILE = $$PWD")
 message("PRO_NAME = $$PRO_FILE_PWD")
 message("OUT_PWD  = $$OUT_PWD")
 
-QT += core gui opengl widgets
-QT += widgets opengl
-QT += opengl
-QT += openglwidgets
-LIBS += -lopengl32
+QT += core gui widgets          # widgets: QApplication・QMessageBox
 win32: LIBS += -lpdh      # GPU の 3D 使用率（info_thread）
 win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp・d3d11framesync.cpp・displaytexture.cpp）
 win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine.cpp の表示の計測。DwmGetCompositionTimingInfo）
@@ -33,14 +29,10 @@ INCLUDEPATH += $$THIRDPARTY_DIR/nvapi
 win32: LIBS += -L$$THIRDPARTY_DIR/nvapi/amd64 -lnvapi64
 
 
-QT += widgets gui opengl
 QT += multimedia
 QT += concurrent
-# Qt Quick 版 UI（--qml で起動）
-QT += quick qml quickcontrols2
+QT += quick qml quickcontrols2  # UI（qml/）
 QT += gui-private               # QRhi（VideoItem が D3D11 の組のテクスチャを RGBA16F として包む。rhi/qrhi.h）
-
-greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
 # リリースでも PDB を出す（実行ファイルの速さは変わらない）。GUI スレッドの止まりの呼び出し履歴（guistallwatch.cpp）に関数名を出す
@@ -51,10 +43,8 @@ win32: LIBS += -ldbghelp -lwinmm
 # In order to do so, uncomment the following line.
 #DEFINES += QT_DISABLE_DEPRECATED_BEFORE=0x060000    # disables all the APIs deprecated before Qt 6.0.0
 
-INCLUDEPATH += $$PWD/form
 INCLUDEPATH += $$PWD/src
 INCLUDEPATH += $$PWD/src/videoprocess
-INCLUDEPATH += $$PWD/src/ui_control
 
 SOURCES += \
     $$PWD/src/videoprocess/avidecode.cpp \
@@ -63,12 +53,6 @@ SOURCES += \
     $$PWD/src/videoprocess/decode_thread.cpp \
     $$PWD/src/videoprocess/audio_decode.cpp \
     $$PWD/src/videoprocess/save_encode.cpp \
-    $$PWD/src/ui_control/audio_volume.cpp \
-    $$PWD/src/ui_control/encode_setting.cpp \
-    $$PWD/src/ui_control/jump_mode.cpp \
-    $$PWD/src/ui_control/rangeslider.cpp \
-    $$PWD/src/ui_control/video_speed.cpp \
-    $$PWD/src/ui_control/save_screenshot.cpp \
     $$PWD/src/info/info_thread.cpp \
     $$PWD/src/info/logfile_control.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess.cpp \
@@ -79,10 +63,8 @@ SOURCES += \
     $$PWD/src/main/fps_thread.cpp \
     $$PWD/src/main/gpuworklog.cpp \
     $$PWD/src/main/renderdebug.cpp \
-    $$PWD/src/main/glwidget.cpp \
     $$PWD/src/main/main.cpp \
     $$PWD/src/main/driverprofile.cpp \
-    $$PWD/src/main/mainwindow.cpp \
     $$PWD/src/qmlui/videoengine.cpp \
     $$PWD/src/qmlui/videoengine_ring.cpp \
     $$PWD/src/qmlui/videoengine_display.cpp \
@@ -116,7 +98,6 @@ SOURCES += \
     $$PWD/src/qmlui/qmlapp.cpp \
 
 HEADERS += \
-    $$PWD/src/__global__.h \
     $$PWD/src/videoprocess/avidecode.h \
     $$PWD/src/videoprocess/cpudecode.h \
     $$PWD/src/videoprocess/decode_thread.h \
@@ -124,24 +105,17 @@ HEADERS += \
     $$PWD/src/videoprocess/nvgpudecode.h \
     $$PWD/src/videoprocess/yuv_plane_ring.h \
     $$PWD/src/videoprocess/save_encode.h \
-    $$PWD/src/ui_control/audio_volume.h \
-    $$PWD/src/ui_control/encode_setting.h \
-    $$PWD/src/ui_control/jump_mode.h \
-    $$PWD/src/ui_control/rangeslider.h \
-    $$PWD/src/ui_control/video_speed.h \
-    $$PWD/src/ui_control/save_screenshot.h \
     $$PWD/src/info/info_thread.h \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
     $$PWD/src/imageprocess/procparams.h \
     $$PWD/src/imageprocess/framestore.h \
     $$PWD/src/imageprocess/d3d11planes.h \
+    $$PWD/src/main/__global__.h \
     $$PWD/src/main/fps_thread.h \
     $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/renderdebug.h \
     $$PWD/src/main/apicheck.h \
-    $$PWD/src/main/glwidget.h \
-    $$PWD/src/main/mainwindow.h \
     $$PWD/src/main/driverprofile.h \
     $$PWD/src/qmlui/videoengine.h \
     $$PWD/src/qmlui/recentsamples.h \
@@ -172,25 +146,12 @@ HEADERS += \
     $$PWD/src/qmlui/gpumemlog.h \
     $$PWD/src/qmlui/gpufault.h \
     $$PWD/src/qmlui/quickinputforwarder.h \
-    $$PWD/src/qmlui/qmlapp.h \
-    src/main/__global__.h
+    $$PWD/src/qmlui/qmlapp.h
 
-FORMS += \
-    $$PWD/form/audio_volume.ui \
-    $$PWD/form/encode_setting.ui \
-    $$PWD/form/jump_mode.ui \
-    $$PWD/form/mainwindow.ui \
-    $$PWD/form/video_speed.ui \
-    $$PWD/form/save_screenshot.ui \
-
-# Qt Quick 版 UI の QML
+# UI の QML
 RESOURCES += \
     $$PWD/qml.qrc
 
-TRANSLATIONS += \
-    cuda_interop_ja_JP.ts
-CONFIG += lrelease
-CONFIG += embed_translations
 
 # #open cvリンク
 # OPENCV_DIR = "$$PWD/OpenCV_withCUDA"
@@ -220,15 +181,15 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 # ---- CUDA カーネル（cuda_kernels/*.cu）を qmake のビルドで nvcc に通す ----
 #   以前は cuda_kernels/*.bat で obj_out/*.obj を作ってリンクしていた（bat は不要になった）。
 #   ・コンパイルするのは下の CUDA_SOURCES に書いたファイルだけ（増やしたらここに足して qmake）
-#     ファイル名の 8bit / 10bit は処理経路（GL テクスチャの形式）を表す
-#       8bit 経路  = RGBA8（8bit 素材。Widgets 版も常にこちら）
-#       10bit 経路 = RGBA16（10bit 以上の素材。QML 版で自動で切り替え）
-#       decode_8bit.cu     : デコード結果（NV12 / YUV / RGB。入力は 8bit / 10bit）→ RGBA8 テクスチャ
-#       encode_8bit.cu     : RGBA8 の FBO → NV12（エンコード入力）
-#       histogram_8bit.cu  : RGBA8 の FBO からヒストグラム
-#       decode_10bit.cu    : P010（NVDEC）/ 10bit プレーン（CPU デコード）→ RGBA16 テクスチャ
-#       encode_10bit.cu    : RGBA16 の FBO → NV12（エンコード入力）/ RGBA8（画像保存）
-#       histogram_10bit.cu : RGBA16 の FBO からヒストグラム（1024 段。集計先の構造体は histogram_10bit.h）
+#     ファイル名の 8bit / 10bit は処理経路（全解像度の画像の形式）を表す
+#       8bit 経路  = RGBA8（8bit 素材）
+#       10bit 経路 = RGBA16（10bit 以上の素材。VideoEngine が自動で切り替え）
+#       decode_8bit.cu     : デコード結果（NV12 / YUV / RGB。入力は 8bit / 10bit）→ RGBA8
+#       encode_8bit.cu     : RGBA8 → NV12（エンコード入力）
+#       histogram_8bit.cu  : RGBA8 からヒストグラム
+#       decode_10bit.cu    : P010（NVDEC）/ 10bit プレーン（CPU デコード）→ RGBA16
+#       encode_10bit.cu    : RGBA16 → NV12 / P010（エンコード入力）/ RGBA8（画像保存）
+#       histogram_10bit.cu : RGBA16 からヒストグラム（1024 段。集計先の構造体は histogram_10bit.h）
 #       tiles_10bit.h      : 10bit 経路のカーネルへ渡すタイルの構造体（cuda_imageprocess.cpp と共用）
 #       tile_layout.h      : タイルの本数の上限（16）と本数 → 列 × 行（デコード・変換・書き出し・UI で共用）
 #       split_image.h      : 1 辺 16384 を超える全解像度の画像を面（2×2 まで）に分けて読み書きする（SplitSurf / SplitTex）

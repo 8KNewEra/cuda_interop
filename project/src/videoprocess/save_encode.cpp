@@ -137,9 +137,9 @@ void cuda_check(cudaError_t e, const QString& what)
 //   返さないと、失敗するたびに VRAM・CUDA のストリーム・イベント・FFmpeg のコンテキストが残り続ける）
 //   init の途中のどこで止まっても release_all が後始末できるよう、メンバは全て nullptr / 空から始め、確保したらすぐメンバへ置く
 // ==============================================================
-save_encode::save_encode(int h,int w,bool srcRgba16_,bool srcTopDown) {
+save_encode::save_encode(int h,int w,bool srcRgba16_) {
     try {
-        init(h, w, srcRgba16_, srcTopDown);
+        init(h, w, srcRgba16_);
     } catch (...) {
         qWarning() << "[save_encode] 初期化に失敗したので確保したものを解放する";
         stop_encoder_threads();   // 起動前なら何もしない
@@ -149,13 +149,12 @@ save_encode::save_encode(int h,int w,bool srcRgba16_,bool srcTopDown) {
     }
 }
 
-void save_encode::init(int h,int w,bool srcRgba16_,bool srcTopDown) {
+void save_encode::init(int h,int w,bool srcRgba16_) {
     //最初にGPU設定
     cuda_check(cudaSetDevice(g_openglDeviceID), "GPU の選択");
 
     // 入力の形式と出力のビット深度（10bit は P010。設定画面と同じ判定 encode_out_10bit）
     srcRgba16 = srcRgba16_;
-    srcFlip   = srcTopDown ? 0 : 1;   // 入力の行の向き（encode_rows_* の flip）
     out10     = encode_out_10bit(encodeSettings, srcRgba16);
     qDebug() << "[save_encode] 入力" << (srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
              << " 出力" << (out10 ? "10bit（P010）" : "8bit（NV12）");
@@ -169,7 +168,7 @@ void save_encode::init(int h,int w,bool srcRgba16_,bool srcTopDown) {
     }
 
     // 書き出す大きさは偶数に切り下げる（4:2:0。奇数だと NVENC が偶数に切り上げ、余った列・行に未初期化の値が入る）。
-    //   右端 1 列・下端 1 行を捨てる。テクスチャは元の大きさのまま読む（上下反転は元の高さで。texW_ / texH_）
+    //   右端 1 列・下端 1 行を捨てる。入力は元の大きさのまま読む（texW_ / texH_）
     texW_ = w;
     texH_ = h;
     width_  = w & ~1;
@@ -929,7 +928,7 @@ void save_encode::init_audio_encoder()
 
 //エンコード
 void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
-                         cudaEvent_t glWaitEvent, cudaEvent_t* convertDone)
+                         cudaEvent_t inputReady, cudaEvent_t* convertDone)
 {
     if (!Frame.audio_pcm.isEmpty() && audio_on_)
     {
@@ -949,12 +948,12 @@ void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
         audioCV.notify_one();
     }
 
-    encode_video(Frame, srcTex, glWaitEvent, convertDone);
+    encode_video(Frame, srcTex, inputReady, convertDone);
 }
 
 //映像エンコード（メインスレッド側 = 変換と発行のみ。CPUはブロックしない）
 void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
-                               cudaEvent_t glWaitEvent, cudaEvent_t* convertDone)
+                               cudaEvent_t inputReady, cudaEvent_t* convertDone)
 {
     if (convertDone) *convertDone = nullptr;
 
@@ -994,13 +993,11 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
     }
 
     // ==========================================================
-    // 1.5) ★ GLの描画完了を待つ（GPU側で待つ。CPUは止めない）
-    //    呼び出し側が map 直後に interop_stream へ記録したイベント。
-    //    これを踏まないと、シェーダがFBOにラスタライズしている最中に
-    //    変換カーネルが読み始めてティアリングする。
+    // 1.5) ★ 処理後の画像を書き終えるのを待つ（GPU 側で待つ。CPU は止めない）
+    //    これを踏まないと、処理パスが書いている最中に変換カーネルが読み始める
     // ==========================================================
-    if (glWaitEvent) {
-        ck(cudaStreamWaitEvent(st, glWaitEvent, 0), "描画の完了待ち");
+    if (inputReady) {
+        ck(cudaStreamWaitEvent(st, inputReady, 0), "処理の完了待ち");
     }
 
     // ==========================================================
@@ -1013,11 +1010,11 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
         const NV12Tiles t = encodeRowsTiles(slot);
         bool ok;
         if (!srcRgba16)
-            ok = CUDA_IMG_Proc->encode_rows_rgba8_to_nv12(srcTex, t, texW_, texH_, srcFlip, st);
+            ok = CUDA_IMG_Proc->encode_rows_rgba8_to_nv12(srcTex, t, texW_, texH_, st);
         else if (out10)
-            ok = CUDA_IMG_Proc->encode_rows_rgba16_to_p010(srcTex, t, texW_, texH_, srcFlip, st);
+            ok = CUDA_IMG_Proc->encode_rows_rgba16_to_p010(srcTex, t, texW_, texH_, st);
         else
-            ok = CUDA_IMG_Proc->encode_rows_rgba16_to_nv12(srcTex, t, texW_, texH_, srcFlip, encodeSettings.dither, st);   // 8bit 化のディザは設定
+            ok = CUDA_IMG_Proc->encode_rows_rgba16_to_nv12(srcTex, t, texW_, texH_, encodeSettings.dither, st);   // 8bit 化のディザは設定
         if (!ok) fail(QStringLiteral("変換カーネルのエラー（%1）").arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError()))));
     }
 
@@ -1027,8 +1024,7 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
     // ==========================================================
     ck(cudaEventRecord(ev, st), "変換の完了の記録");
 
-    // 呼び出し側は、このイベントを interop_stream に待たせてから
-    // FBO を unmap すること（変換中にGLが上書きするのを防ぐ）
+    // 呼び出し側は、このイベントを次に全解像度の画像へ書く前に待たせる（変換中の画像を上書きしない）
     if (convertDone) *convertDone = ev;
 
     // ==========================================================

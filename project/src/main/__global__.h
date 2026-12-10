@@ -64,8 +64,6 @@ struct AppSettings
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";
     bool    decode_xfer_delta = true;
-    // 実行時だけ（保存しない）: GUI が詰めたタイル（VideoFrame::tile_packed）を変換できるか。QML 版の VideoEngine だけ対応
-    bool    gui_reads_packed_tiles = false;
     bool histgram_flag  = false;
 
     // Playback
@@ -75,8 +73,6 @@ struct AppSettings
     int jumpValueSecond = 1;
     int jumpValueFrame = 1;
     int jumpValueFrameNo = 0;
-    // 未使用。低遅延モードは廃止（再生経路は 1 本）。ini 互換のため残置。
-    bool audio_low_laytency_flag = false;
 
     // Filter
     bool sobelfilterEnabled = false;
@@ -212,7 +208,7 @@ struct EncodeSettings {
 };
 
 // 実際に 10bit（P010）で書き出すか。save_encode と設定画面で同じ判定を使う
-//   srcHighBit: 素材を 10bit 経路（RGBA16）で処理しているか（QML 版のみ。Widgets 版は常に false）
+//   srcHighBit: 素材を 10bit 経路（RGBA16）で処理しているか
 inline bool encode_out_10bit(const EncodeSettings& s, bool srcHighBit)
 {
     return srcHighBit && s.output_depth >= 10 && !s.codec.contains("h264");
@@ -265,8 +261,7 @@ inline int encode_pool_mb(int tile_w, int tile_h, int ring, int tiles, int bytes
     return (int)((double)tile_w * tile_h * 1.5 * bytes_per_sample * (ring + 4) * tiles / (1024.0 * 1024.0));
 }
 
-// ★書き込みを許可したいクラスをここで「前方宣言」
-class encode_setting;
+// 書き込みを許可するクラス
 class EncodeController;
 
 // 設定を管理するシングルトンクラス
@@ -288,13 +283,12 @@ public:
     }
 
 private:
-    // 3. ★書き込みクラスとして 'encode_setting' を指定
+    // 3. 書き込めるクラス（ini の読み書きと、エンコード設定の画面）
     friend class logfile_control;
-    friend class encode_setting;
-    friend class EncodeController;   // Qt Quick 版のエンコード設定
+    friend class EncodeController;
 
     // 4.【書き込み用】
-    //    'encode_setting' クラスだけが呼び出せる
+    //    上の friend だけが呼び出せる
     EncodeSettings& getSettingsNonConst()
     {
         return m_settings;
@@ -379,11 +373,11 @@ public:
     }
 
 private:
-    // 3. ★書き込みクラスとして 'encode_setting' を指定
+    // 3. 書き込めるクラス
     friend class decode_thread;
 
     // 4.【書き込み用】
-    //    'encode_setting' クラスだけが呼び出せる
+    //    上の friend だけが呼び出せる
     DecodeInfo& getSettingsNonConst()
     {
         return m_settings;
@@ -415,7 +409,7 @@ enum VideoFrameSrc {
 };
 
 // SRC_YUV_PLANE のときの画素フォーマット
-//   AVPixelFormat を直接持たせると glwidget が ffmpeg に依存するので、
+//   AVPixelFormat を直接持たせると GUI 側が ffmpeg に依存するので、
 //   必要な種類だけを自前の enum に落としている。
 enum YuvPlaneFormat {
     YUVFMT_NONE = 0,
@@ -521,16 +515,6 @@ struct HistData {
     unsigned int max_r;
     unsigned int max_g;
     unsigned int max_b;
-};
-
-//RGBレイアウト
-enum RGBLayout {
-    RGB = 0,
-    BGR = 1,
-    GBR = 2,
-    RBG = 3,
-    BRG = 4,
-    GRB = 5
 };
 
 //フレームジャンプモード

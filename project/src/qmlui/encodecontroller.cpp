@@ -39,7 +39,7 @@ EncodeController::EncodeController(QObject* parent)
 }
 
 // ==============================================================
-// 初期化（Widgets 版 iniFile_UI_Control 相当）
+// 初期化
 // ==============================================================
 void EncodeController::loadFromSettings()
 {
@@ -74,7 +74,7 @@ void EncodeController::loadFromSettings()
 }
 
 // ==============================================================
-// 制約（Widgets 版 tile_index_control / combo_index_control2 / applyContainerCodecLimit 相当）
+// 制約
 // ==============================================================
 bool EncodeController::primaryAv1() const
 {
@@ -183,7 +183,7 @@ void EncodeController::normalize()
 {
     EncodeSettings& s = es();
 
-    // タイル: 選べなければ、それ以上で最初に選べるもの（Widgets 版と同じ寄せ方）。
+    // タイル: 選べなければ、それ以上で最初に選べるもの。
     //   それも無ければ（割り切れない解像度）それ未満で一番多いもの、最後は 1
     if (!tileAllowed(s.encode_tile)) {
         int pick = 0;
@@ -483,7 +483,7 @@ void EncodeController::setAudioGain(int db)
     emit changed();
 }
 
-// 1 本あたりが常に 1〜1000 Mbps に収まるよう範囲を決め直す（Widgets 版 applyBitrateRange 相当）
+// 1 本あたりが常に 1〜1000 Mbps に収まるよう範囲を決め直す
 void EncodeController::applyRateRange()
 {
     max_    = std::clamp(max_, rateMin(), rateHi());
@@ -650,7 +650,7 @@ void EncodeController::syncContainerFromPath()
     else applyContainerToPath();
 }
 
-// ファイルの重複チェック（Widgets 版 file_check と同じ）
+// ファイルの重複チェック
 QString EncodeController::fileCheck(const QString& filePath)
 {
     const QFileInfo fileInfo(filePath);
@@ -675,7 +675,7 @@ QString EncodeController::fileCheck(const QString& filePath)
 }
 
 // ==============================================================
-// マルチ GPU（Widgets 版 setGPUTable / updateGpuTileAllocation / buildTileGpuMap 相当）
+// マルチ GPU
 // ==============================================================
 void EncodeController::applyAv1Restriction()
 {
@@ -950,7 +950,7 @@ void EncodeController::cancel()
 
 void EncodeController::encodeEnded(const QString& elapsed)
 {
-    // キャンセルしても途中までのファイルは閉じて書き終える（Widgets 版と同じ）
+    // キャンセルしても途中までのファイルは閉じて書き終える
     encoding_ = false;
     finished_ok_ = !canceled_;
     if (!canceled_) progress_ = progress_max_;

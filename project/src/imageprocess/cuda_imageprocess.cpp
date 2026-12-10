@@ -8,45 +8,12 @@
 //     10bit 経路（RGBA16 テクスチャ）: decode_10bit / encode_10bit / histogram_10bit
 //     処理パス（両方の経路）        : proc_filters（パスの並び・バッファは cuda_imageprocess_filters.cpp）
 //     表示（両方の経路）            : display_view（全解像度 → 表示の大きさ ＋ 表示ツール）
-//   どちらを使うかは VideoEngine が素材のビット深度で決める（Widgets 版は常に 8bit 経路）。
+//   どちらを使うかは VideoEngine が素材のビット深度で決める。
 //   カーネルを足すときは .cu に extern "C" で書き、下の extern 宣言とメソッドを足す。
 
 // CUDA カーネル（cuda_kernels/*.cu。extern "C" で名前をそのまま公開）
 extern "C"{
     // ---- decode_8bit.cu: デコード結果 → RGBA の surface（RGBA8、surface に直接書く） ----
-    __global__ void nv12_to_rgba_8bit_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y_plane, size_t y_pitch,
-        const uint8_t* uv_plane, size_t uv_pitch,
-        int width, int height);
-    __global__ void nv12_to_rgba_10bit_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y_plane, size_t y_pitch,
-        const uint8_t* uv_plane, size_t uv_pitch,
-        int width, int height);
-    __global__ void nv12x2_to_rgba_merge_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y0, size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
-        const uint8_t* y1, size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
-        int outW, int outH, int srcW, int srcH);
-    __global__ void nv12x4_to_rgba_merge_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y0, size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
-        const uint8_t* y1, size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
-        const uint8_t* y2, size_t pitchY2, const uint8_t* uv2, size_t pitchUV2,
-        const uint8_t* y3, size_t pitchY3, const uint8_t* uv3, size_t pitchUV3,
-        int outW, int outH, int srcW, int srcH);
-    __global__ void nv12x8_to_rgba_merge_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y0, size_t pitchY0, const uint8_t* uv0, size_t pitchUV0,
-        const uint8_t* y1, size_t pitchY1, const uint8_t* uv1, size_t pitchUV1,
-        const uint8_t* y2, size_t pitchY2, const uint8_t* uv2, size_t pitchUV2,
-        const uint8_t* y3, size_t pitchY3, const uint8_t* uv3, size_t pitchUV3,
-        const uint8_t* y4, size_t pitchY4, const uint8_t* uv4, size_t pitchUV4,
-        const uint8_t* y5, size_t pitchY5, const uint8_t* uv5, size_t pitchUV5,
-        const uint8_t* y6, size_t pitchY6, const uint8_t* uv6, size_t pitchUV6,
-        const uint8_t* y7, size_t pitchY7, const uint8_t* uv7, size_t pitchUV7,
-        int outW, int outH, int srcW, int srcH);
     __global__ void yuv420p_to_rgba_8bit_surf_kernel(
         SplitSurf out,
         const uint8_t* y_plane, size_t y_pitch,
@@ -85,8 +52,6 @@ extern "C"{
 
     // ---- histogram_8bit.cu: ヒストグラム ----
     __global__ void calc_histogram_shared_kernel(HistData* Histdata,SplitTex texObj, int width, int height);
-    __global__ void histgram_status_kernel(HistData* Histdata,HistStats* out_stats);
-    __global__ void histgram_normalize_kernel(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats);
 
     // ---- decode_10bit.cu: デコード結果 → RGBA の surface（RGBA16） ----
     __global__ void p010_tiles_to_rgba16_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
@@ -114,15 +79,13 @@ extern "C"{
 
     // ---- encode_10bit.cu: RGBA16 の画像 → NV12 / P010（エンコード入力）/ RGBA8（画像保存） ----
     __global__ void rgba16_to_rgba8_tex_kernel(SplitTex In, uint8_t* out, size_t pitch, int width, int height, int dither);
-    __global__ void encode_rows_rgba16_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int flip, int dither);
-    __global__ void encode_rows_rgba16_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int flip);
+    __global__ void encode_rows_rgba16_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int dither);
+    __global__ void encode_rows_rgba16_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH);
     // ---- encode_8bit.cu: RGBA8 の画像 → NV12（エンコード入力。行ごとの本線）----
-    __global__ void encode_rows_rgba8_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int flip);
+    __global__ void encode_rows_rgba8_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH);
 
     // ---- histogram_10bit.cu: RGBA16 の画像 からヒストグラム（1024 段） ----
     __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, SplitTex texObj, int width, int height);
-    __global__ void histgram10_status_kernel(const HistData10* Histdata, HistStats* out_stats);
-    __global__ void histgram10_normalize_kernel(float* vbo, const HistData10* Histdata, const HistStats* input_stats);
 
     // ---- proc_filters.cu: 処理パス（rgba8 = 8bit 経路、rgba16 = 10bit 経路。convolve は r1..r4 = 3×3..9×9）----
     __global__ void proc_color_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ColorArgs a);
@@ -166,126 +129,6 @@ CUDA_ImageProcess::CUDA_ImageProcess(){
 CUDA_ImageProcess::~CUDA_ImageProcess(){
     proc_release();        // 処理パスのバッファ（cudaFree は GPU の仕事が終わるのを待ってから放す）
     qDebug() << "CUDA_ImageProces: Destructor called";
-}
-
-// ==============================================================
-// NVDEC の NV12 → RGBA の surface（RGBA8。surface に直接書く。decode_8bit.cu）
-// ==============================================================
-
-//NV12→RGBA 8bit (surface)
-bool CUDA_ImageProcess::NV12_to_RGBA_8bit_surf(SplitSurf out,
-                                               uint8_t* d_y, size_t pitch_y,
-                                               uint8_t* d_uv, size_t pitch_uv,
-                                               int width, int height, cudaStream_t stream)
-{
-    void* args[] = {&out,
-                    &d_y, &pitch_y,
-                    &d_uv, &pitch_uv,
-                    &width, &height };
-
-    dim3 block(32,32);
-    dim3 grid((width+block.x-1)/block.x, (height+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)nv12_to_rgba_8bit_surf_kernel,
-                                       grid, block, args, 0, stream);
-
-    return launch_check(err, "nv12_to_rgba_8bit_surf_kernel");
-}
-
-//NV12→RGBA 10bit (surface)
-bool CUDA_ImageProcess::NV12_to_RGBA_10bit_surf(SplitSurf out,
-                                                uint8_t* d_y, size_t pitch_y,
-                                                uint8_t* d_uv, size_t pitch_uv,
-                                                int width, int height, cudaStream_t stream)
-{
-    void* args[] = {&out,
-                    &d_y, &pitch_y,
-                    &d_uv, &pitch_uv,
-                    &width, &height };
-
-    dim3 block(32,32);
-    dim3 grid((width+block.x-1)/block.x, (height+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)nv12_to_rgba_10bit_surf_kernel,
-                                       grid, block, args, 0, stream);
-
-    return launch_check(err, "nv12_to_rgba_10bit_surf_kernel");
-}
-
-//NV12×2 → RGBA結合 (surface)
-bool CUDA_ImageProcess::nv12x2_to_rgba_merge_surf(SplitSurf out,
-                                                  uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
-                                                  uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
-                                                  int outW, int outH, int srcW, int srcH, cudaStream_t stream)
-{
-    void* args[] = {&out,
-                    &y0, &pitchY0, &uv0, &pitchUV0,
-                    &y1, &pitchY1, &uv1, &pitchUV1,
-                    &outW, &outH, &srcW, &srcH };
-
-    dim3 block(16,16);
-    dim3 grid((outW+block.x-1)/block.x, (outH+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)nv12x2_to_rgba_merge_surf_kernel,
-                                       grid, block, args, 0, stream);
-
-    return launch_check(err, "nv12x2_to_rgba_merge_surf_kernel");
-}
-
-//NV12×4 → RGBA結合 (surface)
-bool CUDA_ImageProcess::nv12x4_to_rgba_merge_surf(SplitSurf out,
-                                                  uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
-                                                  uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
-                                                  uint8_t* y2, size_t pitchY2, uint8_t* uv2, size_t pitchUV2,
-                                                  uint8_t* y3, size_t pitchY3, uint8_t* uv3, size_t pitchUV3,
-                                                  int outW, int outH, int srcW, int srcH, cudaStream_t stream)
-{
-    void* args[] = {&out,
-                    &y0, &pitchY0, &uv0, &pitchUV0,
-                    &y1, &pitchY1, &uv1, &pitchUV1,
-                    &y2, &pitchY2, &uv2, &pitchUV2,
-                    &y3, &pitchY3, &uv3, &pitchUV3,
-                    &outW, &outH, &srcW, &srcH };
-
-    dim3 block(16,16);
-    dim3 grid((outW+block.x-1)/block.x, (outH+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)nv12x4_to_rgba_merge_surf_kernel,
-                                       grid, block, args, 0, stream);
-
-    return launch_check(err, "nv12x4_to_rgba_merge_surf_kernel");
-}
-
-//NV12×8 → RGBA結合 (surface)
-bool CUDA_ImageProcess::nv12x8_to_rgba_merge_surf(SplitSurf out,
-                                                  uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
-                                                  uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
-                                                  uint8_t* y2, size_t pitchY2, uint8_t* uv2, size_t pitchUV2,
-                                                  uint8_t* y3, size_t pitchY3, uint8_t* uv3, size_t pitchUV3,
-                                                  uint8_t* y4, size_t pitchY4, uint8_t* uv4, size_t pitchUV4,
-                                                  uint8_t* y5, size_t pitchY5, uint8_t* uv5, size_t pitchUV5,
-                                                  uint8_t* y6, size_t pitchY6, uint8_t* uv6, size_t pitchUV6,
-                                                  uint8_t* y7, size_t pitchY7, uint8_t* uv7, size_t pitchUV7,
-                                                  int outW, int outH, int srcW, int srcH, cudaStream_t stream)
-{
-    void* args[] = {&out,
-                    &y0, &pitchY0, &uv0, &pitchUV0,
-                    &y1, &pitchY1, &uv1, &pitchUV1,
-                    &y2, &pitchY2, &uv2, &pitchUV2,
-                    &y3, &pitchY3, &uv3, &pitchUV3,
-                    &y4, &pitchY4, &uv4, &pitchUV4,
-                    &y5, &pitchY5, &uv5, &pitchUV5,
-                    &y6, &pitchY6, &uv6, &pitchUV6,
-                    &y7, &pitchY7, &uv7, &pitchUV7,
-                    &outW, &outH, &srcW, &srcH };
-
-    dim3 block(16,16);
-    dim3 grid((outW+block.x-1)/block.x, (outH+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)nv12x8_to_rgba_merge_surf_kernel,
-                                       grid, block, args, 0, stream);
-
-    return launch_check(err, "nv12x8_to_rgba_merge_surf_kernel");
 }
 
 // ==============================================================
@@ -451,46 +294,6 @@ bool CUDA_ImageProcess::calc_histgram(HistData* Histdata,SplitTex texObj,int wid
     return launch_check(err, "calc_histogram_shared_kernel");
 }
 
-//ヒストグラム詳細を計算
-bool CUDA_ImageProcess::histogram_status(HistData* Histdata,HistStats* out_stats, cudaStream_t stream){
-    void* args[] = {
-        &Histdata,
-        &out_stats,
-    };
-
-    dim3 block(256);
-    dim3 grid(1);
-
-    cudaError_t err = cudaLaunchKernel(
-        (void*)histgram_status_kernel,
-        grid, block,
-        args,
-        0, stream);
-
-    return launch_check(err, "histgram_status_kernel");
-}
-
-//ヒストグラム正規化→VBO
-bool CUDA_ImageProcess::histgram_normalize(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats, cudaStream_t stream){
-    void* args[] = {
-        &vbo,
-        &num_bins,
-        &Histdata,
-        &input_stats
-    };
-
-    dim3 block(256);
-    dim3 grid(1);
-
-    cudaError_t err = cudaLaunchKernel(
-        (void*)histgram_normalize_kernel,
-        grid, block,
-        args,
-        0, stream);
-
-    return launch_check(err, "histgram_normalize_kernel");
-}
-
 
 // ##############################################################
 // 10bit 経路（RGBA16 テクスチャ）
@@ -610,27 +413,27 @@ static bool launch_encode_rows(const void* kernel, const char* name, void** args
 }
 
 bool CUDA_ImageProcess::encode_rows_rgba8_to_nv12(SplitTex in, const NV12Tiles& tiles,
-                                                  int srcW, int srcH, int flip, cudaStream_t stream)
+                                                  int srcW, int srcH, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
-    void* args[] = { &in, &t, &srcW, &srcH, &flip };
+    void* args[] = { &in, &t, &srcW, &srcH };
     return launch_encode_rows((const void*)encode_rows_rgba8_to_nv12_kernel, "encode_rows_rgba8_to_nv12_kernel", args, t, stream);
 }
 
 bool CUDA_ImageProcess::encode_rows_rgba16_to_nv12(SplitTex in, const NV12Tiles& tiles,
-                                                   int srcW, int srcH, int flip, bool dither, cudaStream_t stream)
+                                                   int srcW, int srcH, bool dither, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
     int d = dither ? 1 : 0;
-    void* args[] = { &in, &t, &srcW, &srcH, &flip, &d };
+    void* args[] = { &in, &t, &srcW, &srcH, &d };
     return launch_encode_rows((const void*)encode_rows_rgba16_to_nv12_kernel, "encode_rows_rgba16_to_nv12_kernel", args, t, stream);
 }
 
 bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles& tiles,
-                                                   int srcW, int srcH, int flip, cudaStream_t stream)
+                                                   int srcW, int srcH, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
-    void* args[] = { &in, &t, &srcW, &srcH, &flip };
+    void* args[] = { &in, &t, &srcW, &srcH };
     return launch_encode_rows((const void*)encode_rows_rgba16_to_p010_kernel, "encode_rows_rgba16_to_p010_kernel", args, t, stream);
 }
 
@@ -659,24 +462,6 @@ bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, SplitTex texO
 
     cudaError_t err = cudaLaunchKernel((void*)calc_histogram_rgba16_kernel, grid, block, args, 0, stream);
     return launch_check(err, "calc_histogram_rgba16_kernel");
-}
-
-// 10bit 経路のヒストグラム統計（最小・最大・平均は 0..1023）
-bool CUDA_ImageProcess::histogram_status10(HistData10* Histdata, HistStats* out_stats, cudaStream_t stream)
-{
-    void* args[] = { &Histdata, &out_stats };
-    cudaError_t err = cudaLaunchKernel((void*)histgram10_status_kernel, dim3(1), dim3(256), args, 0, stream);
-    return launch_check(err, "histgram10_status_kernel");
-}
-
-// 10bit 経路のヒストグラム → 描画用の頂点（1024 点 × 3 色）
-bool CUDA_ImageProcess::histgram_normalize10(float* vbo, HistData10* Histdata, HistStats* input_stats, cudaStream_t stream)
-{
-    void* args[] = { &vbo, &Histdata, &input_stats };
-    dim3 block(256);
-    dim3 grid((HIST10_BINS + block.x - 1) / block.x);
-    cudaError_t err = cudaLaunchKernel((void*)histgram10_normalize_kernel, grid, block, args, 0, stream);
-    return launch_check(err, "histgram10_normalize_kernel");
 }
 
 

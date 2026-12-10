@@ -14,7 +14,7 @@
 struct AppSettings;
 
 // ガウシアン / 平均化の係数（行優先 (2r+1)²、正規化済み。最大 9×9）
-//   size = 0 は係数が来ていない（シェーダの固定 7×7 を使う。Widgets 版と同じ）
+//   size = 0 は係数が来ていない（固定の 7×7 を使う）
 struct FilterTaps
 {
     int   size = 0;
@@ -39,7 +39,7 @@ struct ProcParams
 
     // ---- ソーベル ----
     bool  sobelOn = false;
-    int   sobelMode = 1;               // 1 = エッジのみ（輝度）、2 = ピーキング（0 は Widgets 版の R だけで見る従来動作）
+    int   sobelMode = 1;               // 1 = エッジのみ（輝度）、2 = ピーキング（0 は R だけで見る従来の動作）
     float peakThreshold = 0.25f;       // 0..1
     float peakColor[3] = {1, 0, 0};
 

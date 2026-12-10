@@ -6,7 +6,7 @@
 #include <QStandardPaths>
 #include <QVariantMap>
 
-// 並び順と設定値の対応（Widgets 版 save_screenshot.cpp と同じ表）
+// 並び順と設定値の対応
 namespace {
 struct Opt { const char* label; const char* value; };
 

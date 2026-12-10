@@ -11,7 +11,7 @@
 #include <cstring>
 
 namespace {
-// 係数が来ていないとき（FilterTaps::size = 0）のシェーダの固定 7×7（Widgets 版と同じ）
+// 係数が来ていないとき（FilterTaps::size = 0）のシェーダの固定 7×7
 const float kGaussian7[49] = {
     0.00000067f, 0.00002292f, 0.00019117f, 0.00038771f, 0.00019117f, 0.00002292f, 0.00000067f,
     0.00002292f, 0.00078634f, 0.00655965f, 0.01331511f, 0.00655965f, 0.00078634f, 0.00002292f,
@@ -118,7 +118,7 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
     enum Pass { Color, Gaussian, Sobel, Averaging, Copy };
     Pass passes[4];
     int n = 0;
-    // 並びは Widgets 版と同じ: 補正 → ガウシアン → ソーベル → 平均化（補正後の画でエッジ・ぼかしを見る）
+    // 並び: 補正 → ガウシアン → ソーベル → 平均化（補正後の画でエッジ・ぼかしを見る）
     if (p.colorPass())  passes[n++] = Color;
     if (p.gaussianOn)   passes[n++] = Gaussian;
     if (p.sobelOn)      passes[n++] = Sobel;

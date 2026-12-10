@@ -3,7 +3,7 @@
 
 // ==============================================================
 // PlayerController（QML 版の中心。context property "player"）
-//   Widgets 版 MainWindow の UI 以外の部分を QML から使える形にしたもの（デコード・刻み・情報のスレッド、再生操作、範囲、
+//   再生の制御を QML から使う口（デコード・刻み・情報のスレッド、再生操作、範囲、
 //   フィルタ、エンコードの段取り）。映像は VideoEngine → VideoItem が直接やり取りし、ここを通るのは軽い値だけ。
 //   画像処理の設定は g_AppSettings に持ち、変えたら engine の filter_change_flag を立てる。
 //   表示のペース・表示の間隔・デコードの上限・UI の通知は docs/RENDER_CORE.md 2〜5
@@ -260,7 +260,7 @@ signals:
     // エンコード設定を開いた（QML がパネルを出す）
     void encodeSettingsOpened();
 
-    // decode_thread へ（MainWindow と同じ）
+    // decode_thread へ
     void send_manual_back1frame();
     void send_manual_pause();
     void send_manual_reverse();
@@ -470,7 +470,7 @@ private:
     int  slider_No = 0;
     int  range_start_ = 0;
     int  range_end_ = 0;
-    // 範囲つまみで再生位置を押し出したか（Widgets 版 RangeSlider の m_playChanged 相当）
+    // 範囲つまみで再生位置を押し出したか
     bool range_pushed_play_ = false;
     int  pushed_frame_ = 0;
     void pushPlayIntoRange();

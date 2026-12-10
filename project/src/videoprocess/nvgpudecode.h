@@ -39,7 +39,7 @@ protected:
     int64_t half_frame_pts() const { return VideoInfo.pts_per_frame > 1.0 ? int64_t(VideoInfo.pts_per_frame / 2.0) : 0; }   // タイル間の pts の許容差
 
     // デコード結果の引き渡し: NVDEC が出力したタイル（NV12 / P010）のポインタを VideoFrame に載せて GUI スレッドへ渡す
-    //   （RGBA への変換は GUI スレッドが全解像度の画像へ直接書く。Qt Quick 版は VideoEngine::upload、Widgets 版は GLWidget）。
+    //   （RGBA への変換は GUI スレッドの VideoEngine::upload が全解像度の画像へ直接書く）。
     //   got: 今回のラウンドで各タイルがフレームを取れたか。1 タイルでも取れていなければ中身が null なので、
     //        新しい Frame は作らず前回の Frame を再送する
     void publish_decode_frame(const std::vector<bool>* got = nullptr);

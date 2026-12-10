@@ -142,7 +142,7 @@ bool avidecode::initialized_ffmpeg()
 
     // ------------------------
     // YUVプレーンのGPU面を確保
-    //   ★ RGBA 化は GUIスレッドが GLテクスチャへ直接書く（ゼロコピー）。
+    //   ★ RGBA 化は GUI スレッド（VideoEngine::upload）が全解像度の画像へ直接書く（ゼロコピー）。
     //     消費者が別スレッドなので、上書き事故を防ぐため多面化する。
     // ------------------------
     size_t planeWidthBytes[3] = {};
@@ -367,7 +367,7 @@ void avidecode::gpu_upload(){
     //
     //   ★ GBRP10 は data[0]=G, data[1]=B, data[2]=R の順で入っている。
     //      プレーンもその並びのまま格納し、順序の入れ替えは
-    //      呼び出し側(glwidget)で行う。
+    //      呼び出し側（VideoEngine::upload）で行う。
     const int W = VideoInfo.width;
     const int H = VideoInfo.height;
 

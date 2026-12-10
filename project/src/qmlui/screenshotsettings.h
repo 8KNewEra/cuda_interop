@@ -5,7 +5,7 @@
 #include <QString>
 #include <QVariantList>
 
-// 画像保存設定（QML 版。Widgets 版 save_screenshot と同じ設定項目）
+// 画像保存設定
 //   編集中の値はこのクラスが持ち、apply() で g_AppSettings へ反映する
 //   cancel() / Esc は破棄（次に開くと g_AppSettings の値に戻る）
 class ScreenshotSettings : public QObject
@@ -20,7 +20,7 @@ class ScreenshotSettings : public QObject
     Q_PROPERTY(QString depth           READ depth           NOTIFY changed)   // PNG / TIFF のビット深度 "16"（10bit）/ "8"
     Q_PROPERTY(QString dither          READ dither          NOTIFY changed)   // 8bit 化のディザ "on" / "off"
 
-    // 行の出し入れ（Widgets 版 update_option_visibility と同じ条件）
+    // 行の出し入れ
     Q_PROPERTY(bool showTiffCompression READ showTiffCompression NOTIFY changed)
     Q_PROPERTY(bool showJpeg            READ showJpeg            NOTIFY changed)
     Q_PROPERTY(bool showMode            READ showMode            NOTIFY changed)

@@ -1,9 +1,9 @@
 // ==============================================================
 // 処理パスの CUDA カーネル（proc_filters.cu）の引数
 //   画像補正・色補正・トーンカーブ（color）/ ガウシアン・平均化（convolve）/ ソーベル（sobel）/ 素通し（copy）。
-//   式は Widgets 版のシェーダ（shaders/*.frag）と同じ（docs/IMG_PROCESS_CORE.md 5 節）
+//   式は docs/IMG_PROCESS_CORE.md 5 節（以前の GL のシェーダと同じ式）
 //   画素は RGBA8（uchar4）か RGBA16（ushort4）。値は 0..1 の float で計算し、パスごとに同じ形式へ四捨五入して書く
-//   （Widgets 版の GL の FBO と同じ丸め）
+//   （以前の GL の FBO と同じ丸め）
 //   画像の端は端の画素を伸ばす（GL の CLAMP_TO_EDGE と同じ）
 //   補正（color）の後に畳み込み・ソーベルが続くときは、補正をそのパスにまとめる（pre。丸めも同じなので結果は変わらない）
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp の proc_*。パスの並びは cuda_imageprocess_filters.cpp）

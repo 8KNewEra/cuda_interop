@@ -1,5 +1,5 @@
 // ==============================================================
-// RGBA（OpenGL の FBO）→ エンコード入力のタイル（NV12 / P010）を行ごとに作る共通部
+// RGBA（全解像度の画像）→ エンコード入力のタイル（NV12 / P010）を行ごとに作る共通部
 //   encode_8bit.cu / encode_10bit.cu から使う。デコード側の decode_rows.cuh と対になる
 //
 //   1 ブロック = 1 タイルの Y 2 行と UV 1 行（kRowThreads スレッド）。1 スレッド = 横 2 画素（色差 1 組）。
@@ -58,7 +58,7 @@ template <typename T>
 __device__ __forceinline__ bool aligned2(const void* p) { return (reinterpret_cast<uintptr_t>(p) & (2 * sizeof(T) - 1)) == 0; }
 
 template <class Conv>
-__device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, int flip, const Conv& conv)
+__device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, const Conv& conv)
 {
     using T = typename Conv::T;
     const int q = blockIdx.y;
@@ -69,8 +69,6 @@ __device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, 
     if (y0 >= srcH) return;
     const int  y1   = min(y0 + 1, srcH - 1);        // 色差の 2×2 の下の行（画像の端で止める）
     const bool hasB = 2 * r + 1 < t.outH && y0 + 1 < srcH;
-    const int  f0   = flip ? srcH - 1 - y0 : y0;
-    const int  f1   = flip ? srcH - 1 - y1 : y1;
 
     T* ya = reinterpret_cast<T*>(t.y[q]  + size_t(2 * r) * t.yp[q]);
     T* yb = reinterpret_cast<T*>(t.y[q]  + size_t(2 * r + (hasB ? 1 : 0)) * t.yp[q]);
@@ -99,8 +97,8 @@ __device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, 
         int ya0 = 0, ya1 = 0, yb0 = 0, yb1 = 0, u = 0, v = 0;
         if (valid) {
             const int    x1 = min(x0 + 1, srcW - 1);
-            const float3 a = conv.fetch(x0, f0), b = conv.fetch(x1, f0);
-            const float3 c = conv.fetch(x0, f1), d = conv.fetch(x1, f1);
+            const float3 a = conv.fetch(x0, y0), b = conv.fetch(x1, y0);
+            const float3 c = conv.fetch(x0, y1), d = conv.fetch(x1, y1);
             ya0 = conv.luma(a, x0, y0);
             if (has1) ya1 = conv.luma(b, x0 + 1, y0);
             if (hasB) {

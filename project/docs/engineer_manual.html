@@ -101,7 +101,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 </nav>
 <main>
 <h1>エンジニア向けマニュアル</h1>
-<p class="lead">8K / 16K のタイル分割動画を NVIDIA GPU（CUDA・NVDEC・NVENC）と D3D11 で再生・処理・書き出すビューアの、Qt Quick 版（<code>--qml</code>）の作りの説明。</p>
+<p class="lead">8K / 16K のタイル分割動画を NVIDIA GPU（CUDA・NVDEC・NVENC）と D3D11 で再生・処理・書き出すビューアの作りの説明（UI は Qt Quick）。</p>
 
 <section id="intro">
 <h2>はじめに</h2>
@@ -136,8 +136,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <li>Qt 6.9 / qmake。CUDA カーネル（<code>cuda_kernels/*.cu</code>）は qmake の extra compiler で nvcc に通す（sm_75 / 86 / 89 / 90 / 120）。</li>
 <li>外部ライブラリは <code>3rdparty/</code> に同梱: CUDA Toolkit（NVML）、FFmpeg、nvCOMP、NVAPI、gpuimg。実行時の DLL は PATH か exe の横に置く。</li>
 <li>ファイルを足す・消すときは <code>cuda_interop.pro</code>・<code>qml.qrc</code>・<code>qml/qmldir</code> に登録して <b>qmake をやり直す</b>。</li>
-<li>起動: <code>--qml</code> 引数か <code>CUDA_VIEWER_UI=qml</code> で Qt Quick 版。無ければ旧 Widgets 版（<code>MainWindow</code> / <code>GLWidget</code>）。</li>
-<li>シェーダ（<code>shaders/*</code>）は Widgets 版だけが実行時にファイルから読む（QML 版は使わない）。ソースは CRLF。</li>
+<li>ソースは CRLF。</li>
 </ul>
 <h3>環境変数</h3>
 <table>
@@ -156,7 +155,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <h2>3. ソースの地図</h2>
 <table>
 <tr><th>場所</th><th>中身</th></tr>
-<tr><td><code>src/main/</code></td><td><code>main.cpp</code>・<code>__global__.h</code>（<code>VideoFrame</code>・設定・共有の状態）・<code>renderdebug.*</code>・<code>apicheck.h</code>（<code>CUDA_OK</code> / <code>FF_OK</code>）・<code>gpuworklog.*</code>・旧 Widgets 版</td></tr>
+<tr><td><code>src/main/</code></td><td><code>main.cpp</code>・<code>__global__.h</code>（<code>VideoFrame</code>・設定・共有の状態）・<code>renderdebug.*</code>・<code>apicheck.h</code>（<code>CUDA_OK</code> / <code>FF_OK</code>）・<code>gpuworklog.*</code></td></tr>
 <tr><td><code>src/qmlui/</code></td><td>Qt Quick 版の C++。<code>playercontroller.*</code>・<code>videoengine*.cpp</code>・<code>presenthost.*</code>・<code>vblankclock.*</code>・<code>dxgiswapchain.*</code>・<code>d3d11framesync.*</code>・<code>displaytexture.*</code>・<code>perfmeter.*</code>・各設定</td></tr>
 <tr><td><code>src/videoprocess/</code></td><td>デコード（<code>decode_thread</code>・<code>nvgpudecode</code>・<code>cpudecode</code>・<code>avidecode</code>）・音声・転送（<code>xfer_codec</code>）・エンコード（<code>save_encode</code>）</td></tr>
 <tr><td><code>src/imageprocess/</code></td><td>CUDA カーネルの起動口（<code>cuda_imageprocess.cpp</code>）</td></tr>
@@ -384,7 +383,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <tr><td>処理に要る時間</td><td>upload の始めから GPU の処理の終わりまで（readySpanMs。p99）</td></tr>
 <tr><td>1 コマに要る時間</td><td>拍で描き始めてから次のコマを積めるまで ＋ 処理に要る時間（frameCycleMs）</td></tr>
 <tr><td>取りこぼし（miss）</td><td>予定の vblank に出なかった。3 = 処理、1 = 表示側、2 = GUI</td></tr>
-<tr><td>表示用 GPU</td><td>メインのモニターがつながり、変換・処理・表示を受け持つ GPU（DXGI のアダプタの LUID で決める。<code>g_openglDeviceID</code> は Widgets 版と共用の名前）</td></tr>
+<tr><td>表示用 GPU</td><td>メインのモニターがつながり、変換・処理・表示を受け持つ GPU（DXGI のアダプタの LUID で決める。<code>g_openglDeviceID</code> は GL の頃の名前のまま）</td></tr>
 <tr><td>decode_ready / consumed</td><td>デコードの完了の印 / GUI が読み終えた印（どちらも CUDA イベント）</td></tr>
 </table>
 </section>

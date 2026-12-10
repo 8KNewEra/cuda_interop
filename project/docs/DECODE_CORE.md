@@ -1,6 +1,6 @@
 # デコード（再生）のコア
 
-ファイルを開いてから、1 フレームが全解像度の入力（RGBA8 / RGBA16。QML 版は D3D11 のテクスチャを CUDA に取り込んだ array、Widgets 版は GL のテクスチャ）に書かれるまで。
+ファイルを開いてから、1 フレームが全解像度の入力（RGBA8 / RGBA16。D3D11 のテクスチャを CUDA に取り込んだ array）に書かれるまで。
 経路（AVI / CPU / NVDEC 1 タイル / NVDEC マルチタイル / マルチ GPU / 圧縮マルチ GPU）と 8bit / 10bit の組み合わせをすべて扱う。
 1〜7 節が全経路の共通の仕組み、8 節がマルチ GPU デコード（割り振り・転送・圧縮・同期・性能 HUD・実測）の詳細。
 全解像度の入力から先（画像処理・表示ツール・ヒストグラム）は `IMG_PROCESS_CORE.md`、いつ画面に出すか（表示のペース・組の輪）は `RENDER_CORE.md`、画面は `QML_UI_CORE.md`、書き出しは `ENCODE_CORE.md`。
@@ -322,7 +322,7 @@ flowchart TD
 
 - **10bit 経路（全解像度の入力 RGBA16）**: `wantsRgba16` が真のとき。NVDEC は `VideoInfo.bitdepth > 8`、CPU 系は 10bit のプレーン
   （`YUV420P_10` / `YUV422P_10` / `GBRP_10`）。QML 版だけ。
-- **8bit 経路（RGBA8）**: それ以外。Widgets 版は常にこちら（10bit 素材も 8bit に落とす）。
+- **8bit 経路（RGBA8）**: それ以外。
 - 切り替えは素材ごとに自動（全解像度の画像を作り直す）。以降の画像処理・ヒストグラム・書き出しもこの深さで動く
   （`IMG_PROCESS_CORE.md` 4.1）。
 
@@ -333,17 +333,17 @@ flowchart TD
 | NVDEC NV12 / P010（1・2・4・8・16 タイル、マルチ GPU・圧縮も） | `decode_rows_nv12_to_rgba8`（`decode_8bit.cu`） | `decode_rows_p010_to_rgba16`（`decode_10bit.cu`） |
 | 　同、先頭・pitch が 16 の倍数でないとき（予備。本数によらない） | `nv12_tiles_to_rgba8_surf` | `p010_tiles_to_rgba16_surf` |
 | `YUV420P_8` | `yuv420p_to_RGBA_8bit_surf` | — |
-| `YUV420P_10` | `yuv420p_to_RGBA_10bit_surf`（8bit に落とす。Widgets 版） | `yuv420p10_to_rgba16_surf` |
+| `YUV420P_10` | `yuv420p_to_RGBA_10bit_surf`（8bit に落とす） | `yuv420p10_to_rgba16_surf` |
 | `YUV422P_8` | `yuv422p_to_RGBA_8bit_surf`（full range として読む旧仕様） | — |
-| `YUV422P_10` | `yuv422p_to_RGBA_10bit_surf`（Widgets 版） | `yuv422p10_to_rgba16_surf` |
+| `YUV422P_10` | `yuv422p_to_RGBA_10bit_surf` | `yuv422p10_to_rgba16_surf` |
 | `UYVY422_8` | `uyvy422_to_RGBA_8bit_surf` | — |
-| `GBRP_10` | `rgb_to_RGBA_10bit_surf`（Widgets 版） | `gbrp10_to_rgba16_surf` |
+| `GBRP_10` | `rgb_to_RGBA_10bit_surf` | `gbrp10_to_rgba16_surf` |
 
 - 色の行列は全経路 BT.709、レンジは limited（`YUV422P_8` だけ full）。HDR（PQ / HLG）は非対応（SDR として扱う）。
 - NVDEC の本線は行ごとのカーネル（`decode_rows.cuh`）。1 ブロック = 1 タイルの Y 2 行 ＋ UV 1 行、1 スレッド 16 バイトずつ読み、
   タイルごとに読み方を切り替える（普段の NVDEC の並び / 圧縮転送の詰めた並び ＋ 差分戻し）。書き込みは共有メモリ経由でまとめる。
   タイル数によらず 1 回の起動（grid = (タイルの高さ / 2, タイル数)）。エンコード側の `encode_rows.cuh` と対。
-- 変換カーネルは画像の上の行を 0 行目に書く。QML 版の全解像度の画像はそのまま上が 0 行目で、どこでも反転しない。Widgets 版の GL のテクスチャでは上下逆になり、シェーダの 1 パス目で反転する（`IMG_PROCESS_CORE.md` 15 節）。
+- 変換カーネルは画像の上の行を 0 行目に書く。全解像度の画像はそのまま上が 0 行目で、どこでも反転しない。
 
 ### 5.3 同期
 
@@ -385,12 +385,6 @@ flowchart TD
 | 1 GPU・マルチタイル | nvgpudecode multi | `SRC_NV12_TILE`（2/4/8） | — | `decode_rows_*` |
 | マルチ GPU・圧縮なし | nvgpudecode multi | `SRC_NV12_TILE`（別 GPU 分は `r_y / r_uv`） | 2 段コピー | `decode_rows_*` |
 | マルチ GPU・圧縮あり | nvgpudecode multi | `SRC_NV12_TILE`（詰めたまま or `r_y / r_uv`） | XferCodec | `decode_rows_*`（差分戻しを兼ねる） |
-
-## 7. Widgets 版（GLWidget）との違い
-
-- 常に 8bit 経路（RGBA8）。詰めたままのタイルは読めないので、圧縮転送は表示用 GPU で差分を戻してから渡す
-  （`g_AppSettings.gui_reads_packed_tiles = false`）。
-- デコード側（decode_thread 以下）は共通。
 
 ## 8. マルチ GPU デコードの詳細
 
@@ -489,11 +483,10 @@ decode_thread::processFrame
 - **2 組（kSets）**: 別 GPU の作業領域とストリームを 2 組持ち、前のフレームの送出と次の圧縮を重ねる。
   既定ストリームに積まないので cuvid の出力コピーも待たせない。
 - 初期化に失敗したらそのファイルの間は圧縮なし（5.1）に戻る。
-- **詰めたまま GUI に渡す**（QML 版、1 行が 16 バイトの倍数・高さ偶数）: 表示用 GPU では展開だけして差分は戻さず、
+- **詰めたまま GUI に渡す**（1 行が 16 バイトの倍数・高さ偶数）: 表示用 GPU では展開だけして差分は戻さず、
   `VideoFrame::tile_packed` を立てて展開先（`XferCodec` がリングの段数ぶん持つ）を `d_y / d_uv` に載せる。
   GUI の変換カーネルが差分を戻しながら RGBA にする（8.6 の「変換」）。差分戻しの書き出しと読み直し（16K 10bit で 1 フレーム約 0.6GB）が無くなる。
   10bit が表示用 GPU のメモリ帯域で頭打ちだったため入れた（8bit も同じ経路に揃えている）。
-  Widgets 版（GLWidget）は読めないので `g_AppSettings.gui_reads_packed_tiles`（QML 版のときだけ true）で切り替える。
   詰めたまま渡すタイルは転送先リング `r_y / r_uv` を確保しない。条件を満たさないときは `xfer_inv` で戻して `r_y / r_uv` へ。
 - Bitcomp だけはネイティブ API で全体を 1 本で圧縮する。圧縮後の大きさを `bitcompGetCompressedSizeAsync` で GPU 上に受け、
   `xfer_split` で 64KB の仮想チャンクに切り分けてから同じ `xfer_pack` / `xfer_fetch` を使う（仮想チャンクは隙間なく並ぶので、
@@ -541,8 +534,8 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 - 条件は y / uv の先頭と pitch が 16 の倍数（NVDEC の出力・cudaMallocPitch は常に満たす）。満たさないときだけ
   画素ごとの予備（8bit は `nv12_tiles_to_rgba8_surf_kernel`、10bit は `p010_tiles_to_rgba16_surf_kernel`。どちらも本数によらない
   同じ形）。予備は詰めたタイルを読めない（そのときは変換の失敗としてログ）。選ぶのは `VideoEngine::nvdecTilesToSurface`。
-  Widgets 版（GLWidget）は従来どおり 1 ストリーム / x2 / x4 / x8 の結合カーネル（`nv12x*_to_rgba_merge_surf`）を使う。
-- CPU デコード（`yuvToSurface`）・AVI と Widgets 版は別の経路のまま（形式が違い、GPU 律速でもないため）。
+  以前の 1 ストリーム / x2 / x4 / x8 の結合カーネル（Widgets 版用）は 2026-12-10 に Widgets 版と一緒に削除した。
+- CPU デコード（`yuvToSurface`）・AVI は別の経路のまま（形式が違い、GPU 律速でもないため）。
 - 幅・高さが 16 の倍数でない素材（1366×768 など）も、行末は pitch の中まで読んで画面外を書かないので扱える（右端・下端を実機で確認済み）。
 
 ### 8.7 同期とバッファの関係（壊さないための条件）

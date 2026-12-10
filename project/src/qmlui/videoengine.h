@@ -2,7 +2,7 @@
 #define VIDEOENGINE_H
 
 // ==============================================================
-// VideoEngine: Qt Quick 版の処理部（GLWidget の処理部を窓から切り離したもの）
+// VideoEngine: 処理部（デコード結果の変換・画像処理・表示用の縮小・エンコード・画像保存）
 //   全解像度の画像は CUDA の array（FrameStore）に置き、処理もすべて CUDA。画面への描画と Present は PresentHost。
 //   1 コマの流れ: upload（デコード結果を変換して全解像度の入力へ）→ FBO_Rendering（処理パス → 全解像度の処理後、
 //     ヒストグラム、表示用の縮小と表示ツール → 表示の大きさの組のテクスチャ）→ 組の輪で表へ。
@@ -73,7 +73,7 @@ public:
     void releaseFileResources();
     bool releasingFile() const { return releasing_; }
 
-    // エンコード状態（GLWidget::encode_mode と同じ）
+    // エンコード状態（STATE_NOT_ENCODE / ENCODE_READY / ENCODING）
     void encode_mode(int flag);
     // エンコードを今すぐ終える（キャンセル・設定画面を閉じたとき）。積んだ分は書き出して閉じ、
     //   結果は encode_finished / encode_error で知らせる。エンコーダが無ければ何もしない
@@ -386,7 +386,7 @@ private:
     cudaEvent_t encode_ready_event = nullptr;   // 処理後ができた印（エンコーダのストリームが待つ）
     cudaEvent_t screenshot_event = nullptr;  // 画像保存のコピーが終わった印（保存のストリームが待つ）
 
-    // in-flight クランプ（GLWidget と同じ理由で 2）
+    // in-flight クランプ（2）
     static const int kMaxFramesInFlight = 2;
     cudaEvent_t frameDone[kMaxFramesInFlight] = {};
     bool        frameDoneValid[kMaxFramesInFlight] = {};

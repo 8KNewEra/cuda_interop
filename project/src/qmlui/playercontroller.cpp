@@ -48,7 +48,7 @@ constexpr qint64 kLowerWaitMaxNs   = 16000000000LL;   // 同（最大）
 PlayerController::PlayerController(QObject* parent)
     : QObject(parent)
 {
-    // ini は GPU 情報の突き合わせより先に読む（MainWindow と同じ順序）
+    // ini は GPU 情報の突き合わせより先に読む
     logFile = new logfile_control();
 
     // 高精度シークで目標のコマが来なかった場合（範囲外への指定など）の保険
@@ -423,7 +423,7 @@ static QString describeAudio(const AVCodecParameters* par)
     return s;
 }
 
-// GPU デコードできるか（MainWindow::canUseGpuDecode と同じ判定。どの分岐でも閉じる）。
+// GPU デコードできるか（どの分岐でも閉じる）。
 //   ついでに動画情報に出す映像・音声の概要（srcPixel_ / srcAudio_）を読む
 bool PlayerController::canUseGpuDecode(const QString& filename)
 {
@@ -2038,7 +2038,7 @@ void PlayerController::setJumpMode(int mode)
     emit jumpChanged();
 }
 
-// MainWindow::get_jump_value と同じ範囲に丸める
+// ジャンプの値を範囲に丸める
 void PlayerController::setJumpValue(int value)
 {
     const bool open = run_decode_thread && VideoInfo.fps > 0;
@@ -2255,7 +2255,7 @@ void PlayerController::start_encode()
         encoder_->encodeEnded(QString::number(seconds, 'f', 3) + " 秒");
     }, Qt::SingleShotConnection);
 
-    // 進捗の更新（MainWindow と同じくイベントを回しながら待つ）
+    // 進捗の更新（イベントを回しながら待つ。GUI スレッドを止めている: README 3-5）
     while (true) {
         encoder_->setProgress(engine_->encode_FrameCount);
         if (wasCanceled) {

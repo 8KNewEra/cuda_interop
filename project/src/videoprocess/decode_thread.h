@@ -207,7 +207,7 @@ protected:
     DecodeState decode_state = STATE_DECODE_READY;
     DecodeInfo& VideoInfo = DecodeInfoManager::getInstance().getSettingsNonConst();
 
-    //  ★ 画像変換はすべて GUI スレッド(glwidget)が行う。ここは
+    //  ★ 画像変換はすべて GUI スレッド（VideoEngine::upload）が行う。ここは
     //    デコード結果のポインタを載せて渡すだけ。
     VideoFrame Frame{};
 

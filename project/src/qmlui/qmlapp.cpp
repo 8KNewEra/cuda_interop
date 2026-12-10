@@ -150,8 +150,7 @@ int QmlApp::run(QApplication& app)
     PlayerController player;
     if (!player.initialize()) {
         QMessageBox::critical(nullptr, QObject::tr("初期化エラー"),
-                              QObject::tr("CUDA の初期化に失敗しました。\n"
-                                          "Widgets 版（引数なし）で起動してください。"));
+                              QObject::tr("CUDA の初期化に失敗しました。NVIDIA のドライバを確認してください。"));
         return 1;
     }
     registerQmlTypes();

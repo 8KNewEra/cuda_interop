@@ -110,29 +110,26 @@ struct AudioJob
 class save_encode
 {
 public:
-    // srcRgba16: 入力が RGBA16 か（10bit 経路。QML 版の VideoEngine が渡す。Widgets 版は省略 = false）
-    // srcTopDown: 入力の上の行が 0 行目か（QML 版の全解像度の画像 = true。Widgets 版の FBO は上下反転しているので false）
-    save_encode(int h,int w,bool srcRgba16 = false,bool srcTopDown = false);
+    // 入力は VideoEngine の全解像度の処理後（上の行が 0 行目）。srcRgba16: RGBA16 か（10bit 経路）
+    save_encode(int h, int w, bool srcRgba16);
     ~save_encode();
 
     // ★ ゼロコピー化 + 完全非同期化
     //
-    //   RGBA は linear バッファではなく、処理後の画像の texture object から直接読む
-    //   （Qt Quick 版は全解像度の画像（FrameStore）、Widgets 版は OpenGL の FBO をラップしたもの）。
+    //   RGBA は linear バッファではなく、全解像度の処理後（FrameStore）の texture object から直接読む。
     //
     //   この関数は CPU をブロックせずに戻る（slot 待ちを除く）。
     //   順序は全て GPU 側のイベントで担保する。
     //
-    //   glWaitEvent : 処理後の画像を書き終えた印（Qt Quick 版は VideoEngine の encode_ready_event、Widgets 版は
-    //                 GL の描画の後に interop_stream へ記録したイベント）。これを st に待たせて「書き終わり → 変換開始」を保証する。
-    //   convertDone : 変換完了イベントを返す。呼び出し側はこれを次の書き込みの前に待たせる
-    //                 （そうしないと変換中の画像を上書きする。Widgets 版は unmap の前に待たせる）。
+    //   inputReady  : 処理後の画像を書き終えた印（VideoEngine の encode_ready_event）。これを st に待たせて
+    //                 「書き終わり → 変換開始」を保証する。
+    //   convertDone : 変換完了イベントを返す。呼び出し側はこれを次の書き込みの前に待たせる（変換中の画像を上書きしない）。
     void encode(VideoFrame Frame,
                 const SplitTex& srcTex,
-                cudaEvent_t  glWaitEvent = nullptr,
+                cudaEvent_t  inputReady = nullptr,
                 cudaEvent_t* convertDone = nullptr);
 
-    // 入力（srcTex の FBO）が RGBA16 か（10bit 経路）。false なら RGBA8（8bit 経路）。コンストラクタで決まる
+    // 入力（srcTex）が RGBA16 か（10bit 経路）。false なら RGBA8（8bit 経路）。コンストラクタで決まる
     bool srcRgba16 = false;
     // 10bit（P010）で書き出すか（encode_out_10bit。HEVC Main10 / AV1 10bit）。コンストラクタで決まる
     bool out10 = false;
@@ -143,11 +140,11 @@ public:
     QString failMessage() const;
     // 終了処理（ワーカー停止 → 吐き切り → trailer → 解放）。成功なら true。デストラクタも呼ぶ（2 回目以降は何もしない）
     bool    close();
-    // 呼び出し側（VideoEngine）で起きた続けられない失敗（FBO の CUDA への受け渡しの失敗等）を記録する。以降は failed()
+    // 呼び出し側（VideoEngine）で起きた続けられない失敗（処理の終わりの印を付けられない等）を記録する。以降は failed()
     void    abort(const QString& msg) { fail(msg); }
 
 private:
-    void init(int h, int w, bool srcRgba16, bool srcTopDown);    // コンストラクタの本体（失敗したらコンストラクタが release_all して投げ直す）
+    void init(int h, int w, bool srcRgba16);    // コンストラクタの本体（失敗したらコンストラクタが release_all して投げ直す）
     void release_all(bool finalize);            // 全部の解放（デストラクタ / 初期化の失敗）。途中まで確保した状態でも動く
     std::vector<QString> openedPaths_;          // avio_open したファイル（初期化に失敗したら消す）
     int  headersWritten_ = 0;                   // ヘッダを書けたファイル数（files_ の先頭から。trailer はここまで）
@@ -161,11 +158,11 @@ private:
     void initialized_ffmpeg_hardware_context(int i);
     void initialized_ffmpeg_codec_context(int i);
     int height_,width_;          // 書き出す大きさ（偶数に切り下げ済み）
-    int texW_ = 0, texH_ = 0;    // 入力テクスチャ（FBO）の大きさ
+    int texW_ = 0, texH_ = 0;    // 入力（全解像度の画像）の大きさ。width_ / height_ は偶数に切り下げた書き出す大きさ
 
     void encode_video(VideoFrame Frame,
                       const SplitTex& srcTex,
-                      cudaEvent_t  glWaitEvent,
+                      cudaEvent_t  inputReady,
                       cudaEvent_t* convertDone);
 
     // --- FFmpeg 関連 ---
@@ -265,10 +262,6 @@ private:
     int  nvenc_surfaces_ = 8;                   // NVENC の入力サーフェス数(明示指定)
     int  encodeRingNo    = 0;
     int  encodeRingSize  = 12;                  // = nvenc_surfaces_ + 4
-
-    // FBO は GL のテクスチャ座標の都合で上下反転しているため 1（Widgets 版）。
-    // 上の行が 0 行目の入力（QML 版の全解像度の画像。コンストラクタの srcTopDown）は 0。
-    int srcFlip = 1;
 
     // 1 タイルの大きさ（UV は U / V の組なので偶数要素に切り上げ。タイル幅が奇数でも最後の組を落とさない）
     struct TileSize { int w, h; size_t yBytes, uvBytes; };

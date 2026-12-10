@@ -5,7 +5,7 @@
 デコードの側は `DECODE_CORE.md`、画像処理（処理パス・表示ツール・ヒストグラムなど）は `IMG_PROCESS_CORE.md`、UI は `QML_UI_CORE.md`。
 
 **表示の経路（2026-12 時点）**: NVDEC → CUDA（変換・処理・表示用の縮小）→ D3D11（Qt Quick が描く）→ DXGI のスワップチェーン。
-GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA と D3D11 の受け渡しはどちらも D3D11 のテクスチャを CUDA に取り込んだもので、
+GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテクスチャを CUDA に取り込んだもので、
 コピーは無い（全解像度の画像 `D3D11Planes`、組のテクスチャ `DisplayTexture`）。順番は共有フェンス 2 本（`D3D11FrameSync`。1.4）。
 
 - 経緯: D3D11 化の 2-1 で組を表示の大きさにし（全解像度の画像は組に持たない）、2-2 で Qt Quick の描画を GL から D3D11 にした
@@ -225,7 +225,6 @@ GL は使わない（Widgets 版だけが GL。`IMG_PROCESS_CORE.md`）。CUDA �
   - 裏が空かないまま 100ms 経ったら（最小化などで描画が止まっている）、まだ出ていないコマを上書きして進める（`presentTimer_`）。
 - 使わない条件: 一時停止・シーク・コマ送り・逆再生・エンコード、vsync オフ、DWM の時刻が取れない、`CUDA_VIEWER_PACING=0`。
 - 音声は従来どおりデコード側の映像位置（`play_pos_us_`）に合わせるので、待ち行列と裏のぶん（1〜2 コマ）音が先に出る。
-- Widgets 版（MainWindow）は従来どおり（すぐ出す）。
 
 #### 何回目の sync で入れるか（G）
 

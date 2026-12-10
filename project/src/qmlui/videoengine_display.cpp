@@ -324,7 +324,7 @@ QVariantMap VideoEngine::histStats() const
     return m;
 }
 
-// 切りのよい Y 軸ラベル（GLWidget と同じ）
+// 切りのよい Y 軸ラベル
 std::vector<int> VideoEngine::make_nice_y_labels(int max_value)
 {
     const int num_divs = 3;

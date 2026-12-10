@@ -4,8 +4,6 @@
 #include <QThread>
 #include <cuda_runtime.h>
 #include <QDebug>
-#include <QFile>
-#include "qdebug.h"
 #include "src/main/__global__.h"
 #include "cuda_kernels/tiles_10bit.h"      // P010Tiles / NV12Tiles（10bit 経路の引数）
 #include "cuda_kernels/split_image.h"      // SplitSurf / SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
@@ -22,38 +20,6 @@ class CUDA_ImageProcess {
 public:
     CUDA_ImageProcess();
     ~CUDA_ImageProcess();
-
-    // ---- NVDEC の NV12 → RGBA の surface（RGBA8。surface に直接書く）----
-    //   Widgets 版（GLWidget）の経路。x2 / x4 / x8 はタイル分割の動画を 1 枚につなぐ。
-    //   QML 版は下の decode_rows_nv12_to_rgba8 / nv12_tiles_to_rgba8_surf（本数によらない）
-    bool NV12_to_RGBA_8bit_surf(SplitSurf out,
-                                uint8_t* d_y, size_t pitch_y,
-                                uint8_t* d_uv, size_t pitch_uv,
-                                int width, int height, cudaStream_t stream);
-    bool NV12_to_RGBA_10bit_surf(SplitSurf out,
-                                 uint8_t* d_y, size_t pitch_y,
-                                 uint8_t* d_uv, size_t pitch_uv,
-                                 int width, int height, cudaStream_t stream);
-    bool nv12x2_to_rgba_merge_surf(SplitSurf out,
-                                   uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
-                                   uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
-                                   int outW, int outH, int srcW, int srcH, cudaStream_t stream);
-    bool nv12x4_to_rgba_merge_surf(SplitSurf out,
-                                   uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
-                                   uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
-                                   uint8_t* y2, size_t pitchY2, uint8_t* uv2, size_t pitchUV2,
-                                   uint8_t* y3, size_t pitchY3, uint8_t* uv3, size_t pitchUV3,
-                                   int outW, int outH, int srcW, int srcH, cudaStream_t stream);
-    bool nv12x8_to_rgba_merge_surf(SplitSurf out,
-                                   uint8_t* y0, size_t pitchY0, uint8_t* uv0, size_t pitchUV0,
-                                   uint8_t* y1, size_t pitchY1, uint8_t* uv1, size_t pitchUV1,
-                                   uint8_t* y2, size_t pitchY2, uint8_t* uv2, size_t pitchUV2,
-                                   uint8_t* y3, size_t pitchY3, uint8_t* uv3, size_t pitchUV3,
-                                   uint8_t* y4, size_t pitchY4, uint8_t* uv4, size_t pitchUV4,
-                                   uint8_t* y5, size_t pitchY5, uint8_t* uv5, size_t pitchUV5,
-                                   uint8_t* y6, size_t pitchY6, uint8_t* uv6, size_t pitchUV6,
-                                   uint8_t* y7, size_t pitchY7, uint8_t* uv7, size_t pitchUV7,
-                                   int outW, int outH, int srcW, int srcH, cudaStream_t stream);
 
     // ---- CPU デコードの YUV / RGB プレーン → RGBA の surface（RGBA8）----
     bool yuv420p_to_RGBA_8bit_surf(SplitSurf out,
@@ -88,8 +54,6 @@ public:
 
     // ---- ヒストグラム ----
     bool calc_histgram(HistData* Histdata,SplitTex texObj,int width,int height, cudaStream_t stream = 0);
-    bool histgram_normalize(float* vbo,int num_bins,HistData* Histdata,HistStats* input_stats, cudaStream_t stream = 0);
-    bool histogram_status(HistData* Histdata,HistStats* input_stats, cudaStream_t stream = 0);
 
 
     // ==========================================================
@@ -127,23 +91,21 @@ public:
     bool rgba16_to_rgba8_tex(SplitTex in, uint8_t* out, size_t pitch,
                              int width, int height, bool dither, cudaStream_t stream);
     // RGBA の画像 → エンコード入力（行ごと。encode_rows.cuh。タイル分割共通。デコード側の decode_rows_* と対）
-    //   RGBA8 → NV12、RGBA16 → NV12 / P010（ポインタ・ピッチはバイト単位）。flip: Widgets 版の FBO は上下反転しているので 1、QML 版の全解像度の画像は 0
+    //   RGBA8 → NV12、RGBA16 → NV12 / P010（ポインタ・ピッチはバイト単位）。入力は上の行が 0 行目
     //   dither: RGBA16 → NV12 で 8bit に落とすときのディザ。圧縮転送のタイル（tiles.packed[q]）は詰めた並びへ直接書く
     bool encode_rows_rgba8_to_nv12(SplitTex in, const NV12Tiles& tiles,
-                                   int srcW, int srcH, int flip, cudaStream_t stream);
+                                   int srcW, int srcH, cudaStream_t stream);
     bool encode_rows_rgba16_to_nv12(SplitTex in, const NV12Tiles& tiles,
-                                    int srcW, int srcH, int flip, bool dither, cudaStream_t stream);
+                                    int srcW, int srcH, bool dither, cudaStream_t stream);
     bool encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles& tiles,
-                                    int srcW, int srcH, int flip, cudaStream_t stream);
+                                    int srcW, int srcH, cudaStream_t stream);
     // RGBA16 の画像 からヒストグラム（1024 段 = 10bit の値ごと）。統計の値は 0..1023
     bool calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream = 0);
-    bool histogram_status10(HistData10* Histdata, HistStats* out_stats, cudaStream_t stream = 0);
-    bool histgram_normalize10(float* vbo, HistData10* Histdata, HistStats* input_stats, cudaStream_t stream = 0);
 
 
     // ==========================================================
     // 処理パス（画像補正・色補正・トーンカーブ → ガウシアン → ソーベル → 平均化。8bit / 10bit 経路共通）
-    //   並びと式は Widgets 版のシェーダ（shaders/*.frag）と同じ。値は ProcParams。docs/IMG_PROCESS_CORE.md 5.5
+    //   値は ProcParams。docs/IMG_PROCESS_CORE.md 5.5
     //   入力・出力は procgpu::Image（CUDA の array の surface か線形バッファ）。パスの間は自前の線形バッファを交互に使い、
     //   最後のパスが出力へ書く。補正の後に畳み込み・ソーベルが続くときは、補正をそのパスにまとめる
     //   カーネルは proc_filters.cu、パスの並び・バッファは cuda_imageprocess_filters.cpp

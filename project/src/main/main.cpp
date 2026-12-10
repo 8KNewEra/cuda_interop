@@ -1,11 +1,8 @@
-#include "src/main/mainwindow.h"
 #include "src/main/__global__.h"
 #include "src/qmlui/qmlapp.h"
 #include "src/main/driverprofile.h"
 
 #include <QApplication>
-#include <QLocale>
-#include <QTranslator>
 #include <QStyleFactory>
 #include <QDebug>
 #include <cstring>
@@ -56,17 +53,6 @@ std::vector<GPUInfo> g_GPUInfo;
 AppSettings g_AppSettings{};
 int g_openglDeviceID=0;
 
-// --qml で Qt Quick 版 UI、引数なしなら従来の Widgets 版
-//   環境変数 CUDA_VIEWER_UI=qml でも切り替えられる（Qt Creator の実行設定用）
-static bool useQmlUi(int argc, char *argv[])
-{
-    for (int i = 1; i < argc; i++) {
-        if (std::strcmp(argv[i], "--qml") == 0) return true;
-        if (std::strcmp(argv[i], "--widgets") == 0) return false;
-    }
-    return qgetenv("CUDA_VIEWER_UI").toLower() == "qml";
-}
-
 int main(int argc, char *argv[])
 {
     // 管理者の権限で起動された子（起動時の最適化の書き込み）・インストーラーから: 画面を出さずに書いて終わる
@@ -76,26 +62,13 @@ int main(int argc, char *argv[])
     }
 
     installFileLog();
-    const bool qmlUi = useQmlUi(argc, argv);
-    if (qmlUi)
-        QmlApp::prepare();   // QApplication を作る前
-    g_AppSettings.gui_reads_packed_tiles = qmlUi;   // Widgets 版（GLWidget）は詰めたタイルを読めない
+    QmlApp::prepare();   // QApplication を作る前（vsync の方針・グラフィックス API・スタイル）
 
     QApplication app(argc, argv);
 
     qRegisterMetaType<QByteArray>();
     qRegisterMetaType<QByteArray>("QByteArray");
     app.setStyle(QStyleFactory::create("Fusion"));
-
-    QTranslator translator;
-    const QStringList uiLanguages = QLocale::system().uiLanguages();
-    for (const QString &locale : uiLanguages) {
-        const QString baseName = "realtime_render_" + QLocale(locale).name();
-        if (translator.load(":/i18n/" + baseName)) {
-            app.installTranslator(&translator);
-            break;
-        }
-    }
 
     // 性能にかかわる NVIDIA ドライバの設定（このアプリのプロファイル）を確かめ、違えば最適化を勧める。
     //   書き込んだら反映のため終了する（ドライバは起動時に設定を読む）
@@ -104,13 +77,7 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    if (qmlUi) {
-        const int rc = QmlApp::run(app);
-        closeFileLog();
-        return rc;
-    }
-
-    MainWindow w;
-    w.show();
-    return app.exec();
+    const int rc = QmlApp::run(app);
+    closeFileLog();
+    return rc;
 }

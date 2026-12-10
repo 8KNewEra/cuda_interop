@@ -29,7 +29,7 @@ constexpr double kEncoderBytes = 7.0 * double(kEncoderBand);
 // 保存する GPU に残す分
 constexpr double kShotKeepBytes = 0.5e9;
 
-// 画像保存の形式（GLWidget の同名関数と同じ）
+// 画像保存の形式（設定 screenshot_*）
 gpuimg::EncodeParams makeScreenshotParams(QString& ext)
 {
     gpuimg_compression level = GPUIMG_COMPRESSION_FAST;

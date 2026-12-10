@@ -172,7 +172,7 @@ bool cpudecode::initialized_ffmpeg()
 
     // ------------------------
     // YUVプレーンのGPU面を確保
-    //   ★ RGBA 化は GUIスレッドが GLテクスチャへ直接書く（ゼロコピー）。
+    //   ★ RGBA 化は GUI スレッド（VideoEngine::upload）が全解像度の画像へ直接書く（ゼロコピー）。
     //     消費者が別スレッドなので、上書き事故を防ぐため多面化する。
     // ------------------------
     const int bytesPerSample = (VideoInfo.bitdepth == 10) ? 2 : 1;

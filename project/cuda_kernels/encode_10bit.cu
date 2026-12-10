@@ -1,5 +1,5 @@
 // ==============================================================
-// 10bit 経路: RGBA16（OpenGL FBO、GL_RGBA16）からの出力変換
+// 10bit 経路: RGBA16 の全解像度の画像からの出力変換
 //
 //   encode_rows_rgba16_to_nv12_kernel / encode_rows_rgba16_to_p010_kernel
 //                                   : エンコード入力の NV12（8bit 出力）/ P010（10bit 出力。HEVC Main10 / AV1 10bit）へ。
@@ -10,10 +10,9 @@
 //   （なめらかなグラデーションの縞を目立たなくする）。ノイズは座標とチャンネルから決まるので毎回同じ
 //   （フレーム間でちらつかない）。値をそのまま見たいとき（解析）は dither = 0
 //
-//   FBO（cudaArray）/ 全解像度の画像を texture object 経由で直接読む（面に分かれた画像は SplitTex で読む）。
+//   全解像度の画像（上の行が 0 行目）を texture object 経由で直接読む（面に分かれた画像は SplitTex で読む）。
 //   NV12 の変換式は encode_8bit.cu と同じ（BT.709 limited range、四捨五入、色差は 2×2 の平均）。
 //   P010 は decode_10bit.cu の逆変換（BT.709 limited range）。色差は 2×2 の平均。
-//   flip: FBO は GL の向き（下の行から）なので通常 1。
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 // ==============================================================
 #include <cuda_runtime.h>
@@ -101,16 +100,16 @@ struct ConvRgba16ToP010 {
 
 extern "C"
 __global__ void encode_rows_rgba16_to_nv12_kernel(
-    SplitTex In, NV12Tiles t, int srcW, int srcH, int flip, int dither)
+    SplitTex In, NV12Tiles t, int srcW, int srcH, int dither)
 {
-    encode_rows::convert(t, srcW, srcH, flip, ConvRgba16ToNv12{ In, dither ? 1.0f : 0.0f });
+    encode_rows::convert(t, srcW, srcH, ConvRgba16ToNv12{ In, dither ? 1.0f : 0.0f });
 }
 
 extern "C"
 __global__ void encode_rows_rgba16_to_p010_kernel(
-    SplitTex In, NV12Tiles t, int srcW, int srcH, int flip)
+    SplitTex In, NV12Tiles t, int srcW, int srcH)
 {
-    encode_rows::convert(t, srcW, srcH, flip, ConvRgba16ToP010{ In });
+    encode_rows::convert(t, srcW, srcH, ConvRgba16ToP010{ In });
 }
 
 // RGBA16 → RGBA8（画像保存用。上下はそのまま。保存側で反転する）

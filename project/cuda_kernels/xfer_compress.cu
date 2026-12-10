@@ -38,7 +38,7 @@ __global__ void xfer_fwd_kernel(const uint8_t* src, size_t srcPitch, uint8_t* ds
 }
 
 // 逆変換: 詰めた並び → pitched。差分なら行ごとに累積和（1 ブロック 1 行、LAG 系列ごとに走査）
-//   逆変換は「詰めたまま GUI に渡せない」とき（Widgets 版、1 行が 16 バイトの倍数でない）だけ使う。
+//   逆変換は「詰めたまま GUI に渡せない」とき（1 行が 16 バイトの倍数でない・高さが奇数）だけ使う。
 //   渡せるときは GUI の変換カーネル（decode_rows.cuh）が同じ計算で差分を戻す
 constexpr int kScanThreads = 256;
 

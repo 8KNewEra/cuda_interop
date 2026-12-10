@@ -1,7 +1,7 @@
 # QML 版 UI のコア
 
-CUDA + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.10）の、Qt Quick 版 UI（`--qml`）。
-表示は D3D11（Qt Quick を D3D11 で描き、自前の DXGI スワップチェーンで出す）。GL を使うのは Widgets 版だけ。
+CUDA + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.10）の UI（Qt Quick）。
+表示は D3D11（Qt Quick を D3D11 で描き、自前の DXGI スワップチェーンで出す）。GL は使わない（Widgets 版は 2026-12-10 に削除した）。
 UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ごとの実装・表示の 10bit・機能を足す手順・注意点をまとめる。
 細部は各ファイル先頭のコメント（現状に合わせて更新済み）。
 
@@ -28,15 +28,13 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
   `CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DECODE_SKIP=0`（表示に回らないコマも表示用 GPU へ送る。診断用）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`RENDER_CORE.md` 2）。
   以前の Qt の窓の経路と一緒に `CUDA_VIEWER_PRESENT`・`QSG_RENDER_LOOP`・`CUDA_VIEWER_HEARTBEAT`・`CUDA_VIEWER_GL_SERIALIZE`・`CUDA_VIEWER_SWAP_FINISH`・`CUDA_VIEWER_PRESWAP_FINISH`・`CUDA_VIEWER_UPLOAD_AFTER_RENDER`・`CUDA_VIEWER_SWAP_EXCLUSIVE`・`CUDA_VIEWER_RENDER_DELAY` は削除した。
   中身は `RENDER_CORE.md` 2・8・9 章。
-- `--qml` 引数、または環境変数 `CUDA_VIEWER_UI=qml` で Qt Quick 版。なしなら従来の Widgets 版（`MainWindow` / `GLWidget`）。
 - ファイルを追加・削除したら **qmake を実行してから再ビルド**（`cuda_interop.pro`・`qml.qrc`・`qml/qmldir` の 3 か所に登録が要る）。
-- Windows 専用のリンク: `opengl32`（Widgets 版）、`nvml`、`pdh`（GPU の 3D / CUDA 使用率）、`dxgi` / `d3d11`（表示・表示の深さ。5 節）、`dwmapi`、`nvapi64`、`dbghelp` / `winmm`（GUI の止まりの診断）。
+- Windows 専用のリンク: `nvml`、`pdh`（GPU の 3D / CUDA 使用率）、`dxgi` / `d3d11`（表示・表示の深さ。5 節）、`dwmapi`、`nvapi64`、`dbghelp` / `winmm`（GUI の止まりの診断）。
 - CUDA カーネル（`cuda_kernels/*.cu`）は qmake の extra compiler で nvcc に通す。nvcc は同梱の
   `3rdparty/NVIDIAGPUComputingToolkit/CUDA/v13.0/bin` を優先、対象は sm_75 / 86 / 89 / 90 / 120。対象ファイルは `.pro` の `CUDA_SOURCES`。
   起動口は `src/imageprocess/cuda_imageprocess.cpp`（`cudaLaunchKernel`）。出力はビルドフォルダの `cuda_obj/debug|release/`。
 - 外部ライブラリは `3rdparty/` に同梱（.pro の `THIRDPARTY_DIR`）: CUDA Toolkit（NVML の `nvml.lib` も）、`ffmpeg`、`gpuimg`、`nvapi`、`nvcomp`。
   実行時の DLL（各 bin/）は PATH か exe と同じフォルダに置く（nvCOMP の DLL はビルド後に exe の横へコピー）。
-- シェーダ（`shaders/*`）は Widgets 版だけが実行時にファイルから読む（QML 版は使わない。`IMG_PROCESS_CORE.md` 15 節）。
 - 対象 GPU は NVIDIA のみ（CUDA 必須）。UI 上の GPU 名からは先頭の "NVIDIA " を省いている。
 
 ## 2. 全体構成
@@ -95,7 +93,7 @@ classDiagram
 ```
 
 - QML から見えるのは context property（3 節）と `CudaViewer 1.0` の `VideoItem` / `HistogramItem`。
-- `PlayerController` が窓口で、VideoEngine・各設定・各スレッドを持つ。Widgets 版 `MainWindow` と同じ段取りを Qt Quick 向けに移したもの。
+- `PlayerController` が窓口で、VideoEngine・各設定・各スレッドを持つ。
 
 ### 2.2 スレッド
 
@@ -169,7 +167,7 @@ flowchart LR
 | presenttimeline | 表示の実績（どの present がどの vblank に出たか）。映像のコマが予定の vblank に出たかを、前のコマとの vblank の差と予定の sync の差で判定する（`RENDER_CORE.md` 1） |
 | quickinputforwarder | 見える窓の入力（マウス・ホイール・キー・フォーカス）を見えない `QQuickWindow` へ渡す |
 
-ほかに `src/main/main.cpp`（起動。ログのファイル出力、Widgets 版と Qt Quick 版の振り分け）、`src/main/fps_thread.*`、`src/info/info_thread.*`、
+ほかに `src/main/main.cpp`（起動。ログのファイル出力、ドライバの設定の確認）、`src/main/fps_thread.*`、`src/info/info_thread.*`、
 `src/info/logfile_control.*`（ini の読み書き）、`src/main/__global__.h`（`g_AppSettings` などの共有設定）。
 
 ### 2.4 QML（`qml/`）
@@ -452,4 +450,3 @@ flowchart LR
 - マルチ GPU デコードの続き（`DECODE_CORE.md` の 8.13）
 - ディザ付きの画面表示（8bit の色バッファしか取れない環境向け。保存・書き出しのディザは対応済み）。HDR の PQ / HLG 引き継ぎは非対応の方針
 - 2 ファイル比較
-- Widgets 版との機能差の解消

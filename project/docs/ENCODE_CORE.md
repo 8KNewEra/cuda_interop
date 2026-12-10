@@ -1,6 +1,6 @@
 # エンコード（書き出し）のコア
 
-画像処理を反映したフレーム（QML 版は全解像度の処理後 = CUDA の array、Widgets 版は GL の FBO）を、NVENC で動画ファイルに書き出すまで。
+画像処理を反映したフレーム（全解像度の処理後 = CUDA の array）を、NVENC で動画ファイルに書き出すまで。
 1 GPU 1 タイル / 1 GPU マルチタイル / マルチ GPU（圧縮なし・圧縮あり）と 8bit / 10bit の組み合わせをすべて扱う。
 入力側（デコード）は `DECODE_CORE.md`、圧縮転送（`XferCodec`）の中身は `DECODE_CORE.md` の 8.5 / 8.12（デコードと共用）、
 設定画面は `QML_UI_CORE.md` の 4.7、入力（画像処理の結果）は `IMG_PROCESS_CORE.md`、利用者向けの説明は `manual.html` の「動画の書き出し」。
@@ -116,7 +116,7 @@ sequenceDiagram
   trailer は書かず、開いた出力ファイルは消す。音声スレッドとワーカーはヘッダを書き終えてから起動する（動いている `std::thread` を残して例外にすると `std::terminate`）。
 - 途中の失敗（ディスクの空き不足・書き込みエラー・NVENC のエラー・転送や変換の失敗）は `save_encode::fail` が記録する（どのスレッドからでも、最初の 1 件）。
   以降の `encode_video` は何もしない。VideoEngine は毎フレーム `failed()` を見て、立っていたら `close()`（吐き切り → trailer）→ delete し、
-  `encode_error`（「中断: …」）を出す（Widgets 版の GLWidget も同じ）。終わりの通知はエンコーダを閉じたときの 1 回だけ。
+  `encode_error`（「中断: …」）を出す。終わりの通知はエンコーダを閉じたときの 1 回だけ。
   VideoEngine 側の受け渡し（処理の終わりの印を付ける・全解像度の画像が無い）の失敗も中断する（`abortEncode`。黙って戻ると毎コマ同じ失敗を繰り返して終わらない）。途中までのファイルは残す（MP4 / MOV は trailer を書けないと再生できないことがある）。
   開始前は、CBR / VBR なら目標ビットレート × 本数 × 長さで保存先の空き容量を見積もり、足りなければ開始しない（EncodeController::start。CQ / CQP は見ない）。
   始めない理由は `EncodeController::refuseStart` で設定画面の状態欄に出す。1 タイルの大きさ（`tileW` / `tileH`）とリングの段数（`encodeRing`）は
@@ -148,7 +148,7 @@ sequenceDiagram
 
 | 入力（全解像度の処理後 / FBO） | コーデック × プロファイル | NVENC への入力 | 変換カーネル |
 |---|---|---|---|
-| RGBA8（8bit 経路。Widgets 版は常に） | すべて | NV12 | `encode_rows_rgba8_to_nv12` |
+| RGBA8（8bit 経路） | すべて | NV12 | `encode_rows_rgba8_to_nv12` |
 | RGBA16（10bit 経路） | H.264、または HEVC / AV1 の 8bit | NV12（ディザあり / なし） | `encode_rows_rgba16_to_nv12` |
 | RGBA16（10bit 経路） | HEVC Main 10 / AV1 Main（10bit） | P010（値は上位 10bit） | `encode_rows_rgba16_to_p010` |
 
@@ -159,7 +159,7 @@ sequenceDiagram
 ### 4.2 大きさとタイル分割
 
 - 書き出す大きさは**偶数に切り下げる**（4:2:0。奇数なら右端 1 列・下端 1 行を捨てる）。`save_encode` の `width_ / height_`
-  が書き出す大きさ、`texW_ / texH_` が入力の大きさ（テクスチャは元の大きさで読み、Widgets 版の FBO の上下反転も元の高さで計算。QML 版の入力は上の行が 0 行目なので反転しない: `srcTopDown`）。
+  が書き出す大きさ、`texW_ / texH_` が入力の大きさ（入力は元の大きさで読む。上の行が 0 行目）。
   設定画面の情報欄に注記（`EncodeController::sizeNote`）。
 - タイル分割（`encode_tile` = 1 / 2 / 4 / 8 / 16 → 1×1 / 2×1 / 2×2 / 4×2 / 4×4。`cuda_kernels/tile_layout.h` の `tileGrid`）は、
   1 タイルの幅・高さが偶数になり、かつ NVENC の上限（1 本 8192、H.264 は 4096）に収まるものだけ選べる（`EncodeController::tileAllowed`）。
@@ -181,9 +181,9 @@ sequenceDiagram
 ```
 0) wait_slot_free     リングの slot を前に使ったフレームが NVENC から離れるまで待つ（全タイル）
 1) 書き込み先         表示用 GPU のタイル: FrameSlot.d_y/d_uv = NVENC の入力フレームの面
-2) 変換（st）         入力ができた印を待つ（QML 版は処理の終わり、Widgets 版は GL の描画完了）→ encode_rows_*（全タイルを 1 回で）→ [ev]
+2) 変換（st）         入力ができた印を待つ（処理の終わり。`inputReady`）→ encode_rows_*（全タイルを 1 回で）→ [ev]
                       圧縮転送のタイルは XferCodec の詰めた並びへ（encodeRowsTiles）
-3) ev を返す          呼び出し側は ev を変換のストリームに待たせてから、次のコマで入力を書き換える（Widgets 版は FBO を unmap する）
+3) ev を返す          呼び出し側は ev を変換のストリームに待たせてから、次のコマで入力を書き換える
 4) 転送の発行         タイルごと（6 節）。最後に fs.ready を記録
 5) ジョブの投入       submit_job → ワーカーが fs.ready を待って avcodec_send_frame → パケットを mux
 ```
@@ -303,7 +303,3 @@ GPU ごとの重みは ini の GPU グループ（`tile_weight`）。
 - 10bit（P010）も圧縮転送を通して 10bit の段が残ることを確認済み（ramp10 系のテスト素材）。
 - 奇数サイズ（1365×767 → 1364×766）で、右端の列・下端の行が除かれ、内側の色に漏れが無いことを確認済み。
 
-## 11. Widgets 版（MainWindow / GLWidget）との違い
-
-- 入力は常に RGBA8（`save_encode(h, w)`、`srcRgba16 = false`）なので NV12 だけ。設定画面は別（タイル分割の偶数チェックは無いので、
-  奇数になる分割ではログに警告が出る）。`save_encode` 以下は共通。

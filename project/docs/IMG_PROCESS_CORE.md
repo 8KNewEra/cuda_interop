@@ -1,11 +1,11 @@
 # 画像処理のコア（VideoEngine）
 
 デコード結果が全解像度の入力に書かれてから、処理パス・表示ツール・ヒストグラム・スポイト・画像保存・エンコードへの受け渡しまで。
-QML 版（`--qml`）の `VideoEngine` を中心に書く（Widgets 版 `GLWidget` は 15 節）。
+`VideoEngine` を中心に書く。
 全解像度の入力に書くまで（デコードと YUV → RGBA）は `DECODE_CORE.md`、エンコードは `ENCODE_CORE.md`、
 いつ・どのコマを画面に出すか（表示の窓・拍・表示のペース・組の輪・計測）は `RENDER_CORE.md`、画面（パネル・操作・設定の UI）は `QML_UI_CORE.md`。
 
-QML 版の画像処理はすべて CUDA で、GL は使わない（経緯は 16 節）。全解像度の画像は D3D11 のテクスチャを CUDA に取り込んだ array、
+画像処理はすべて CUDA で、GL は使わない（経緯は 15 節）。全解像度の画像は D3D11 のテクスチャを CUDA に取り込んだ array、
 画面に出す絵は表示の大きさの D3D11 のテクスチャ（組）で、どちらも CUDA が直接読み書きする（コピーは無い）。
 
 ## 1. 全体像
@@ -61,7 +61,6 @@ flowchart LR
 | `src/qmlui/perfmeter.*` | 段ごとの時間（性能 HUD。13 節） |
 | `src/main/__global__.h` | `AppSettings`（画像処理・表示ツールの設定はすべてここ。ini の `[Filter]`） |
 | `src/info/logfile_control.cpp` | ini の読み書き |
-| `shaders/*.frag` / `*.vert` | Widgets 版のシェーダ（QML 版は使わない）。QML 版のカーネルの式はこれと同じにしてある（5 節） |
 
 ## 3. 資源
 
@@ -105,7 +104,7 @@ flowchart LR
   使う所: 変換（`decode_rows` と予備の画素ごとのカーネル・CPU デコードのプレーン）、処理パス（`procgpu::Image::surf`）、表示（`display_view`）、
   ヒストグラム、エンコードの変換（`encode_rows`）、画像保存（10bit → 8bit のカーネル、そのまま写すときは面ごとに写して 1 枚にする）、
   スポイト（その画素がある面から読む）。分けない大きさ（16K 以下）は 1 枚のままで、読み書きは面を引く分岐が増えるだけ。
-  Widgets 版（GL の FBO）は分けない（1 つの object から暗黙に作れる）。起動ログ `[VideoEngine] 全解像度の画像: …` に分け方を出す。
+  起動ログ `[VideoEngine] 全解像度の画像: …` に分け方を出す。
 - texture object は作ったまま持つ（コマごとに作り直さない）: `tex`（要素のまま点で読む。ヒストグラム・エンコード・画像保存・
   表示の最近傍とツール）と `texLinear`（0..1 の float で線形補間。表示の縮小）。端はどちらも伸ばす。
 - 形式は経路で決まる（8bit 経路 RGBA8、10bit 経路 RGBA16。4.1）。大きさか経路が変わると `upload` が作り直す
@@ -152,7 +151,7 @@ sequenceDiagram
 
 | | 8bit 経路 | 10bit 経路 |
 |---|---|---|
-| 選ばれる素材 | 8bit 素材（Widgets 版は常に） | 9bit 以上（NVDEC の P010、CPU デコードの 10bit プレーン。`wantsRgba16`） |
+| 選ばれる素材 | 8bit 素材 | 9bit 以上（NVDEC の P010、CPU デコードの 10bit プレーン。`wantsRgba16`） |
 | 全解像度の画像 | RGBA8 | RGBA16 |
 | 処理パス | `*_rgba8_kernel`（値は 0..1 の float で計算し、RGBA8 へ丸めて書く） | `*_rgba16_kernel`（RGBA16 へ丸めて書く） |
 | 表示 | 組のテクスチャは RGBA16F（半精度。どちらの経路も同じ） | 同じ |
@@ -170,9 +169,9 @@ sequenceDiagram
 - 順番は固定: color → gaussian → sobel → averaging（ON のものだけ）。色の補正を先にするのは、補正後の画でエッジ・ぼかしを見るため。
   全部 OFF なら処理後を作らず入力を使う（`VideoEngine::process`。`proc_run` に渡せば素通しのコピーになる）。
 - パスの間は `CUDA_ImageProcess` の線形バッファ（最大 2 枚）を交互に使い、最後のパスが全解像度の処理後へ書く。
-- **値は 0..1 の float で計算し、パスごとに同じ形式（RGBA8 / RGBA16）へ四捨五入して書く**（Widgets 版のシェーダが FBO に書くのと同じ丸め）。
+- **値は 0..1 の float で計算し、パスごとに同じ形式（RGBA8 / RGBA16）へ四捨五入して書く**（以前の GL のシェーダが FBO に書いていたのと同じ丸め）。
 - **画像の端の外は端の画素を伸ばす**（GL の `CLAMP_TO_EDGE` と同じ）。
-- 式・足す順番は Widgets 版のシェーダ（`shaders/*.frag`）と同じにしてある（差は `pow` などの精度だけ。16 節）。
+- 式・足す順番は以前の GL のシェーダと同じにしてある（差は `pow` などの精度だけ。15 節）。
 - カーネルは画素の型のテンプレート（`proc_filters.cu` の `*Body`）で、ファイルの最後で 8bit 経路・10bit 経路ごとに extern "C" のカーネルを並べる。
 - **畳み込み（ガウシアン・平均化）の速さ**: ブロック（32×8 スレッド、出力 32×32 画素）ごとに周り R 画素を足した範囲を 1 回だけ読み、
   float にして共有メモリへ置いてから畳み込む（係数の大きさ R = 1..4 ごとにカーネルを分けて展開）。1 画素ごとに周りを
@@ -201,12 +200,12 @@ sequenceDiagram
 
 ### 5.2 gaussian（ぼかし / シャープ化。gaussian.frag と同じ）
 
-- 係数（行優先 (2r+1)²、正規化済み、最大 9×9）と半径。QML 版は常に係数を渡す（係数が無いときは Widgets 版の固定 7×7）。
+- 係数（行優先 (2r+1)²、正規化済み、最大 9×9）と半径。常に係数を渡す（係数が無いときは固定の 7×7）。
 - シャープ化: アンシャープマスク `orig + amount × (orig − blur)`（amount = `sharpen_amount` / 100、0..5）。
 
 ### 5.3 sobel（エッジ / ピーキング。sobel.frag と同じ）
 
-- 3×3 の Sobel。明るさは `dot(rgb, (0.299, 0.587, 0.114))`（Widgets 版の互換モードは R だけ）。強さ = √(gx² + gy²)。
+- 3×3 の Sobel。明るさは `dot(rgb, (0.299, 0.587, 0.114))`（互換モードは R だけ）。強さ = √(gx² + gy²)。
 - mode: 1 = エッジのみ（白黒）、2 = ピーキング（元の画素に、しきい値を超えた輪郭だけ色を重ねる。
   濃さ t = clamp((強さ − しきい値) × 4 + 0.35, 0, 1)）。QML の `sobel_mode`（0 / 1）を 1 / 2 にして渡す。
 
@@ -362,19 +361,14 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
    拡大・縮小・パンの表示。
 6. **資料**: この資料の 5 / 6 / 8 節と `manual.html` の「画像処理」。
 
-## 15. Widgets 版（GLWidget）との違い
-
-- Widgets 版は GL（`QOpenGLWindow`）で、処理パスは `shaders/*.frag` のシェーダ。常に 8bit 経路。処理パスは ガウシアン / ソーベル / 平均化 の 3 つ
-  （固定 7×7 のカーネル、ソーベルは R だけで見る従来のモード）。画像補正・色補正・トーンカーブ・表示ツールは無い。
-- シェーダは実行時にファイルから読む（作業フォルダからの相対パス `../../project/shaders/*`）。QML 版はシェーダを読まない。
-
-## 16. 経緯（GL の経路を外すまで）
+## 15. 経緯（GL の経路を外すまで）
 
 - 以前の QML 版は engine の GL の文脈で、入力テクスチャ → シェーダの処理パス（fbo / tempfbo を交互に）→ 表示専用パス（`zebra.frag`）
   → GL のコンピュートシェーダのヒストグラム、とすべて GL で描き、Qt Quick と GL の文脈を共有して表示していた。
 - 移行の 1 段階で処理パスを CUDA にし（`CUDA_VIEWER_PROC=gl / compare` で GL 版と比べられるようにした）、D3D11 化の 2-1 で全解像度の
   画像を CUDA の array（`FrameStore`）にして、表示用の縮小と表示ツール・ヒストグラムを CUDA に、2-2 で表示を D3D11 にした。
   2-3（2026-12）で比べる用の GL 版の処理パス（`GlReferenceProc`）・差の集計（`[proc-compare]`）・`CUDA_VIEWER_FRAMES=gl`・engine の GL の文脈を削除した。
+  2026-12-10 に Widgets 版（GLWidget・MainWindow・`shaders/`）も削除し、GL はアプリから無くなった。
 - **GL 版と CUDA 版を比べた結果**（16K、8bit / 10bit。`CUDA_VIEWER_PROC=compare`）: パス単体の差は 1 段以内（素通しは 0）。差は `pow` の精度・丸めの違い。
   例外は 2 つで、どちらも CUDA 版の誤りではない: ピーキングはしきい値ぎりぎりの画素で「超える / 超えない」が入れ替わって
   1 コマ数画素が数十段跳ぶ。10bit のトーンカーブは GL の 1D テクスチャの線形補間が端数を 1/256 に丸めるため、急なカーブで

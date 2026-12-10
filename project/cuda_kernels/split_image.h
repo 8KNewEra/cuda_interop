@@ -12,7 +12,7 @@
 //                      （ハードの補間は重みが 8bit なので、継ぎ目の 1 画素の幅だけ値がわずかに違う）
 //   分けないとき（1×1）は今までと同じ 1 回の読み書き（面を引く分岐だけ増える）
 //   面の並びは左上から行ごと（0 = 左上、1 = 右上、2 = 左下、3 = 右下。1×2 なら 0 = 上、1 = 下）
-//   Widgets 版（GLWidget）は分けない: 1 つの object から作れる（暗黙の変換）
+//   分けない 1 枚の object からも作れる（画像保存の写し先の texture など）
 // ==============================================================
 #ifndef SPLIT_IMAGE_H
 #define SPLIT_IMAGE_H
@@ -69,7 +69,7 @@ struct SplitSurf
     SplitGrid g;
 
     SplitSurf() = default;
-    // 分けない 1 枚（Widgets 版・線形バッファの代わりでない surface）。大きさは使わない
+    // 分けない 1 枚。大きさは使わない
     SplitSurf(cudaSurfaceObject_t one) { s[0] = one; g.pw = g.ph = 0x7fffffff; g.w = g.h = 0x7fffffff; }
 
     __host__ __device__ bool valid() const { return s[0] != 0; }
@@ -96,7 +96,7 @@ struct SplitTex
     SplitGrid g;
 
     SplitTex() = default;
-    // 分けない 1 枚（Widgets 版の GL のテクスチャなど）。端は texture object の CLAMP にまかせる
+    // 分けない 1 枚（画像保存の写し先など）。端は texture object の CLAMP にまかせる
     SplitTex(cudaTextureObject_t one) { t[0] = one; g.pw = g.ph = 0x7fffffff; g.w = g.h = 0x7fffffff; }
 
     __host__ __device__ bool valid() const { return t[0] != 0; }

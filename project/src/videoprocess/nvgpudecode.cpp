@@ -419,13 +419,12 @@ bool nvgpudecode::init_remote()
     return remote_init_;
 }
 
-// 圧縮転送のタイルを詰めたまま GUI に渡せるか（QML 版、1 行が 16 バイトの倍数・高さ偶数）。
+// 圧縮転送のタイルを詰めたまま GUI に渡せるか（1 行が 16 バイトの倍数・高さ偶数）。
 //   渡せるなら差分は GUI の変換カーネル（decode_rows.cuh）が戻すので、転送先リング r_y / r_uv は要らない
 bool nvgpudecode::packed_eligible(const AVFrame* f) const
 {
     const int bps = VideoInfo.bitdepth > 8 ? 2 : 1;
-    return xferAlgo_ != XferCodec::None && g_AppSettings.gui_reads_packed_tiles
-        && (f->width * bps) % 16 == 0 && f->height % 2 == 0;
+    return xferAlgo_ != XferCodec::None && (f->width * bps) % 16 == 0 && f->height % 2 == 0;
 }
 
 // 転送先リング（詰めたまま渡すときは不要）と、圧縮しない転送の中継（圧縮するときは不要）

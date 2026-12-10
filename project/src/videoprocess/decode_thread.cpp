@@ -146,7 +146,7 @@ QString decode_thread::ffmpegErrStr(int errnum) {
 // ==============================================================
 // 失敗の扱い（docs/DECODE_CORE.md 3.5）
 // ==============================================================
-// 再生を続けられない失敗。decode_error を 1 回だけ出す（PlayerController / MainWindow がファイルを閉じてダイアログ）。
+// 再生を続けられない失敗。decode_error を 1 回だけ出す（PlayerController がファイルを閉じてダイアログ）。
 //   以降の processFrame は何もしない（同じ失敗を繰り返さない）
 void decode_thread::fail_decode(const QString& msg)
 {

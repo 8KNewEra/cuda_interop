@@ -4,7 +4,6 @@
 // ==============================================================
 // EncodeController（Qt Quick 版のエンコード設定）
 //
-//   Widgets 版 encode_setting のロジックを UI から切り離したもの。
 //   値の持ち方・制約・換算・GPU 割り当ての規則は encode_setting と同じ。
 //   違い:
 //     ・コンボの「行を隠す」代わりに、選べる候補だけのリストを渡す
@@ -125,12 +124,12 @@ public:
     explicit EncodeController(QObject* parent = nullptr);
 
     // ---- PlayerController から ----
-    // 設定画面を開くとき（Widgets 版 encode_setting::slider 相当）。進捗の範囲もここで決める
+    // 設定画面を開くとき。進捗の範囲もここで決める
     void prepare(int progressMax);
     // 素材を 10bit 経路（RGBA16）で処理しているか（prepare の前に PlayerController が渡す）
     void setSourceHighBit(bool on) { src_high_bit_ = on; }
     void setProgress(int value);
-    // 最後まで終わった（Widgets 版 encode_end 相当）
+    // 最後まで終わった
     void encodeEnded(const QString& elapsed);
     // エンコーダの初期化に失敗した（開始前の状態へ戻す）
     void encodeFailed(const QString& message);
@@ -238,7 +237,7 @@ signals:
     void progressChanged();
     void statsChanged();
 
-    // PlayerController へ（Widgets 版 encode_setting の signal と同じ意味）
+    // PlayerController へ
     void encodeStartRequested();
     void encodeStopRequested();
     void closed();
@@ -249,13 +248,13 @@ private:
     const EncodeSettings& es() const { return EncodeSettingsManager::getInstance().getSettings(); }
     const DecodeInfo& VideoInfo = DecodeInfoManager::getInstance().getSettings();
 
-    void loadFromSettings();       // ini → 表示値（Widgets 版 iniFile_UI_Control 相当）
+    void loadFromSettings();       // ini → 表示値
     void normalize();              // 選べない値を選べる値へ寄せる（制約の連鎖をまとめて解く）
-    void applyRateRange();         // Widgets 版 applyBitrateRange 相当
+    void applyRateRange();         // ビットレートの範囲（1 本あたり 1〜1000 Mbps）
     void applyContainerToPath();
     void syncContainerFromPath();
-    void updateTileAllocation();   // Widgets 版 updateGpuTileAllocation 相当
-    void applyAv1Restriction();    // Widgets 版 apply/restoreGpuRestriction 相当
+    void updateTileAllocation();   // 重み → GPU ごとのタイル数
+    void applyAv1Restriction();    // AV1 を使えない GPU の重みを 0 に（戻すときは元の重み）
     std::vector<int> buildTileGpuMap() const;
     // VRAM の見積もりと各 GPU の空きを比べる。足りない GPU があればその文言（空 = 足りる）。見積もりはログにも出す
     QString vramShortage(const std::vector<int>& tileGpuMap) const;

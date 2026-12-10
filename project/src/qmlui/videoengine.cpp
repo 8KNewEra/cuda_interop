@@ -1434,7 +1434,7 @@ void VideoEngine::encode_mode(int flag)
     QString error;
     try {
         // 全解像度の処理後の形式（10bit 経路は RGBA16、上の行が 0 行目）。10bit（P010）で出すかは save_encode が設定から決める
-        save_encoder = new save_encode(height_, width_, rgba16_, /*srcTopDown=*/true);
+        save_encoder = new save_encode(height_, width_, rgba16_);
         // 見積もり（[encode] VRAM）と比べる実際の使用量
         qInfo().noquote() << "[mem] エンコードの準備の後:" << gpuMemoryText();
         return;
