@@ -9,8 +9,10 @@
 //   止まり = QAbstractEventDispatcher の awake（処理を始めた）から aboutToBlock（待ちに入る）まで。
 //   時刻は mono_now_ns の時計（CSV の t_ms と同じ）。docs/RENDER_CORE.md 9
 //
-//   注意: 止めたスレッドの履歴をたどる間（RtlLookupFunctionEntry / RtlVirtualUnwind）に GUI スレッドが持つロックを
-//   見張りが待つと固まりうる（JIT の動的な関数表など。このアプリでは使っていない）。診断のときだけ動かす
+//   止めている間はロックを待たない: 関数の表は止める前に DLL の .pdata から自前で作り、OS の表（RtlLookupFunctionEntry）は
+//   引かない。OS の表はローダのロックを取るので、DLL の読み込み中に止めると見張りがロックを待ち、GUI スレッドも
+//   再開されずにアプリが固まりうる（起動直後・終了時にときどき固まる原因と見ている）。表に無いコード（JIT など）に来たら履歴はそこで打ち切る
+//   イベントループが終わったら（aboutToQuit）見張りをやめる。後片付けは止まりではなく、ローダのロックを取る処理が続くので
 // ==============================================================
 
 #include <QObject>
@@ -33,6 +35,7 @@ private:
     static constexpr int kMaxFrames = 48;    // 1 つの履歴の深さ
 
     void watchLoop();
+    void stopWatching();   // aboutToQuit と破棄で呼ぶ
 
     void*                guiThread_ = nullptr;   // HANDLE
     std::atomic<qint64>  busySinceNs_{0};        // GUI スレッドが処理を始めた時刻（0 = 待っている）

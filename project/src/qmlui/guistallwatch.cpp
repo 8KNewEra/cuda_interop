@@ -3,6 +3,7 @@
 #include "src/main/renderdebug.h"
 
 #include <QAbstractEventDispatcher>
+#include <QCoreApplication>
 #include <QFile>
 #include <QTextStream>
 #include <QDebug>
@@ -15,6 +16,7 @@
 #endif
 #include <windows.h>
 #include <dbghelp.h>
+#include <psapi.h>   // EnumProcessModules（kernel32 の K32EnumProcessModules）
 #pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "winmm.lib")
 
@@ -22,26 +24,112 @@ namespace {
 
 using Stack = std::vector<DWORD64>;
 
-// 止めたスレッドの履歴を frames へ（x64 の unwind 情報でたどる。止めている間に呼ぶのでヒープを使わない）。戻り値は段数
-int walkSuspended(HANDLE th, DWORD64* frames, int maxFrames)
+// 読み込まれている DLL の範囲と、その関数の表（.pdata）。GUI スレッドを止める前に作る
+//   止めている間は OS の表（RtlLookupFunctionEntry）を引かない。それはローダのロックを取るので、
+//   GUI スレッドが DLL の読み込み中（起動直後に多い）にロックを持ったまま止まると、見張りがそのロックを待ち続け、
+//   GUI スレッドも再開されずにアプリが固まる。自前の表なら止めている間にロックを一切待たない
+struct ModuleRange {
+    DWORD64 base = 0, end = 0;
+    const RUNTIME_FUNCTION* pdata = nullptr;
+    DWORD count = 0;
+};
+
+// 1 つの DLL の PE ヘッダを読む（読む途中で他のスレッドが DLL を外したら false）
+bool readModuleRange(HMODULE h, ModuleRange& m)
+{
+    __try {
+        const BYTE* base = reinterpret_cast<const BYTE*>(h);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+        const IMAGE_DATA_DIRECTORY& ex = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+        m.base = DWORD64(reinterpret_cast<quintptr>(base));
+        m.end = m.base + nt->OptionalHeader.SizeOfImage;
+        m.pdata = ex.VirtualAddress ? reinterpret_cast<const RUNTIME_FUNCTION*>(base + ex.VirtualAddress) : nullptr;
+        m.count = m.pdata ? DWORD(ex.Size / sizeof(RUNTIME_FUNCTION)) : 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// いま読み込まれている DLL の表を作り直す（base の順）。GUI スレッドを止める直前に呼ぶ
+void loadModuleRanges(std::vector<ModuleRange>& out)
+{
+    out.clear();
+    HMODULE mods[1024];
+    DWORD bytes = 0;
+    if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &bytes)) return;
+    const DWORD n = std::min<DWORD>(bytes / sizeof(HMODULE), DWORD(sizeof(mods) / sizeof(mods[0])));
+    for (DWORD i = 0; i < n; ++i) {
+        ModuleRange m;
+        if (readModuleRange(mods[i], m)) out.push_back(m);
+    }
+    std::sort(out.begin(), out.end(), [](const ModuleRange& a, const ModuleRange& b) { return a.base < b.base; });
+}
+
+// pc を含む関数の表の行（RtlLookupFunctionEntry の代わり。ロックを取らない）。
+//   inModule = pc がどれかの DLL の中か。中なのに行が無ければ葉の関数
+const RUNTIME_FUNCTION* findFunction(const ModuleRange* mods, size_t nMods, DWORD64 pc, DWORD64& imageBase, bool& inModule)
+{
+    inModule = false;
+    size_t lo = 0, hi = nMods;   // base <= pc となる最後の DLL
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (mods[mid].base <= pc) lo = mid + 1; else hi = mid;
+    }
+    if (lo == 0) return nullptr;
+    const ModuleRange& m = mods[lo - 1];
+    if (pc >= m.end) return nullptr;
+    inModule = true;
+    imageBase = m.base;
+    const DWORD rva = DWORD(pc - m.base);
+    size_t a = 0, b = m.count;
+    while (a < b) {
+        const size_t mid = (a + b) / 2;
+        const RUNTIME_FUNCTION& f = m.pdata[mid];
+        if (rva < f.BeginAddress) b = mid;
+        else if (rva >= f.EndAddress) a = mid + 1;
+        else {
+            const RUNTIME_FUNCTION* fe = &f;
+            if (fe->UnwindData & 1)   // 別の行を指している（RUNTIME_FUNCTION_INDIRECT）
+                fe = reinterpret_cast<const RUNTIME_FUNCTION*>(m.base + (fe->UnwindData & ~DWORD(1)));
+            return fe;
+        }
+    }
+    return nullptr;
+}
+
+// 止めたスレッドの履歴を frames へ（x64 の unwind 情報でたどる）。戻り値は段数
+//   止めている間に呼ぶので、ヒープもロックも使わない（関数の表は mods。RtlVirtualUnwind は表を読むだけ）。
+//   表に無いコード（表を作った後に読み込まれた DLL・JIT）に来たらそこで打ち切る
+int walkSuspended(HANDLE th, const ModuleRange* mods, size_t nMods, DWORD64* frames, int maxFrames)
 {
     CONTEXT ctx{};
     ctx.ContextFlags = CONTEXT_FULL;
     if (!GetThreadContext(th, &ctx)) return 0;
     int n = 0;
-    while (n < maxFrames && ctx.Rip) {
-        frames[n++] = ctx.Rip;
-        DWORD64 imageBase = 0;
-        PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(ctx.Rip, &imageBase, nullptr);
-        if (!fe) {   // 葉の関数: 戻り先はスタックの先頭
-            if (!ctx.Rsp) break;
-            ctx.Rip = *reinterpret_cast<DWORD64*>(ctx.Rsp);
-            ctx.Rsp += 8;
-            continue;
+    __try {
+        while (n < maxFrames && ctx.Rip) {
+            frames[n++] = ctx.Rip;
+            DWORD64 imageBase = 0;
+            bool inModule = false;
+            const RUNTIME_FUNCTION* fe = findFunction(mods, nMods, ctx.Rip, imageBase, inModule);
+            if (!inModule) break;
+            if (!fe) {   // 葉の関数: 戻り先はスタックの先頭
+                if (!ctx.Rsp) break;
+                ctx.Rip = *reinterpret_cast<const DWORD64*>(ctx.Rsp);
+                ctx.Rsp += 8;
+                continue;
+            }
+            PVOID handlerData = nullptr;
+            DWORD64 establisher = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, const_cast<PRUNTIME_FUNCTION>(fe), &ctx,
+                             &handlerData, &establisher, nullptr);
         }
-        PVOID handlerData = nullptr;
-        DWORD64 establisher = 0;
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, fe, &ctx, &handlerData, &establisher, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // 途中で壊れた履歴（外された DLL など）: そこまでを返す
     }
     return n;
 }
@@ -116,6 +204,10 @@ GuiStallWatch::GuiStallWatch()
         busySeq_.fetch_add(1);
     }, Qt::DirectConnection);
     connect(d, &QAbstractEventDispatcher::aboutToBlock, this, [this] { busySinceNs_.store(0); }, Qt::DirectConnection);
+    // イベントループが終わったら見張りもやめる。後片付け（D3D・CUDA の破棄、スレッドの終了、DLL を外す）は
+    //   ローダのロックを取りながら長く続くので「止まり」ではないし、そこで GUI スレッドを止めるのがいちばん危ない
+    if (QCoreApplication* app = QCoreApplication::instance())
+        connect(app, &QCoreApplication::aboutToQuit, this, [this] { stopWatching(); }, Qt::DirectConnection);
 
     thread_ = std::thread([this] { watchLoop(); });
     qInfo().noquote() << QString("[stall] GUI スレッドの止まり（%1 ms 以上）の呼び出し履歴を記録: %2").arg(kStallMs).arg(path);
@@ -123,10 +215,16 @@ GuiStallWatch::GuiStallWatch()
 
 GuiStallWatch::~GuiStallWatch()
 {
-    stop_.store(true);
-    if (thread_.joinable()) thread_.join();
+    stopWatching();
     if (guiThread_) CloseHandle(static_cast<HANDLE>(guiThread_));
     delete file_;
+}
+
+// 見張りのスレッドを終える（GUI スレッドで呼ぶ。2 回目以降は何もしない）
+void GuiStallWatch::stopWatching()
+{
+    stop_.store(true);
+    if (thread_.joinable()) thread_.join();
 }
 
 void GuiStallWatch::watchLoop()
@@ -149,6 +247,7 @@ void GuiStallWatch::watchLoop()
 
     struct Sample { qint64 atNs; Stack stack; };
     std::vector<Sample> samples;
+    std::vector<ModuleRange> mods;
     bool    active = false;
     quint64 activeSeq = 0;
     qint64  startNs = 0, nextNs = 0, lastBusyNs = 0;
@@ -208,9 +307,10 @@ void GuiStallWatch::watchLoop()
             nextNs = now;
         }
         if (now < nextNs || int(samples.size()) >= kMaxSamples) continue;
+        loadModuleRanges(mods);   // 止める前に作る（ローダのロックを取りうるのはここだけ）
         DWORD64 frames[kMaxFrames];
         if (SuspendThread(th) == DWORD(-1)) continue;
-        const int n = walkSuspended(th, frames, kMaxFrames);   // 止めている間はヒープを使わない（GUI スレッドが持つロックを待たない）
+        const int n = walkSuspended(th, mods.data(), mods.size(), frames, kMaxFrames);   // 止めている間はロックもヒープも使わない
         ResumeThread(th);
         samples.push_back({ now, Stack(frames, frames + n) });
         nextNs = now + qint64(kSampleMs) * 1000000;

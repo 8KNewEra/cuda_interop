@@ -27,7 +27,7 @@ void fileMessageHandler(QtMsgType type, const QMessageLogContext& ctx, const QSt
                                   + (ctx.category && std::strcmp(ctx.category, "default") != 0 ? QByteArray(ctx.category) + ": " : QByteArray())
                                   + msg.toUtf8() + '\n';
             g_logFile->write(line);
-            if (type != QtDebugMsg) g_logFile->flush();
+            g_logFile->flush();   // 毎行。固まって強制終了されたとき、直前までの行（qDebug も）を残すため
         }
     }
     if (g_prevHandler) g_prevHandler(type, ctx, msg);
