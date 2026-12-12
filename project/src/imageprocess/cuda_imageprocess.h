@@ -119,6 +119,11 @@ public:
     static bool proc_is_identity(const ProcParams& p);
     // パスの間のバッファが今使っている表示用 GPU のメモリ（バイト。メモリの内訳のログ用）
     qint64 proc_buf_bytes() const;
+    // 直前の proc_run が VRAM の空きが足りずにバッファを確保しなかったとき、その説明（空 = 足りた・別の理由）
+    const QString& proc_vram_shortage() const { return procShortage_; }
+    // そのとき、今の空きで持てるパスの間のバッファの数（0〜2）。畳み込み・ソーベルのパスはこの数 ＋ 1 までかけられる
+    //   （補正は次のパスにまとめるのでバッファを使わない）
+    int proc_vram_fit_bufs() const { return procFitBufs_; }
 
     // ==========================================================
     // 表示（display_view.cu）: 全解像度の処理後・処理前 → 表示の大きさの絵（RGBA16）＋ 表示ツール
@@ -151,6 +156,9 @@ private:
     int     procBufW_ = 0, procBufH_ = 0;
     bool    procBuf16_ = false;
     float*  procCurve_ = nullptr;         // トーンカーブの表（デバイス。256 段 × RGB）
+    QString procShortage_;                // 空きが足りずに確保しなかった説明（proc_vram_shortage）
+    int     procFitBufs_ = kProcBufs;     // 今の空きで持てるバッファの数（proc_vram_fit_bufs）
+    bool proc_check_vram(int bufs, int missing, int w, int h, bool rgba16);
     quint64 procCurveSerial_ = ~0ull;
 };
 

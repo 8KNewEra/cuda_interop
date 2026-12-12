@@ -302,6 +302,12 @@ private:
     void    tryFinishPreparing();
 
     void    logMemory(const char* when);     // 診断（RENDER_DEBUG）: [mem] の行
+    QString openVramShortage() const;        // 開いた後の VRAM の残りが足りなければ説明（空 = 足りる）
+    // 画像処理の作業用の VRAM 不足: 畳み込み・ソーベルのパスを入れた順の新しい方から切る
+    enum class ConvPass { Gaussian, Sobel, Averaging };
+    std::vector<ConvPass> convOnOrder_;      // ON にした順（古い → 新しい）
+    void noteConvPass(ConvPass p, bool on);
+    void onProcVramShortage(const QString& text, int maxConvPasses);
     void waitRetiringDecoders();
     void deleteFinishedThreads();
     void decode_view(VideoFrame Frame, bool pause, bool reverse);

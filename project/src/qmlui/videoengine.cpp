@@ -635,13 +635,16 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     if (hs) hs->procCpuNs = mono_now_ns();
 
     // 処理パスの値: 設定・係数が変わったら作り直す。ON/OFF は毎コマ読む（パスの並びは設定どおり）
-    if (filter_change_flag || kernel_change_flag) procParams_.update(g_AppSettings, gaussKernel_, avgKernel_);
+    if (filter_change_flag || kernel_change_flag) {
+        procParams_.update(g_AppSettings, gaussKernel_, avgKernel_);
+        procShortNotified_ = false;   // 設定が変わった: まだ足りなければもう一度知らせる（受け手がさらに減らす）
+    }
     procParams_.readSwitches(g_AppSettings);
     filter_change_flag = false;
     kernel_change_flag = false;
 
     // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
-    process();
+    const bool procOk = process();
 
     if (screenshot_flag) {
         screenshot_flag = false;
@@ -649,6 +652,12 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     }
 
     if (encode_state == STATE_ENCODING) {
+        // 処理をかけられなかったコマを処理前のまま書き出さない（ファイルの中で処理あり・なしが混ざる）
+        if (!procOk) {
+            abortEncode("画像処理", CUDA_IMG_Proc->proc_vram_shortage().isEmpty() ? cudaErrorUnknown
+                                                                                : cudaErrorMemoryAllocation);
+            return;
+        }
         encodeFrame(Frame);
         return;
     }
@@ -727,6 +736,7 @@ bool VideoEngine::process()
     bool ok = true;
     if (CUDA_ImageProcess::proc_is_identity(procParams_)) {
         procIsInput_ = true;
+        procShortNotified_ = false;
     } else {
         procIsInput_ = false;
         perf_.filterCudaBegin(interop_stream);
@@ -734,9 +744,21 @@ bool VideoEngine::process()
                                      interop_stream);
         perf_.filterCudaEnd(interop_stream);
         if (!ok) {
-            static int fails = 0;   // 処理後は書きかけなので、このコマは処理前を出す。理由は CUDA_OK / launch_check が出す
-            if (++fails <= 5) qWarning() << "[VideoEngine] CUDA の処理パスに失敗。このコマは処理前を出す";
-            procIsInput_ = true;
+            procIsInput_ = true;   // 処理後は書きかけなので、このコマは処理前を出す
+            const QString& lack = CUDA_IMG_Proc->proc_vram_shortage();
+            if (!lack.isEmpty()) {
+                // VRAM が足りない（何も積んでいない）: 知らせるのは 1 回だけ。毎コマ測り直すので、空けば次のコマからかかる
+                if (!procShortNotified_) {
+                    procShortNotified_ = true;
+                    qWarning().noquote() << "[VideoEngine] 画像処理の作業用の VRAM が足りない（" + lack + "）→ 処理前を出す";
+                    emit procVramShortage(lack, CUDA_IMG_Proc->proc_vram_fit_bufs() + 1);
+                }
+            } else {
+                static int fails = 0;   // 理由は CUDA_OK / launch_check が出す
+                if (++fails <= 5) qWarning() << "[VideoEngine] CUDA の処理パスに失敗。このコマは処理前を出す";
+            }
+        } else {
+            procShortNotified_ = false;
         }
     }
     return ok;

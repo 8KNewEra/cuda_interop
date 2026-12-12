@@ -243,6 +243,9 @@ signals:
     void encode_finished();
     void encode_error(QString error);
     void screenshot_finished();
+    // VRAM の空きが足りず画像処理をかけられない（処理前を出している）。処理の設定が変わるまで 1 回だけ。
+    //   maxConvPasses = 今の空きでかけられる畳み込み・ソーベルのパスの数（ガウシアン・ソーベル・平均化の ON の数の上限）
+    void procVramShortage(QString text, int maxConvPasses);
 
 private:
     static VideoEngine* s_instance;
@@ -257,6 +260,7 @@ private:
     // ---- 処理パス（全解像度の入力 → 処理後。CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
     ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
     bool process();                       // 処理パスをかける（処理後を決める: procIsInput_）
+    bool procShortNotified_ = false;      // procVramShortage を出した（設定が変わるか、かけられたら戻す）
 
     // ---- 全解像度（FrameStore）。処理パスが全部 OFF のコマは処理後を作らず入力をそのまま使う ----
     FrameStore frames_;
