@@ -361,3 +361,52 @@ extern "C" cudaError_t xfer_status(const int* status, int n, const size_t* outBy
     xfer_status_kernel<<<blocks > 0 ? blocks : 1, 256, 0, st>>>(status, n, outBytes, expBytes, flag);
     return cudaGetLastError();
 }
+
+// ==============================================================
+// 処理後の RGB を送る並びにする（3-4a の測定: src/videoprocess/xferprobe.cpp。docs/IMG_PROCESS_CORE.md 5.8）
+//   入力: RGBA8（bps = 1）/ RGBA16（bps = 2）の線形バッファの w × h。出力: 3 面（各 w × h × bps）を続けて
+//   mode 0: R・G・B をそのまま
+//   mode 1: G・R−G・B−G（bits ビットで巡回）にして、行の中で 1 つ左との差をジグザグにする（可逆）
+// ==============================================================
+namespace {
+template <typename T, typename P>
+__global__ void xfer_rgb_pack_kernel(const uint8_t* src, size_t pitch, int w, int h, int mode, int bits, uint8_t* dst)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y;
+    if (x >= w || y >= h) return;
+    const P* row = reinterpret_cast<const P*>(src + size_t(y) * pitch);
+    const uint32_t mask = (1u << bits) - 1u;
+    const size_t plane = size_t(w) * h;
+    T* out = reinterpret_cast<T*>(dst);
+    const P c = row[x];
+    if (mode == 0) {
+        out[0 * plane + size_t(y) * w + x] = T(c.x);
+        out[1 * plane + size_t(y) * w + x] = T(c.y);
+        out[2 * plane + size_t(y) * w + x] = T(c.z);
+        return;
+    }
+    auto dec = [&](const P& q, uint32_t v[3]) {
+        v[0] = uint32_t(q.y);
+        v[1] = (uint32_t(q.x) - uint32_t(q.y)) & mask;
+        v[2] = (uint32_t(q.z) - uint32_t(q.y)) & mask;
+    };
+    uint32_t v[3], l[3] = { 0, 0, 0 };
+    dec(c, v);
+    if (x > 0) dec(row[x - 1], l);
+    for (int k = 0; k < 3; k++) {
+        int32_t d = int32_t((v[k] - l[k]) & mask);
+        if (d >= (1 << (bits - 1))) d -= (1 << bits);
+        out[size_t(k) * plane + size_t(y) * w + x] = T(zigzag(d));
+    }
+}
+} // namespace
+
+extern "C" cudaError_t xfer_rgb_pack(const uint8_t* src, size_t pitch, int w, int h, int bps, int mode,
+                                     uint8_t* dst, cudaStream_t st)
+{
+    const dim3 block(256), grid((w + 255) / 256, h);
+    if (bps == 2) xfer_rgb_pack_kernel<uint16_t, ushort4><<<grid, block, 0, st>>>(src, pitch, w, h, mode, 16, dst);
+    else          xfer_rgb_pack_kernel<uint8_t,  uchar4 ><<<grid, block, 0, st>>>(src, pitch, w, h, mode, 8,  dst);
+    return cudaGetLastError();
+}

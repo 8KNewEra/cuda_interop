@@ -15,6 +15,7 @@
 
 #include "src/imageprocess/gpuprocpool.h"
 #include "src/imageprocess/procsnapshot.h"
+#include "src/videoprocess/xferprobe.h"
 
 #include <cuda_runtime.h>
 #include <QString>
@@ -91,6 +92,10 @@ private:
     cudaStream_t dispStream_ = nullptr;  // 表示用 GPU: 各 GPU の結果の写しの完了をまとめる
     GpuProcPool  procs_;                 // GPU ごとの処理パス（このスレッドだけが使う）
     bool         warnedShort_ = false;
+    // 3-4a: 処理後の RGB の縮み方を測る（CUDA_VIEWER_XFER_PROBE=1。1 コマに 1 本ずつ順に）
+    XferProbe    probe_;
+    bool         probeOn_ = false;
+    int          probeNext_ = 0;
 };
 
 #endif // TILESPLITPROC_H

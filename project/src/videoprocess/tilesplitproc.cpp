@@ -112,6 +112,11 @@ bool TileSplitProc::init(const Layout& l)
         return false;
     }
     ready_ = true;
+    probeOn_ = qEnvironmentVariableIntValue("CUDA_VIEWER_XFER_PROBE") == 1;
+    if (probeOn_) {
+        probe_.setup(l.tileW, l.tileH, bpp_ / 4);
+        qInfo().noquote() << "[probe] 処理後の RGB の縮み方を測る（CUDA_VIEWER_XFER_PROBE。1 コマに 1 本・結果を待つので遅くなる）";
+    }
     qInfo().noquote() << QString("[split] 各 GPU で処理する（CUDA_VIEWER_PROC_SPLIT）: タイル %1 本 %2x%3 %4、GPU %5 台、"
                                  "結果 %6 段 × %7 GB（表示用 GPU）")
                              .arg(l.count).arg(l.tileW).arg(l.tileH).arg(l.rgba16 ? "RGBA16" : "RGBA8")
@@ -180,6 +185,11 @@ bool TileSplitProc::run(const std::vector<TileIn>& in, const ProcSnapshot& snap,
                 }
                 ok = false;
             }
+            // 3-4a: 処理後の内側の縮み方を測る（このタイルの番のときだけ。出力を次のタイルが上書きする前に積む）
+            if (ok && probeOn_ && q == probeNext_) {
+                const char* in = static_cast<const char*>(G.out.ptr) + size_t(t.y0 - e.y0) * G.out.pitch + size_t(t.x0 - e.x0) * bpp_;
+                probe_.measure(g, G.stream, in, G.out.pitch);
+            }
             ok = ok && copy2D(result_[slot], l_.displayDev, t.x0, t.y0, G.out, g, t.x0 - e.x0, t.y0 - e.y0,
                               t.w(), t.h(), G.stream);
         }
@@ -191,6 +201,11 @@ bool TileSplitProc::run(const std::vector<TileIn>& in, const ProcSnapshot& snap,
     ok = CUDA_OK(cudaSetDevice(l_.displayDev)) && ok;
     for (auto& [g, G] : gpus_) ok = ok && CUDA_OK(cudaStreamWaitEvent(dispStream_, G.finalDone, 0));
     ok = ok && CUDA_OK(cudaEventRecord(done_[slot], dispStream_));
+    if (probeOn_) {
+        probe_.collect();   // 測った分を待って数える（デコードのスレッドが止まる）
+        probeNext_ = (probeNext_ + 1) % l_.count;
+        CUDA_OK(cudaSetDevice(l_.displayDev));
+    }
     if (!ok) return false;
     out.ptr = result_[slot].ptr;
     out.pitch = result_[slot].pitch;
@@ -201,6 +216,7 @@ bool TileSplitProc::run(const std::vector<TileIn>& in, const ProcSnapshot& snap,
 
 void TileSplitProc::release()
 {
+    probe_.release();
     // 各 GPU の仕事を終えてから放す
     for (auto& [g, G] : gpus_) {
         if (cudaSetDevice(g) != cudaSuccess) { cudaGetLastError(); continue; }
