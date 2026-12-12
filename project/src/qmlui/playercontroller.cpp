@@ -23,7 +23,6 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QDir>
-#include <QMessageBox>
 #include <QDebug>
 #include <cmath>
 #include <algorithm>
@@ -107,11 +106,8 @@ void PlayerController::onGpuFault(const QString& what)
 bool PlayerController::refuseOnGpuFault()
 {
     if (gpuFaultText_.isEmpty()) return false;
-    const QString text = gpuFaultText_;
-    QMetaObject::invokeMethod(this, [text]() {
-        QMessageBox::critical(nullptr, tr("GPU のエラー"),
-                              tr("GPU でエラーが起きました。アプリを再起動してください。\n\n%1").arg(text), QMessageBox::Ok);
-    }, Qt::QueuedConnection);
+    emit alertRequested(QStringLiteral("error"), tr("GPU エラー"),
+                        tr("GPU でエラーが発生しました。アプリを再起動してください。\n\n%1").arg(gpuFaultText_));
     return true;
 }
 
@@ -246,7 +242,7 @@ void PlayerController::openFile(const QUrl& url)
     if (refuseOnGpuFault()) return;
     const QString filePath = url.isLocalFile() ? url.toLocalFile() : url.toString();
     if (!isSupportedFile(QUrl::fromLocalFile(filePath))) {
-        QMessageBox::warning(nullptr, tr("非対応フォーマット"), tr("非対応フォーマットです"), QMessageBox::Ok);
+        emit alertRequested(QStringLiteral("warning"), tr("非対応のファイル"), tr("このファイル形式には対応していません。"));
         return;
     }
     qDebug() << "Open file:" << filePath;
@@ -478,7 +474,7 @@ void PlayerController::start_decode_thread(const QString& filePath)
         } else if (ext == "avi") {
             decodestream = new avidecode(filePath);
         } else {
-            QMessageBox::warning(nullptr, tr("ファイルを開けません"), tr("非対応の動画です"), QMessageBox::Ok);
+            emit alertRequested(QStringLiteral("warning"), tr("ファイルを開けません"), tr("この動画には対応していません。"));
             return;
         }
     }
@@ -528,10 +524,7 @@ void PlayerController::start_decode_thread(const QString& filePath)
 
     connect(decodestream, &decode_thread::decode_error, this, [this](const QString& error) {
         closeFile();
-        QMetaObject::invokeMethod(this, [error]() {
-            QMessageBox::warning(nullptr, tr("デコードエラー"),
-                                 tr("デコードに失敗しました。\n%1").arg(error), QMessageBox::Ok);
-        }, Qt::QueuedConnection);
+        emit alertRequested(QStringLiteral("error"), tr("デコードエラー"), tr("デコードに失敗しました。\n\n%1").arg(error));
     }, Qt::SingleShotConnection);
 
     connect(decode__thread, &QThread::started, this, [this]() {
@@ -599,9 +592,7 @@ void PlayerController::tryFinishPreparing()
     if (!lack.isEmpty()) {
         qWarning().noquote() << "[open]" << QString(lack).replace('\n', ' ') << "→ 開くのをやめる";
         closeFile();
-        QMetaObject::invokeMethod(this, [lack]() {
-            QMessageBox::warning(nullptr, tr("VRAM 不足"), lack, QMessageBox::Ok);
-        }, Qt::QueuedConnection);
+        emit alertRequested(QStringLiteral("warning"), tr("VRAM 不足"), lack);
         return;
     }
     // 準備中の upload（最初のコマ）は計測に入れない
@@ -1839,11 +1830,10 @@ void PlayerController::onProcVramShortage(const QString& text, int maxConvPasses
     }
     qWarning().noquote() << "[VideoEngine] 画像処理の VRAM 不足で切った:" << (cut.isEmpty() ? QString("なし") : cut.join("・"));
     if (cut.isEmpty()) return;   // 切るものが無い（設定が先に変わった）。次のコマで測り直す
-    QMessageBox::warning(nullptr, tr("VRAM 不足"),
-                         tr("VRAM が不足しているため、%1をオフにしました。\n\n%2\n\n"
-                            "同時に使用するには、デコード設定で表示用 GPU の重みを下げてください。")
-                             .arg(cut.join(tr("・")), text),
-                         QMessageBox::Ok);
+    emit alertRequested(QStringLiteral("warning"), tr("VRAM 不足"),
+                        tr("VRAM が不足しているため、%1をオフにしました。\n\n%2\n\n"
+                           "同時に使用するには、デコード設定で表示用 GPU の重みを下げてください。")
+                            .arg(cut.join(tr("・")), text));
 }
 
 void PlayerController::setGaussian(bool on)

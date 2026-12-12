@@ -112,7 +112,22 @@ Page {
     // デコード設定（マルチ GPU デコード）
     property bool decodeOpen: false
     Connections { target: decodeSettings; function onOpened() { win.decodeOpen = true } function onClosed() { win.decodeOpen = false } }
-    readonly property bool modalOpen: encodeOpen || shotOpen || propsOpen || decodeOpen
+    // 警告・エラーの知らせ（player.alertRequested）。出している間に来たものは順番待ち
+    property var alertCur: null
+    property var alertQueue: []
+    Connections {
+        target: player
+        function onAlertRequested(level, title, text) {
+            const a = { level: level, title: title, text: text }
+            if (win.alertCur === null) win.alertCur = a
+            else win.alertQueue = win.alertQueue.concat([a])
+        }
+    }
+    function nextAlert() {
+        win.alertCur = win.alertQueue.length > 0 ? win.alertQueue[0] : null
+        win.alertQueue = win.alertQueue.slice(1)
+    }
+    readonly property bool modalOpen: encodeOpen || shotOpen || propsOpen || decodeOpen || alertCur !== null
     // 操作可能か（ダイアログなし かつ 重い処理中でない）
     // busy: 高精度シーク・画像保存などの重い処理中。controlsEnabled は未オープン時も
     //   false なので「ファイルを開いていて操作不可」のときだけ busy とする。
@@ -765,5 +780,18 @@ Page {
         visible: win.encodeOpen
         focus: visible
         onCloseRequested: encoder.close()
+    }
+
+    // 警告・エラー（ほかのダイアログより上）
+    AlertDialog {
+        anchors.fill: parent
+        anchors.topMargin: titleBar.visible ? titleBar.height : 0
+        visible: win.alertCur !== null
+        focus: visible
+        onVisibleChanged: if (visible) forceActiveFocus()
+        level: win.alertCur ? win.alertCur.level : "warning"
+        title: win.alertCur ? win.alertCur.title : ""
+        text:  win.alertCur ? win.alertCur.text : ""
+        onClosed: win.nextAlert()
     }
 }

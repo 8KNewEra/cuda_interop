@@ -20,6 +20,7 @@ PropertiesPanel 1.0 PropertiesPanel.qml
 Sparkline 1.0 Sparkline.qml
 PerfHud 1.0 PerfHud.qml
 DecodePanel 1.0 DecodePanel.qml
+AlertDialog 1.0 AlertDialog.qml
 KernelParams 1.0 KernelParams.qml
 KernelEditor 1.0 KernelEditor.qml
 Segmented 1.0 Segmented.qml

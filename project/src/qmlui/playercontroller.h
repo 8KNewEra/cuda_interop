@@ -259,6 +259,8 @@ signals:
     void screenshotStateChanged(bool busy);
     // エンコード設定を開いた（QML がパネルを出す）
     void encodeSettingsOpened();
+    // 警告・エラーを出す（QML の AlertDialog。重なったら順に出す）。level = "warning" / "error"
+    void alertRequested(const QString& level, const QString& title, const QString& text);
 
     // decode_thread へ
     void send_manual_back1frame();

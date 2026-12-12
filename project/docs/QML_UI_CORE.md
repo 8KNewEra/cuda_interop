@@ -185,6 +185,7 @@ flowchart LR
 | PeakingParams | ソーベル（エッジのみ / ピーキング） |
 | CompareParams / ChannelParams / TileSeamParams / EyedropperParams / ZebraParams | 表示ツール |
 | EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
+| AlertDialog | 警告・エラーの知らせ（`player.alertRequested`。4.9） |
 | Sparkline | 推移グラフ（動画情報・性能 HUD・エンコード設定で共用）。中身は C++ の `SparklineItem`（`CudaViewer`）。Canvas は使わない（8 節）。点は `values` に丸ごと渡すか、`append` で新しい点だけ足す（性能 HUD。最大は `peak`） |
 | MiniSlider / NumberSpin / ValueRow / Segmented / Select / ColorSwatches / ToggleSwitch / Icon / IconButton / ChipButton / AppMenu / AppMenuSeparator | 共通部品 |
 | Theme | 色・フォント定数（シングルトン）。`seamColors` は C++ の `kSeamColors` と同じ順 |
@@ -241,7 +242,7 @@ flowchart LR
   └ エンコード中の表示（encText）
 操作パネル（ControlPanel）… 再生 / 逆再生 / 停止、ジャンプ（秒 / コマ / 番号）、範囲（[ ]）、速度、音量、画像保存、位置＋範囲スライダー（RangeBar）
 右ドロワー（FilterPanel）… 画像処理 / 表示ツール
-ダイアログ … EncodePanel / ScreenshotPanel / DecodePanel / PropertiesPanel
+ダイアログ … EncodePanel / ScreenshotPanel / DecodePanel / PropertiesPanel / AlertDialog（一番上）
 ```
 
 - 映像（VideoItem）: engine の表の組（`frontTexture()`。D3D11 の RGBA16F。sync の最初に `syncFront` で出してよいコマを表へ入れる）を
@@ -350,6 +351,13 @@ flowchart LR
 
 - 形式（PNG / TIFF / JPEG / BMP）、圧縮の強さ、TIFF の圧縮、JPEG の品質・色差、PNG / TIFF の深さ（10bit 動画のとき 16bit / 8bit）、ディザ。
 - 保存は操作パネルのボタン（`player.screenshot()`）。中身は `IMG_PROCESS_CORE.md` 11 節。保存が終わるまで `controlsEnabled` を false にする（`win.busy`）。
+
+### 4.9 警告・エラー（AlertDialog）
+
+- `PlayerController::alertRequested(level, title, text)` を出すと、MainView が AlertDialog を出す（level は `warning` = 橙・`error` = 赤）。
+  出している間に来たものは順番待ちにして、OK（Enter / Esc）で次を出す。出している間は `modalOpen`（ショートカットは止まる）。
+- 以前は QMessageBox（Windows 標準の白いダイアログ）で、アプリの配色と合っていなかった（2026-12-12）。
+  QML が無い起動時のエラー（`qmlapp.cpp` の初期化失敗・`driverprofile.cpp` のドライバ設定の確認）は QMessageBox のまま。
 
 ## 5. 表示の 10bit（Process/Render Depth）
 

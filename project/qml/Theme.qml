@@ -23,6 +23,8 @@ QtObject {
     readonly property color accent:    "#4FD1C5"
     readonly property color accentInk:  "#06201D"
     readonly property color marker:    "#F2A541"   // 開始・終了（in/out）
+    readonly property color warn:      "#F2A541"   // 警告（AlertDialog）
+    readonly property color danger:    "#FF7A7A"   // エラー（AlertDialog）
 
     readonly property color histR:     "#FF7A7A"
     readonly property color histG:     "#6EE7A0"
