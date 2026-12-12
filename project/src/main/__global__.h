@@ -457,6 +457,14 @@ struct VideoFrame {
     // デコーダがこのコマを送り出すときの処理パスの値の版（ProcParamsHub::current。3-3）。
     //   別の GPU でこのコマを処理するときはこの版を使う（1 コマの中で設定が混ざらない）。空 = 付けていない（CPU デコード）
     std::shared_ptr<const ProcSnapshot> proc;
+    // 各 GPU で処理した結果（3-3b の確かめる経路: CUDA_VIEWER_PROC_SPLIT=1。docs/IMG_PROCESS_CORE.md 5.7）。
+    //   表示用 GPU の線形バッファ（全解像度・処理後。形式は全解像度の画像と同じ）。proc の版で処理してある。
+    //   engine は split_done を待って全解像度の処理後へ写し、写し終えたら split_consumed を記録する
+    //   （デコーダはリングのこの段の結果を書き直す前にそれを待つ）。split_ptr が空なら無し（engine が自分で処理する）
+    void*       split_ptr      = nullptr;
+    size_t      split_pitch    = 0;
+    cudaEvent_t split_done     = nullptr;
+    cudaEvent_t split_consumed = nullptr;
 
     // --- SRC_YUV_PLANE のとき使用 ---
     //   CPUデコード結果をGPUへ上げただけのプレーンを直接指す（RGBA化しない）

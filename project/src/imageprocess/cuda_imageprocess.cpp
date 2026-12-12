@@ -57,6 +57,10 @@ extern "C"{
     __global__ void p010_tiles_to_rgba16_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
     __global__ void decode_rows_p010_to_rgba16_kernel(SplitSurf out, P010Tiles t, int outW, int outH);
     __global__ void decode_rows_nv12_to_rgba8_kernel(SplitSurf out, P010Tiles t, int outW, int outH);   // decode_8bit.cu
+    __global__ void decode_rows_p010_to_rgba16_linear_kernel(uint8_t* out, size_t pitch, int offX, int offY,
+                                                             P010Tiles t, int outW, int outH);
+    __global__ void decode_rows_nv12_to_rgba8_linear_kernel(uint8_t* out, size_t pitch, int offX, int offY,
+                                                            P010Tiles t, int outW, int outH);           // decode_8bit.cu
     __global__ void nv12_tiles_to_rgba8_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH);    // decode_8bit.cu
     __global__ void yuv420p10_to_rgba16_surf_kernel(
         SplitSurf out,
@@ -102,6 +106,8 @@ extern "C"{
     __global__ void proc_sobel_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre, procgpu::ColorArgs pre);
     __global__ void proc_copy_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h);
     __global__ void proc_copy_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h);
+    __global__ void proc_compare_rgba8_kernel (procgpu::Image a, procgpu::Image b, int w, int h, unsigned int* out);
+    __global__ void proc_compare_rgba16_kernel(procgpu::Image a, procgpu::Image b, int w, int h, unsigned int* out);
 
     // ---- display_view.cu: 表示用の縮小と表示ツール（出力は RGBA16）----
     __global__ void display_view_rgba8_kernel (dispgpu::ViewArgs a);
@@ -352,6 +358,22 @@ bool CUDA_ImageProcess::decode_rows_p010_to_rgba16(SplitSurf out, const P010Tile
     return launch_check(err, "decode_rows_p010_to_rgba16_kernel");
 }
 
+// タイル 1 本（t.count = 1・t.cols = 1）→ 線形バッファの (offX, offY) から（3-3。tilesplitproc.cpp）
+bool CUDA_ImageProcess::decode_rows_to_linear(void* out, size_t pitch, int offX, int offY, const P010Tiles& tiles,
+                                              bool rgba16, cudaStream_t stream)
+{
+    P010Tiles t = tiles;
+    uint8_t* o = static_cast<uint8_t*>(out);
+    int outW = t.srcW, outH = t.srcH;
+    void* args[] = { &o, &pitch, &offX, &offY, &t, &outW, &outH };
+    dim3 block(256);
+    dim3 grid((t.srcH + 1) / 2, t.count);
+    const void* k = rgba16 ? (const void*)decode_rows_p010_to_rgba16_linear_kernel
+                           : (const void*)decode_rows_nv12_to_rgba8_linear_kernel;
+    cudaError_t err = cudaLaunchKernel(k, grid, block, args, 0, stream);
+    return launch_check(err, rgba16 ? "decode_rows_p010_to_rgba16_linear_kernel" : "decode_rows_nv12_to_rgba8_linear_kernel");
+}
+
 // CPU デコードの YUV420P 10bit → RGBA16
 bool CUDA_ImageProcess::yuv420p10_to_rgba16_surf(SplitSurf out,
                                                  uint8_t* d_y, size_t pitch_y,
@@ -529,6 +551,16 @@ bool CUDA_ImageProcess::proc_copy(const procgpu::Image& src, const procgpu::Imag
     void* args[] = { &in, &out, &w, &h };
     const void* k = rgba16 ? (const void*)proc_copy_rgba16_kernel : (const void*)proc_copy_rgba8_kernel;
     return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_copy");
+}
+
+// 2 枚の画像を比べる（3-3b の確かめる経路）。out はデバイスの 4 個（呼ぶ側が 0 にしておく）
+bool CUDA_ImageProcess::proc_compare(const procgpu::Image& a, const procgpu::Image& b, int w, int h, bool rgba16,
+                                     unsigned int* out, cudaStream_t stream)
+{
+    procgpu::Image ia = a, ib = b;
+    void* args[] = { &ia, &ib, &w, &h, &out };
+    const void* k = rgba16 ? (const void*)proc_compare_rgba16_kernel : (const void*)proc_compare_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_compare");
 }
 
 // 表示用の縮小と表示ツール（出力 1 画素 1 スレッド）

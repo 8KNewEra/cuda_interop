@@ -102,6 +102,30 @@ __global__ void decode_rows_p010_to_rgba16_kernel(
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16{ out });
 }
 
+// 同じ変換で、線形バッファの (offX, offY) から書く（3-3: 各 GPU がタイル 1 本を周りの縁つきの作業画像へ。
+//   t は 1 本・1 列。画素の値は上の surface へ書くものと同じ）
+namespace {
+struct WriteRgba16Linear {
+    uint8_t* out; size_t pitch; int offX, offY;
+    __device__ void operator()(int Y, int U, int V, int x, int y) const
+    {
+        float R, G, B;
+        yuv10_to_rgb(Y, U, V, R, G, B);
+        reinterpret_cast<ushort4*>(out + size_t(y + offY) * pitch)[x + offX] =
+            make_ushort4(to_u16(R), to_u16(G), to_u16(B), 65535);
+    }
+};
+}
+
+extern "C"
+__global__ void decode_rows_p010_to_rgba16_linear_kernel(
+    uint8_t* out, size_t pitch, int offX, int offY,
+    P010Tiles t,
+    int outW, int outH)
+{
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16Linear{ out, pitch, offX, offY });
+}
+
 // ##############################################################
 // CPU デコードの 10bit プレーン
 // ##############################################################

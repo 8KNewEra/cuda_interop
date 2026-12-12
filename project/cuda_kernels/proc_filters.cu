@@ -269,6 +269,21 @@ __device__ __forceinline__ void copyBody(const Image& src, const Image& dst, int
     storeRaw(dst, x, y, loadRaw<P>(src, x, y));
 }
 
+// ---- 比べる（3-3b の確かめる経路。CUDA_VIEWER_PROC_SPLIT=2）----
+//   out[0] = 違う画素の数、out[1] = R/G/B の差の最大、out[2] / out[3] = 違う画素の 1 つ（x, y）
+template <typename P>
+__device__ __forceinline__ void compareBody(const Image& a, const Image& b, int w, int h, unsigned int* out)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= w || y >= h) return;
+    const P pa = loadRaw<P>(a, x, y), pb = loadRaw<P>(b, x, y);
+    const unsigned int d = max(max(abs(int(pa.x) - int(pb.x)), abs(int(pa.y) - int(pb.y))), abs(int(pa.z) - int(pb.z)));
+    if (d == 0) return;
+    if (atomicAdd(&out[0], 1u) == 0) { out[2] = unsigned(x); out[3] = unsigned(y); }
+    atomicMax(&out[1], d);
+}
+
 } // namespace
 } // namespace procgpu
 
@@ -302,7 +317,9 @@ proc_sobel_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, 
                           procgpu::ColorArgs pre)                                                                         \
 { procgpu::sobelBody<P>(src, dst, w, h, a, usePre, pre); }                                                                \
 extern "C" __global__ void proc_copy_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h)                 \
-{ procgpu::copyBody<P>(src, dst, w, h); }
+{ procgpu::copyBody<P>(src, dst, w, h); }                                                                                 \
+extern "C" __global__ void proc_compare_##SUF##_kernel(procgpu::Image a, procgpu::Image b, int w, int h, unsigned int* out)  \
+{ procgpu::compareBody<P>(a, b, w, h, out); }
 
 PROC_FILTER_KERNELS(rgba8, uchar4)
 PROC_FILTER_KERNELS(rgba16, ushort4)

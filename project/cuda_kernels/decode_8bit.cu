@@ -80,6 +80,27 @@ __global__ void decode_rows_nv12_to_rgba8_kernel(
     decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8{ out });
 }
 
+// 同じ変換で、線形バッファの (offX, offY) から書く（3-3: 各 GPU がタイル 1 本を周りの縁つきの作業画像へ。
+//   t は 1 本・1 列。画素の値は上の surface へ書くものと同じ）
+namespace {
+struct WriteRgba8Linear {
+    uint8_t* out; size_t pitch; int offX, offY;
+    __device__ void operator()(int Y, int U, int V, int x, int y) const
+    {
+        reinterpret_cast<uchar4*>(out + size_t(y + offY) * pitch)[x + offX] = yuv8_to_rgba_8bit(Y, U, V);
+    }
+};
+}
+
+extern "C"
+__global__ void decode_rows_nv12_to_rgba8_linear_kernel(
+    uint8_t* out, size_t pitch, int offX, int offY,
+    P010Tiles t,
+    int outW, int outH)
+{
+    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8Linear{ out, pitch, offX, offY });
+}
+
 // ==============================================================
 // NVDEC の NV12 タイル → RGBA8（画素ごと。先頭・pitch が 16 の倍数でないときの予備。詰めたタイルは扱えない）
 //   タイルは左上から行ごとの順（列数 t.cols）。decode_10bit.cu の p010_tiles_to_rgba16_surf_kernel と同じ形

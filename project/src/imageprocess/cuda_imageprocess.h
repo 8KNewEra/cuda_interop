@@ -66,6 +66,10 @@ public:
                                    int outW, int outH, cudaStream_t stream);
     bool decode_rows_p010_to_rgba16(SplitSurf out, const P010Tiles& tiles,
                                     int outW, int outH, cudaStream_t stream);
+    // 同じ変換で、タイル 1 本（tiles.count = 1・cols = 1）を線形バッファの (offX, offY) から書く（3-3。各 GPU の作業画像へ。
+    //   rgba16 = P010 → RGBA16、false = NV12 → RGBA8。条件は decode_rows_* と同じ）
+    bool decode_rows_to_linear(void* out, size_t pitch, int offX, int offY, const P010Tiles& tiles,
+                               bool rgba16, cudaStream_t stream);
     bool nv12_tiles_to_rgba8_surf(SplitSurf out, const P010Tiles& tiles,
                                   int outW, int outH, cudaStream_t stream);
     bool p010_tiles_to_rgba16_surf(SplitSurf out, const P010Tiles& tiles,
@@ -117,6 +121,13 @@ public:
     void proc_release();
     // ON のパスが 1 つも無い（素通し。呼ぶ側は処理後の画像を作らず処理前をそのまま使う）
     static bool proc_is_identity(const ProcParams& p);
+    // 1 画素の結果が読む周りの画素の幅（ON の畳み込み・ソーベルの半径の合計。0〜9）。3-3 でタイルを周りの縁つきで処理するとき、
+    //   縁がこの幅あれば内側は画像全体を 1 枚で処理したのと同じ値になる
+    static int proc_halo(const ProcParams& p);
+    // a と b を比べる（3-3b の確かめる経路）。out（デバイス、4 個、0 にしておく）: 違う画素の数・R/G/B の差の最大・その 1 つの x, y
+    bool proc_compare(const procgpu::Image& a, const procgpu::Image& b, int w, int h, bool rgba16,
+                      unsigned int* out, cudaStream_t stream);
+    static constexpr int kMaxProcHalo = 9;   // ガウシアン 4 ＋ ソーベル 1 ＋ 平均化 4
     // パスの間のバッファが今使っている表示用 GPU のメモリ（バイト。メモリの内訳のログ用）
     qint64 proc_buf_bytes() const;
     // 直前の proc_run が VRAM の空きが足りずにバッファを確保しなかったとき、その説明（空 = 足りた・別の理由）
@@ -148,6 +159,7 @@ private:
     bool proc_into(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
                    const ProcParams& p, cudaStream_t stream);
     bool proc_ensure_buf(int i, int w, int h, bool rgba16);
+    bool proc_buf_outgrown(int w, int h, bool rgba16) const;
     bool proc_upload_curve(const ProcParams& p, cudaStream_t stream);
     procgpu::Image proc_buf_image(int i) const;
 

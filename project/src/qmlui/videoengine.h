@@ -269,7 +269,15 @@ private:
     GpuProcPool procPool_;                // GPU ごとの処理パスの作業場所（表示用 GPU の分。ファイルを閉じると放す）
     CUDA_ImageProcess& displayProc() { return procPool_.at(g_openglDeviceID); }
     quint64 procStaleFrames_ = 0;         // 計測: デコーダが付けた版と表示で使った版が違うコマの数（3-3b の設計用）
-    bool process();                       // 処理パスをかける（処理後を決める: procIsInput_）
+    // 処理パスをかける（処理後を決める: procIsInput_）。f = upload したコマ（各 GPU で処理した結果があれば使う。rerender は null）
+    bool process(const VideoFrame* f);
+    bool copySplitResult(const VideoFrame& f);   // 各 GPU で処理した結果 → 全解像度の処理後（IMG_PROCESS_CORE.md 5.7）
+    quint64 splitUsed_ = 0, splitStale_ = 0;     // 計測: 各 GPU の結果を使ったコマ・版が違って表示用 GPU で処理したコマ
+    // CUDA_VIEWER_PROC_SPLIT=2: 表示用 GPU でも処理して、各 GPU の結果と 1 画素ずつ比べる（表示は表示用 GPU の結果）
+    void verifySplit(const VideoFrame& f);
+    unsigned int* d_cmp_ = nullptr;
+    quint64 cmpFrames_ = 0, cmpDiffFrames_ = 0;
+    unsigned int cmpMax_ = 0;
     bool procShortNotified_ = false;      // procVramShortage を出した（設定が変わるか、かけられたら戻す）
 
     // ---- 全解像度（FrameStore）。処理パスが全部 OFF のコマは処理後を作らず入力をそのまま使う ----

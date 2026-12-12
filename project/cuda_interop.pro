@@ -76,6 +76,7 @@ SOURCES += \
     $$PWD/src/qmlui/perfmeter.cpp \
     $$PWD/src/qmlui/decodesettings.cpp \
     $$PWD/src/videoprocess/xfer_codec.cpp \
+    $$PWD/src/videoprocess/tilesplitproc.cpp \
     $$PWD/src/qmlui/playercontroller.cpp \
     $$PWD/src/qmlui/playercontroller_vram.cpp \
     $$PWD/src/qmlui/windowchrome.cpp \
@@ -130,6 +131,7 @@ HEADERS += \
     $$PWD/src/qmlui/perfmeter.h \
     $$PWD/src/qmlui/decodesettings.h \
     $$PWD/src/videoprocess/xfer_codec.h \
+    $$PWD/src/videoprocess/tilesplitproc.h \
     $$PWD/src/videoprocess/decode_gpu_map.h \
     $$PWD/src/qmlui/playercontroller.h \
     $$PWD/src/qmlui/windowchrome.h \

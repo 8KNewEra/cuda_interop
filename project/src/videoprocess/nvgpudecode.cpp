@@ -702,8 +702,55 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
     return true;
 }
 
+// 各 GPU で自分のタイルを処理する（3-3b の確かめる経路。CUDA_VIEWER_PROC_SPLIT=1）。
+//   cuvid の出力（表示用 GPU は dec_stream、別の GPU は既定ストリームに積まれる）をその GPU で変換・処理し、
+//   表示用 GPU の結果（リングの段 ringSlot）へ写す。engine は版が今のものと同じときだけ、それを処理後に使う
+void nvgpudecode::run_split(int ringSlot)
+{
+    Frame.split_ptr = nullptr;
+    Frame.split_pitch = 0;
+    Frame.split_done = nullptr;
+    Frame.split_consumed = nullptr;
+    static const bool on = qEnvironmentVariableIntValue("CUDA_VIEWER_PROC_SPLIT") >= 1;   // 1 = 使う・2 = 比べる（engine）
+    if (!on || !Frame.proc || vd.empty() || (int)vd.size() > VideoFrame::MAX_TILES) return;
+    if (!split_ && !splitTried_) {
+        splitTried_ = true;
+        TileSplitProc::Layout l;
+        l.cols = std::max(1, VideoInfo.width_scale);
+        l.count = (int)vd.size();
+        l.tileW = VideoInfo.width;
+        l.tileH = VideoInfo.height;
+        l.rgba16 = VideoInfo.bitdepth > 8;
+        l.displayDev = g_openglDeviceID;
+        l.ringSlots = ringSize;
+        for (int i = 0; i < l.count; i++) l.gpu.push_back(tileGpu(i));
+        auto s = std::make_unique<TileSplitProc>();
+        if (s->init(l)) split_ = std::move(s);
+        else qWarning().noquote() << "[split] 各 GPU で処理しない（表示用 GPU で処理する）:" << s->error();
+        CUDA_OK(cudaSetDevice(g_openglDeviceID));
+    }
+    if (!split_) return;
+    std::vector<TileSplitProc::TileIn> in(vd.size());
+    for (int i = 0; i < (int)vd.size(); i++) {
+        const AVFrame* f = vd[i].hw_frames[ringSlot];
+        in[i].y  = f->data[0]; in[i].yp  = (size_t)f->linesize[0];
+        in[i].uv = f->data[1]; in[i].uvp = (size_t)f->linesize[1];
+        in[i].ready = (tileGpu(i) == g_openglDeviceID) ? dec_stream : nullptr;   // 別の GPU の cuvid は既定ストリーム
+    }
+    TileSplitProc::Result r;
+    if (split_->run(in, *Frame.proc, ringSlot, r)) {
+        Frame.split_ptr = r.ptr;
+        Frame.split_pitch = r.pitch;
+        Frame.split_done = r.done;
+        Frame.split_consumed = r.consumed;
+    }
+    CUDA_OK(cudaSetDevice(g_openglDeviceID));
+}
+
 void nvgpudecode::release_remote()
 {
+    split_.reset();   // 各 GPU の仕事を終えてから放す
+    splitTried_ = false;
     codecs_.clear();   // 中で各 GPU を待ってから解放する
     for (auto& [g, r] : remote_) {
         CUDA_OK(cudaSetDevice(g));
@@ -1365,6 +1412,7 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
         Frame.d_uv[i]     = f->data[1];
         Frame.uv_pitch[i] = (size_t)f->linesize[1];
     }
+    run_split(ringNo);   // 各 GPU で処理する（確かめる経路だけ。ふだんは何もしない）
 
     // ==============================================================
     // ★ NVDEC の出力コピー完了を記録する

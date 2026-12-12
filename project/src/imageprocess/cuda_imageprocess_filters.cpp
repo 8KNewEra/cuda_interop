@@ -41,6 +41,15 @@ procgpu::ConvArgs convArgs(const FilterTaps& t, bool gaussian, bool sharpen, flo
 }
 } // namespace
 
+int CUDA_ImageProcess::proc_halo(const ProcParams& p)
+{
+    int r = 0;
+    if (p.gaussianOn)  r += convArgs(p.gaussian, true, false, 1.0f).radius;
+    if (p.sobelOn)     r += 1;
+    if (p.averagingOn) r += convArgs(p.averaging, false, false, 1.0f).radius;
+    return r;
+}
+
 void CUDA_ImageProcess::proc_release()
 {
     for (ProcBuf& b : procBuf_) {
@@ -95,10 +104,16 @@ bool CUDA_ImageProcess::proc_check_vram(int bufs, int missing, int w, int h, boo
     return false;
 }
 
-// i 番のバッファを w×h の大きさ・形式で用意する（大きさか形式が変わったら全部作り直す）
+// 今のバッファでは w×h・形式に足りない（大きい分にはそのまま使う。3-3 でタイルごとに作業画像の大きさが少し違うため）
+bool CUDA_ImageProcess::proc_buf_outgrown(int w, int h, bool rgba16) const
+{
+    return w > procBufW_ || h > procBufH_ || rgba16 != procBuf16_;
+}
+
+// i 番のバッファを w×h 以上の大きさ・形式で用意する（足りなくなったら全部作り直す）
 bool CUDA_ImageProcess::proc_ensure_buf(int i, int w, int h, bool rgba16)
 {
-    if (w != procBufW_ || h != procBufH_ || rgba16 != procBuf16_) {
+    if (proc_buf_outgrown(w, h, rgba16)) {
         for (ProcBuf& b : procBuf_) {
             if (b.ptr) CUDA_OK(cudaFree(b.ptr));   // cudaFree は GPU の仕事が終わるのを待ってから放す
             b = ProcBuf{};
@@ -175,7 +190,7 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
     const int bufs = std::min(m - 1, kProcBufs);
     int missing = 0;   // まだ無い（大きさ・形式が変わると作り直すので全部数える）
     for (int i = 0; i < bufs; ++i)
-        if (!procBuf_[i].ptr || w != procBufW_ || h != procBufH_ || rgba16 != procBuf16_) ++missing;
+        if (!procBuf_[i].ptr || proc_buf_outgrown(w, h, rgba16)) ++missing;
     if (!proc_check_vram(bufs, missing, w, h, rgba16)) return false;
     for (int i = 0; i < bufs; ++i)
         if (!proc_ensure_buf(i, w, h, rgba16)) return false;

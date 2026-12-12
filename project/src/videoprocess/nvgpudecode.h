@@ -3,6 +3,7 @@
 
 #include "src/videoprocess/decode_thread.h"
 #include "src/videoprocess/xfer_codec.h"
+#include "src/videoprocess/tilesplitproc.h"
 
 #include <deque>
 #include <map>
@@ -182,6 +183,11 @@ private:
     void record_decode_ready();                             // xfer_stream_ の最後で decode_ready を記録
     void wait_slot_consumed(cudaStream_t stream);           // リングの今の枠を engine が読み終えるのを stream に待たせる
     void release_remote();
+
+    // ---- 各 GPU で自分のタイルを処理する（3-3b の確かめる経路。CUDA_VIEWER_PROC_SPLIT=1。IMG_PROCESS_CORE.md 5.7）----
+    std::unique_ptr<TileSplitProc> split_;
+    bool splitTried_ = false;               // 開いてから 1 度だけ用意を試す（失敗したら使わない）
+    void run_split(int ringSlot);           // Frame.proc の版で処理して Frame.split_* を付ける（使わないときは空のまま）
 
     // ---- 性能 HUD: デコード（待ち）の内訳（get_multidecode_image 1 回分の CPU 実時間 ms）----
     //   cuvid は avcodec_send_packet の中でパース〜出力コピーまで進むので、待ちはほぼ send に出る

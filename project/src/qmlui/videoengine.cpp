@@ -69,6 +69,7 @@ VideoEngine::~VideoEngine()
     destroyAllSlots();
     releaseFrameStore();
     procPool_.releaseAll();
+    if (d_cmp_) { cudaFree(d_cmp_); d_cmp_ = nullptr; }
     if (d_hist_) { cudaFree(d_hist_); d_hist_ = nullptr; }
     for (HistRead& h : histReads_) {
         if (h.done) { cudaEventDestroy(h.done); h.done = nullptr; }
@@ -653,7 +654,7 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     }
 
     // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
-    const bool procOk = process();
+    const bool procOk = process(hs ? &Frame : nullptr);
 
     if (screenshot_flag) {
         screenshot_flag = false;
@@ -746,20 +747,80 @@ void VideoEngine::publishProc()
     procSnap_ = ProcParamsHub::instance().publish(procMaster_);
 }
 
+// 各 GPU で処理した結果（表示用 GPU の線形バッファ）を全解像度の処理後へ写す（面ごと。IMG_PROCESS_CORE.md 5.7）
+bool VideoEngine::copySplitResult(const VideoFrame& f)
+{
+    if (!CUDA_OK(cudaStreamWaitEvent(interop_stream, f.split_done, 0))) return false;
+    const SplitGrid& g = frames_.grid();
+    const size_t bpp = rgba16_ ? 8 : 4;
+    bool ok = true;
+    for (int i = 0; i < g.count() && ok; ++i) {
+        const char* src = static_cast<const char*>(f.split_ptr) + size_t(g.originY(i)) * f.split_pitch + size_t(g.originX(i)) * bpp;
+        ok = CUDA_OK(cudaMemcpy2DToArrayAsync(frames_.proc().array[i], 0, 0, src, f.split_pitch, size_t(g.planeW(i)) * bpp,
+                                              size_t(g.planeH(i)), cudaMemcpyDeviceToDevice, interop_stream));
+    }
+    return ok;
+}
+
+// 各 GPU で処理した結果と、表示用 GPU で処理した全解像度の処理後を 1 画素ずつ比べる（CUDA_VIEWER_PROC_SPLIT=2。
+//   確かめるための経路なので、結果を待つ（コマごとに止まる）。違ったコマは最初の 10 回、まとめは 120 コマごと）
+void VideoEngine::verifySplit(const VideoFrame& f)
+{
+    if (!d_cmp_ && !CUDA_OK(cudaMalloc(&d_cmp_, 4 * sizeof(unsigned int)))) { d_cmp_ = nullptr; return; }
+    unsigned int h[4] = {};
+    procgpu::Image b;
+    b.ptr = f.split_ptr;
+    b.pitch = f.split_pitch;
+    const bool ok = CUDA_OK(cudaMemsetAsync(d_cmp_, 0, 4 * sizeof(unsigned int), interop_stream))
+                 && CUDA_OK(cudaStreamWaitEvent(interop_stream, f.split_done, 0))
+                 && CUDA_IMG_Proc->proc_compare(frames_.proc().image(), b, width_, height_, rgba16_, d_cmp_, interop_stream)
+                 && CUDA_OK(cudaMemcpyAsync(h, d_cmp_, sizeof(h), cudaMemcpyDeviceToHost, interop_stream))
+                 && CUDA_OK(cudaStreamSynchronize(interop_stream));
+    if (!ok) return;
+    ++cmpFrames_;
+    if (h[0] > 0) {
+        cmpMax_ = std::max(cmpMax_, h[1]);
+        if (++cmpDiffFrames_ <= 10)
+            qWarning().noquote() << QString("[split] 違う: FrameNo %1・%2 画素・差の最大 %3・例 (%4, %5)・縁 %6 画素")
+                                        .arg(f.FrameNo).arg(h[0]).arg(h[1]).arg(h[2]).arg(h[3])
+                                        .arg(CUDA_ImageProcess::proc_halo(f.proc->params));
+    }
+    if (cmpFrames_ % 120 == 0)
+        qInfo().noquote() << QString("[split] 比べたコマ %1・違ったコマ %2・差の最大 %3（%4）")
+                                 .arg(cmpFrames_).arg(cmpDiffFrames_).arg(cmpMax_)
+                                 .arg(cmpDiffFrames_ == 0 ? "全部同じ" : "違いあり");
+}
+
 // 処理パス: 全解像度の入力 → 処理後。ON のパスが無ければ処理後を作らず入力をそのまま使う（procIsInput_）
-bool VideoEngine::process()
+bool VideoEngine::process(const VideoFrame* f)
 {
     bool ok = true;
     const ProcParams& params = procSnap_->params;
+    // 各 GPU で処理した結果（CUDA_VIEWER_PROC_SPLIT=1）: 今の版で処理してあるときだけ使う
+    //   （デコードしてから設定が変わったコマは、表示用 GPU で今の版をかける）
+    static const int splitMode = qEnvironmentVariableIntValue("CUDA_VIEWER_PROC_SPLIT");   // 1 = 使う・2 = 比べる
+    const bool haveSplit = f && f->split_ptr && f->split_done && f->proc;
+    const bool sameVer   = haveSplit && f->proc->version == procSnap_->version;
+    const bool useSplit  = sameVer && splitMode != 2;
+    if (haveSplit && !sameVer) ++splitStale_;
     if (CUDA_ImageProcess::proc_is_identity(params)) {
         procIsInput_ = true;
         procShortNotified_ = false;
+    } else if (useSplit) {
+        procIsInput_ = false;
+        perf_.filterCudaBegin(interop_stream);
+        ok = copySplitResult(*f);
+        perf_.filterCudaEnd(interop_stream);
+        if (!ok) procIsInput_ = true;
+        if (++splitUsed_ == 1 || splitUsed_ % 600 == 0)
+            RENDER_LOG << "[split] 各 GPU で処理した結果を使ったコマ:" << splitUsed_ << "・版が違って表示用 GPU で処理したコマ:" << splitStale_;
     } else {
         procIsInput_ = false;
         perf_.filterCudaBegin(interop_stream);
         ok = displayProc().proc_run(frames_.in().image(), frames_.proc().image(), width_, height_, rgba16_, params,
                                     interop_stream);
         perf_.filterCudaEnd(interop_stream);
+        if (ok && sameVer && splitMode == 2) verifySplit(*f);
         if (!ok) {
             procIsInput_ = true;   // 処理後は書きかけなので、このコマは処理前を出す
             const QString& lack = displayProc().proc_vram_shortage();
@@ -778,6 +839,8 @@ bool VideoEngine::process()
             procShortNotified_ = false;
         }
     }
+    // デコーダへ「この段の結果を読み終えた」（使わなかったときも。書き直してよい）
+    if (f && f->split_consumed) CUDA_OK(cudaEventRecord(f->split_consumed, interop_stream));
     return ok;
 }
 
