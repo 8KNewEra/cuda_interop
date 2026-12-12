@@ -1,4 +1,5 @@
 #include "src/videoprocess/nvgpudecode.h"
+#include "src/imageprocess/procsnapshot.h"
 #include "src/videoprocess/decode_gpu_map.h"
 #include "src/main/gpuworklog.h"
 #include "src/main/apicheck.h"
@@ -1341,6 +1342,7 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     std::vector<int> remoteTiles;   // このコマで別の GPU から送るタイル（transfer_remote）
     for (uint8_t& p : Frame.tile_packed) p = 0;   // 詰めたタイルは transfer_compressed が付け直す
     Frame.packed_delta = 0;
+    Frame.proc = ProcParamsHub::instance().current();   // このコマの処理パスの値の版（3-3。IMG_PROCESS_CORE.md 5.6）
     for (int i = 0; i < (int)vd.size() && i < VideoFrame::MAX_TILES; i++) {
         AVFrame* f = vd[i].hw_frames[ringNo];
         if (vd[i].gpu >= 0 && vd[i].gpu != g_openglDeviceID) {

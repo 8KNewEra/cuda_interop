@@ -51,8 +51,10 @@ struct ProcParams
 
     // 設定と係数から全部作る（設定・係数が変わったとき。トーンカーブの表は文字列が変わったときだけ作り直す）
     void update(const AppSettings& a, const FilterTaps& gauss, const FilterTaps& avg);
-    // ON/OFF だけ読み直す（毎フレーム。処理パスの並びは設定をそのまま見る）
+    // ON/OFF だけ読み直す
     void readSwitches(const AppSettings& a);
+    // ON/OFF が設定と同じか（設定を直接書き換えた所の保険。VideoEngine が毎コマ見る）
+    bool switchesMatch(const AppSettings& a) const;
 
 private:
     QString curveKey_;                 // curve を作った元の文字列（4 本をつないだもの）

@@ -17,6 +17,8 @@
 #include "src/imageprocess/framestore.h"   // 全解像度の入力・処理後（CUDA の array）
 #include "src/imageprocess/d3d11planes.h"  // その置き場を D3D11 のテクスチャにするとき
 #include "src/imageprocess/procparams.h"   // 処理パスの値
+#include "src/imageprocess/procsnapshot.h" // その版（全 GPU へ配る）
+#include "src/imageprocess/gpuprocpool.h"  // GPU ごとの処理パスの作業場所
 #include "src/main/__global__.h"
 #include "src/qmlui/displaytexture.h"  // 組のテクスチャ（D3D11 ＋ CUDA の surface）
 #include "cuda_kernels/histogram_10bit.h"   // HIST10_BINS
@@ -79,7 +81,7 @@ public:
     //   結果は encode_finished / encode_error で知らせる。エンコーダが無ければ何もしない
     void stopEncode();
 
-    // フィルタの ON/OFF・パラメータを変えたら立てる（次の描画で処理パスの値 procParams_ を作り直す）
+    // フィルタの ON/OFF・パラメータを変えたら立てる（次の描画で処理パスの値を作り直して新しい版を配る: publishProc）
     bool filter_change_flag = true;
 
     // ガウシアン / 平均化の係数（行優先 size×size、正規化済み）。次の描画で GPU へ送る
@@ -260,7 +262,13 @@ private:
     bool kernel_change_flag = false;
 
     // ---- 処理パス（全解像度の入力 → 処理後。CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
-    ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
+    //   値は版（ProcSnapshot）にして ProcParamsHub で全スレッドへ配る。表示用 GPU は今の版でかける（IMG_PROCESS_CORE.md 5.6）
+    ProcParams      procMaster_;          // 設定・係数から作った値（トーンカーブの表の作り直しの目印 curveSerial を持ち続ける）
+    ProcSnapshotPtr procSnap_;            // 今の版（処理にはこれを使う）
+    void publishProc();                   // procMaster_ を作り直して新しい版を配る
+    GpuProcPool procPool_;                // GPU ごとの処理パスの作業場所（表示用 GPU の分。ファイルを閉じると放す）
+    CUDA_ImageProcess& displayProc() { return procPool_.at(g_openglDeviceID); }
+    quint64 procStaleFrames_ = 0;         // 計測: デコーダが付けた版と表示で使った版が違うコマの数（3-3b の設計用）
     bool process();                       // 処理パスをかける（処理後を決める: procIsInput_）
     bool procShortNotified_ = false;      // procVramShortage を出した（設定が変わるか、かけられたら戻す）
 

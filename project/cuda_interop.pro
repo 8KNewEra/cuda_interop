@@ -57,6 +57,8 @@ SOURCES += \
     $$PWD/src/info/logfile_control.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess.cpp \
     $$PWD/src/imageprocess/procparams.cpp \
+    $$PWD/src/imageprocess/procsnapshot.cpp \
+    $$PWD/src/imageprocess/gpuprocpool.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess_filters.cpp \
     $$PWD/src/imageprocess/framestore.cpp \
     $$PWD/src/imageprocess/d3d11planes.cpp \
@@ -110,6 +112,8 @@ HEADERS += \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
     $$PWD/src/imageprocess/procparams.h \
+    $$PWD/src/imageprocess/procsnapshot.h \
+    $$PWD/src/imageprocess/gpuprocpool.h \
     $$PWD/src/imageprocess/framestore.h \
     $$PWD/src/imageprocess/d3d11planes.h \
     $$PWD/src/main/__global__.h \

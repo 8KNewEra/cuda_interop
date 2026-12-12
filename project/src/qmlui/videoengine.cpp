@@ -68,6 +68,7 @@ VideoEngine::~VideoEngine()
     // 組（ふつうは PresentHost が detachDisplay で先に消している）
     destroyAllSlots();
     releaseFrameStore();
+    procPool_.releaseAll();
     if (d_hist_) { cudaFree(d_hist_); d_hist_ = nullptr; }
     for (HistRead& h : histReads_) {
         if (h.done) { cudaEventDestroy(h.done); h.done = nullptr; }
@@ -634,14 +635,22 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     HostStamp* hs = curUploadSeq_ > 0 ? &hostStamps_[curUploadSeq_ % kHostStamps] : nullptr;
     if (hs) hs->procCpuNs = mono_now_ns();
 
-    // 処理パスの値: 設定・係数が変わったら作り直す。ON/OFF は毎コマ読む（パスの並びは設定どおり）
-    if (filter_change_flag || kernel_change_flag) {
-        procParams_.update(g_AppSettings, gaussKernel_, avgKernel_);
+    // 処理パスの値: 設定・係数が変わったら作り直して新しい版を配る。ON/OFF は毎コマ設定と比べる
+    //   （設定を直接書き換えた所でも、パスの並びは設定どおり）
+    if (filter_change_flag || kernel_change_flag || !procSnap_ || !procSnap_->params.switchesMatch(g_AppSettings)) {
+        publishProc();
         procShortNotified_ = false;   // 設定が変わった: まだ足りなければもう一度知らせる（受け手がさらに減らす）
     }
-    procParams_.readSwitches(g_AppSettings);
     filter_change_flag = false;
     kernel_change_flag = false;
+    // 計測: デコーダがこのコマに付けた版と、表示で使う版が違う（デコードしてから表示するまでに設定が変わった）。
+    //   3-3b で別の GPU が処理するときは、付けた版でかけたものが届くので、この食い違いの扱いを決める材料
+    if (hs && Frame.proc && Frame.proc->version != procSnap_->version) {   // upload したコマだけ（一時停止中の描き直しは数えない）
+        ++procStaleFrames_;
+        if (procStaleFrames_ <= 5 || procStaleFrames_ % 100 == 0)
+            RENDER_LOG << "[proc] デコード時と表示時で処理の設定の版が違うコマ:" << procStaleFrames_ << "回目（FrameNo"
+                       << Frame.FrameNo << "・版" << Frame.proc->version << "→" << procSnap_->version << "）";
+    }
 
     // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
     const bool procOk = process();
@@ -654,8 +663,8 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     if (encode_state == STATE_ENCODING) {
         // 処理をかけられなかったコマを処理前のまま書き出さない（ファイルの中で処理あり・なしが混ざる）
         if (!procOk) {
-            abortEncode("画像処理", CUDA_IMG_Proc->proc_vram_shortage().isEmpty() ? cudaErrorUnknown
-                                                                                : cudaErrorMemoryAllocation);
+            abortEncode("画像処理", displayProc().proc_vram_shortage().isEmpty() ? cudaErrorUnknown
+                                                                               : cudaErrorMemoryAllocation);
             return;
         }
         encodeFrame(Frame);
@@ -730,28 +739,36 @@ void VideoEngine::FBO_Rendering(const VideoFrame& Frame)
     }
 }
 
+// 処理パスの値を設定・係数から作り直し、新しい版として全スレッドへ配る（IMG_PROCESS_CORE.md 5.6）
+void VideoEngine::publishProc()
+{
+    procMaster_.update(g_AppSettings, gaussKernel_, avgKernel_);
+    procSnap_ = ProcParamsHub::instance().publish(procMaster_);
+}
+
 // 処理パス: 全解像度の入力 → 処理後。ON のパスが無ければ処理後を作らず入力をそのまま使う（procIsInput_）
 bool VideoEngine::process()
 {
     bool ok = true;
-    if (CUDA_ImageProcess::proc_is_identity(procParams_)) {
+    const ProcParams& params = procSnap_->params;
+    if (CUDA_ImageProcess::proc_is_identity(params)) {
         procIsInput_ = true;
         procShortNotified_ = false;
     } else {
         procIsInput_ = false;
         perf_.filterCudaBegin(interop_stream);
-        ok = CUDA_IMG_Proc->proc_run(frames_.in().image(), frames_.proc().image(), width_, height_, rgba16_, procParams_,
-                                     interop_stream);
+        ok = displayProc().proc_run(frames_.in().image(), frames_.proc().image(), width_, height_, rgba16_, params,
+                                    interop_stream);
         perf_.filterCudaEnd(interop_stream);
         if (!ok) {
             procIsInput_ = true;   // 処理後は書きかけなので、このコマは処理前を出す
-            const QString& lack = CUDA_IMG_Proc->proc_vram_shortage();
+            const QString& lack = displayProc().proc_vram_shortage();
             if (!lack.isEmpty()) {
                 // VRAM が足りない（何も積んでいない）: 知らせるのは 1 回だけ。毎コマ測り直すので、空けば次のコマからかかる
                 if (!procShortNotified_) {
                     procShortNotified_ = true;
                     qWarning().noquote() << "[VideoEngine] 画像処理の作業用の VRAM が足りない（" + lack + "）→ 処理前を出す";
-                    emit procVramShortage(lack, CUDA_IMG_Proc->proc_vram_fit_bufs() + 1);
+                    emit procVramShortage(lack, displayProc().proc_vram_fit_bufs() + 1);
                 }
             } else {
                 static int fails = 0;   // 理由は CUDA_OK / launch_check が出す

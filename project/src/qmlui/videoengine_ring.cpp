@@ -48,7 +48,7 @@ QString VideoEngine::ringMemoryText() const
 {
     const qint64 one = DisplayTexture::bytes(displayCap_);
     const qint64 full = frames_.bytes();
-    const qint64 proc = CUDA_IMG_Proc ? CUDA_IMG_Proc->proc_buf_bytes() : 0;           // 処理パスの間（ON のときだけ）
+    const qint64 proc = procPool_.bufBytes(g_openglDeviceID);                          // 処理パスの間（ON のときだけ）
     return QString("全解像度 %1 GB ＋ 組 %2 個 × %3 GB = %4 GB ＋ 処理パスの作業 %5 GB")
         .arg(full / 1e9, 0, 'f', 2).arg(slotsMade_).arg(one / 1e9, 0, 'f', 3)
         .arg(one * slotsMade_ / 1e9, 0, 'f', 2).arg(proc / 1e9, 0, 'f', 2);
@@ -291,6 +291,9 @@ void VideoEngine::releaseFileResources()
     if (interop_stream) CUDA_OK(cudaStreamSynchronize(interop_stream));
     releaseFreedBytes_ += frames_.bytes();
     releaseFrameStore();
+    // 処理パスの間のバッファも放す（以前は次に大きさが変わるまで残り、閉じた後も 32K 10bit で 8.5 GB 持っていた）
+    releaseFreedBytes_ += procPool_.bufBytes();
+    procPool_.releaseAll();
     procIsInput_ = true;
     // 裏と空きの組を消す（表は次の sync が外してから: syncFront → continueRelease）
     if (back_.tex.valid()) {

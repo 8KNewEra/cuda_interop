@@ -224,6 +224,24 @@ sequenceDiagram
 
 - gaussian と同じ係数の仕組み（`FilterKernel` の Box）。
 
+### 5.6 処理パスの値の版と GPU ごとの作業場所（3-3a。2026-12-13）
+
+3-3 で各 GPU が自分のタイルを処理するための土台。3-3a では表示用 GPU の処理をこの形に載せ替えただけで、結果は変わらない。
+
+- **版（`procsnapshot.h`）**: 設定・係数が変わったら、`VideoEngine::publishProc` が `ProcParams` を丸ごと写した版
+  （`ProcSnapshot`。番号つき・作った後は変えない）を `ProcParamsHub` に置く。どのスレッドからでも `current()` で今の版を取れる。
+  - 作り直すのは描画のとき（`FBO_Rendering`）: `filter_change_flag` / `kernel_change_flag` が立っているか、ON/OFF が設定と違うとき。
+  - デコーダ（`nvgpudecode::publish_decode_frame`）は送り出すコマに今の版を付ける（`VideoFrame::proc`）。
+    3-3b で別の GPU がタイルを処理するときはこの版を使う（スライダーを動かしている間も、1 コマの中で設定が混ざらない）。
+  - 表示用 GPU は今の版でかける（今までどおり）。デコーダが付けた版と違うコマは数えて RENDER_DEBUG に出す
+    （`[proc] デコード時と表示時で処理の設定の版が違うコマ`）。3-3b でこの食い違いをどう扱うかを決める材料。
+- **GPU ごとの作業場所（`gpuprocpool.h`）**: パスの間のバッファ・トーンカーブの表は確保した GPU のものなので、
+  `GpuProcPool` が GPU ごとに `CUDA_ImageProcess` を 1 つ持つ（バッファは初めてかけたときに作る）。1 つのスレッドから使う。
+  表示用 GPU の分は `VideoEngine::procPool_`。
+- **ファイルを閉じたら放す**: 以前はパスの間のバッファを次に大きさが変わるまで持ち続けていて、32K 10bit で処理を入れた後は
+  閉じても表示用 GPU に 8.5 GB 残っていた。今は `releaseFileResources` で放す（`[VideoEngine] 前のファイルの画像と組を片付けた` の
+  消した量に入る）。
+
 ## 6. 設定とカーネルの値の対応
 
 QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / `sobel` …）、値は `player.setFilterParam(key, v)`、

@@ -430,6 +430,8 @@ struct PendingExpand {
 };
 
 //デコードフレーム
+struct ProcSnapshot;   // src/imageprocess/procsnapshot.h
+
 struct VideoFrame {
     static const int MAX_TILES = kMaxTiles;   // cuda_kernels/tile_layout.h
 
@@ -452,6 +454,9 @@ struct VideoFrame {
     int      packed_delta = 0;
     // 詰めたタイルの解凍がまだ（使う側が変換の前に run する。空なら解凍済み）。decode_ready はそれ以外（取り込み）の完了
     std::shared_ptr<PendingExpand> pending_expand;
+    // デコーダがこのコマを送り出すときの処理パスの値の版（ProcParamsHub::current。3-3）。
+    //   別の GPU でこのコマを処理するときはこの版を使う（1 コマの中で設定が混ざらない）。空 = 付けていない（CPU デコード）
+    std::shared_ptr<const ProcSnapshot> proc;
 
     // --- SRC_YUV_PLANE のとき使用 ---
     //   CPUデコード結果をGPUへ上げただけのプレーンを直接指す（RGBA化しない）

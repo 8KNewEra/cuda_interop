@@ -38,6 +38,13 @@ void ProcParams::readSwitches(const AppSettings& a)
     averagingOn = a.averagingfilterEnabled;
 }
 
+bool ProcParams::switchesMatch(const AppSettings& a) const
+{
+    return toneOn == a.colorEnabled && rgbOn == a.rgbEnabled && curveOn == a.curveEnabled
+        && gaussianOn == a.gaussianfilterEnabled && sobelOn == a.sobelfilterEnabled
+        && averagingOn == a.averagingfilterEnabled;
+}
+
 void ProcParams::update(const AppSettings& a, const FilterTaps& gauss, const FilterTaps& avg)
 {
     readSwitches(a);
