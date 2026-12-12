@@ -9,6 +9,7 @@
 #include "src/qmlui/videoengine.h"
 #include "src/main/renderdebug.h"
 #include "src/main/apicheck.h"
+#include "src/main/vrampolicy.h"
 #include "src/qmlui/d3d11framesync.h"
 
 #include <QDebug>
@@ -18,8 +19,6 @@
 namespace {
 constexpr int kMinSlots = 2;   // 表と裏（以前と同じ）
 constexpr int kMaxSlots = 4;   // 表 ＋ 処理済み 2 ＋ 裏。3 周期分の順番待ちを吸える（360Hz でも 8.3ms）
-// 組を増やすときに残す表示用 GPU のメモリ（全体に対する割合。ドライバ・画面合成・後から確保するものの分）
-constexpr double kVramReserveRatio = 0.10;
 }
 
 // ==============================================================
@@ -34,7 +33,7 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
         cudaGetLastError();
         return kMinSlots;
     }
-    const qint64 avail = qint64(freeB) - qint64(double(totalB) * kVramReserveRatio);
+    const qint64 avail = qint64(freeB) - qint64(vramKeepBytes(totalB));
     const int extra = avail > 0 ? int(avail / bytesPerSlot) : 0;
     const int n = std::clamp(slotsMade_ + extra, kMinSlots, kMaxSlots);
     RENDER_LOG << QString("[VideoEngine] 表示の組: %1 組（最大 %2。1 組 %3 GB、表示用 GPU の空き %4 GB / %5 GB、"

@@ -126,14 +126,15 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
         return;
     }
 
-    // 保存を開始できなかった経路でも必ず screenshot_finished を出す
+    // 保存を開始できなかった経路でも必ず screenshot_finished を出す（理由は screenshotFailed で画面に出す）
     auto abortScreenshot = [this](const QString& why) {
         qWarning().noquote() << "スクリーンショット中止:" << why;
+        emit screenshotFailed(QStringLiteral("error"), tr("画像保存エラー"), tr("画像を保存できませんでした。\n\n%1").arg(why));
         screenshotSaving.store(false);
         emit screenshot_finished();
     };
     if (!frames_.valid() || !screenshot_event) {
-        abortScreenshot("未初期化");
+        abortScreenshot("画像の準備ができていません。");
         return;
     }
 
@@ -146,15 +147,20 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
 
     // 1. 保存する GPU（空きがいちばん多い GPU）と必要な量
     int displayDev = 0;
-    if (!CUDA_OK(cudaGetDevice(&displayDev))) { abortScreenshot("GPU を選べない"); return; }
+    if (!CUDA_OK(cudaGetDevice(&displayDev))) { abortScreenshot("表示用 GPU を取得できませんでした。"); return; }
     double freeB = 0;
     ShotJob job;
     job.dev = pickShotDevice(displayDev, freeB);
     const double need = double(width_) * height_ * srcBpp + (to8 ? double(width_) * height_ * 4 : 0.0)
                       + kEncoderBytes + kShotKeepBytes;
     if (freeB >= 0 && need > freeB) {
-        abortScreenshot(QString("VRAM が足りないので保存できません（必要 約 %1 GB、いちばん空いている GPU %2 の空き %3 GB）")
-                            .arg(need / 1e9, 0, 'f', 1).arg(job.dev).arg(freeB / 1e9, 0, 'f', 1));
+        const QString nums = QString("必要 %1 GB／空き %2 GB（GPU%3。いちばん空いている GPU）")
+                                 .arg(need / 1e9, 0, 'f', 1).arg(freeB / 1e9, 0, 'f', 1).arg(job.dev);
+        qWarning().noquote() << "スクリーンショット中止: VRAM が足りない（" + nums + "）";
+        emit screenshotFailed(QStringLiteral("warning"), tr("VRAM 不足"),
+                              tr("VRAM が不足しているため、画像を保存できません。\n\n%1").arg(nums));
+        screenshotSaving.store(false);
+        emit screenshot_finished();
         return;
     }
 
@@ -166,10 +172,10 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
     if (!ok) {
         job.release();
         CUDA_OK(cudaSetDevice(displayDev));
-        abortScreenshot(QString("GPU %1 に写し先を確保できない（%2）").arg(job.dev).arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError()))));
+        abortScreenshot(QString("GPU%1 に保存用のメモリを確保できませんでした（%2）").arg(job.dev).arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError()))));
         return;
     }
-    if (!CUDA_OK(cudaSetDevice(displayDev))) { abortScreenshot("表示用 GPU に戻せない"); return; }
+    if (!CUDA_OK(cudaSetDevice(displayDev))) { abortScreenshot("表示用 GPU に戻れませんでした。"); return; }
 
     //   全解像度の処理後（上の行が 0 行目）を面ごとにその位置へ写して 1 枚にする（split_image.h）。
     //   面（CUDA の array）からは要素の数で範囲を指定する
@@ -215,7 +221,7 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
         CUDA_OK(cudaSetDevice(job.dev));
         job.release();
         CUDA_OK(cudaSetDevice(displayDev));
-        abortScreenshot(QString("全解像度の画像を GPU %1 へ写せない（%2）").arg(job.dev).arg(why));
+        abortScreenshot(QString("画像を GPU%1 へコピーできませんでした（%2）").arg(job.dev).arg(why));
         return;
     }
     qInfo().noquote() << QString("[screenshot] GPU %1 で保存する（必要 約 %2 GB、空き %3 GB）")
@@ -237,14 +243,19 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame)
     QThreadPool::globalInstance()->start(QRunnable::create(
         [this, job, img, params, savePath]() mutable {
             cudaSetDevice(job.dev);
+            QString err;
             try {
                 gpuimg::Encoder enc(job.dev, kEncoderBand);
                 gpuimg_stats st = enc.save(savePath.toUtf8().constData(), img, params);
                 qDebug() << "screenshot saved:" << savePath << st.seconds << "s";
             } catch (const std::exception& e) {
+                err = QString::fromUtf8(e.what());
                 qWarning() << "screenshot:" << e.what();
             }
             job.release();
+            if (!err.isEmpty())
+                emit screenshotFailed(QStringLiteral("error"), tr("画像保存エラー"),
+                                      tr("画像を保存できませんでした。\n\n%1\n%2").arg(QDir::toNativeSeparators(savePath), err));
             // emit を先に（store(false) の瞬間にデストラクタが進みうる）
             emit screenshot_finished();
             screenshotSaving.store(false);

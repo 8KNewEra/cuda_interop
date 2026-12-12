@@ -75,6 +75,7 @@ SOURCES += \
     $$PWD/src/qmlui/decodesettings.cpp \
     $$PWD/src/videoprocess/xfer_codec.cpp \
     $$PWD/src/qmlui/playercontroller.cpp \
+    $$PWD/src/qmlui/playercontroller_vram.cpp \
     $$PWD/src/qmlui/windowchrome.cpp \
     $$PWD/src/qmlui/encodecontroller.cpp \
     $$PWD/src/qmlui/screenshotsettings.cpp \
@@ -116,6 +117,7 @@ HEADERS += \
     $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/renderdebug.h \
     $$PWD/src/main/apicheck.h \
+    $$PWD/src/main/vrampolicy.h \
     $$PWD/src/main/driverprofile.h \
     $$PWD/src/qmlui/videoengine.h \
     $$PWD/src/qmlui/recentsamples.h \

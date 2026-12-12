@@ -304,6 +304,7 @@ private:
     void    tryFinishPreparing();
 
     void    logMemory(const char* when);     // 診断（RENDER_DEBUG）: [mem] の行
+    // ---- VRAM 不足の扱い（playercontroller_vram.cpp。残し方は vrampolicy.h）----
     QString openVramShortage() const;        // 開いた後の VRAM の残りが足りなければ説明（空 = 足りる）
     // 画像処理の作業用の VRAM 不足: 畳み込み・ソーベルのパスを入れた順の新しい方から切る
     enum class ConvPass { Gaussian, Sobel, Averaging };

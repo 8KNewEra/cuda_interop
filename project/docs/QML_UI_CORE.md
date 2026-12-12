@@ -357,6 +357,7 @@ flowchart LR
 - `PlayerController::alertRequested(level, title, text)` を出すと、MainView が AlertDialog を出す（level は `warning` = 橙・`error` = 赤）。
   出している間に来たものは順番待ちにして、OK（Enter / Esc）で次を出す。出している間は `modalOpen`（ショートカットは止まる）。
 - 以前は QMessageBox（Windows 標準の白いダイアログ）で、アプリの配色と合っていなかった（2026-12-12）。
+  画像保存の失敗（`VideoEngine::screenshotFailed`）もここに出す。
   QML が無い起動時のエラー（`qmlapp.cpp` の初期化失敗・`driverprofile.cpp` のドライバ設定の確認）は QMessageBox のまま。
 
 ## 5. 表示の 10bit（Process/Render Depth）

@@ -136,6 +136,8 @@ bool PlayerController::initialize()
     }
 
     // Queued にする（encode_mode() は start_encode() の途中から呼ばれる）
+    // 画像を保存できなかった（保存は別スレッドでも終わるので Queued）
+    connect(engine_, &VideoEngine::screenshotFailed, this, &PlayerController::alertRequested, Qt::QueuedConnection);
     connect(engine_, &VideoEngine::encode_error, this,
             &PlayerController::encode_error_handler, Qt::QueuedConnection);
     connect(engine_, &VideoEngine::histogramChanged, this, &PlayerController::histogramChanged);
@@ -609,34 +611,6 @@ void PlayerController::setControlsEnabled(bool on)
     if (controls_enabled_ == on) return;
     controls_enabled_ = on;
     emit stateChanged();
-}
-
-// 開いた後（デコーダ・転送・全解像度の画像・組を全部確保した後）の VRAM の残り。
-//   このファイルで使う GPU（表示用 GPU ＋ タイルをデコードする GPU）のどれかで、空きが全体の 1 割を切っていたら説明を返す。
-//   Windows（WDDM）は VRAM が足りなくても確保を失敗させず、メインメモリへ追い出して続けるので、
-//   放っておくと再生中に GUI スレッドがドライバの中で 1 回 0.3〜1.6 秒待たされ続ける（落ちもエラーも出ない）。
-//   NVIDIA の「CUDA - システムメモリ フォールバック ポリシー」を「優先しない」にしても同じだった（D3D11 の確保は WDDM が追い出せるためと思われる）。
-//   実測（2026-12-12、32K 10bit・4×4 タイル、34.4 GB の GPU）: 空き 1.8 GB（5%）で固まる・空き約 6.2 GB（18%）なら再生できる。
-//   1 割は表示の組の数を決めるとき（videoengine_ring.cpp の kVramReserveRatio）と同じ残し方
-QString PlayerController::openVramShortage() const
-{
-    constexpr double kKeepRatio = 0.10;
-    std::vector<int> devs{ g_openglDeviceID };
-    for (int d : VideoInfo.tile_gpu)
-        if (std::find(devs.begin(), devs.end(), d) == devs.end()) devs.push_back(d);
-    QStringList shortList;
-    for (int d : devs) {
-        unsigned long long freeB = 0, totalB = 0;
-        if (!gpuMemoryInfo(d, freeB, totalB) || totalB == 0) continue;   // 測れない GPU は止めない
-        if (double(freeB) >= double(totalB) * kKeepRatio) continue;
-        shortList << QString("GPU%1%2: 空き %3 GB（%4 GB 以上必要）")
-                         .arg(d).arg(d == g_openglDeviceID ? tr("（表示用）") : QString())
-                         .arg(freeB / 1e9, 0, 'f', 1).arg(totalB * kKeepRatio / 1e9, 0, 'f', 1);
-    }
-    if (shortList.isEmpty()) return {};
-    return tr("VRAM が不足しているため、この動画を再生できません。\n\n%1\n\n"
-              "デコード設定で該当 GPU の重みを下げるか、VRAM の多い GPU を使用してください。")
-        .arg(shortList.join("\n"));
 }
 
 // 診断: GPU のメモリ（全 GPU の使用量と、表示側が持っている組）
@@ -1790,52 +1764,6 @@ void PlayerController::setHistVisible(bool on)
     emit displayChanged();
 }
 
-// 畳み込み・ソーベルのパス（ガウシアン・ソーベル・平均化）を入れた順（VRAM が足りないとき新しい方から切る）
-void PlayerController::noteConvPass(ConvPass p, bool on)
-{
-    convOnOrder_.erase(std::remove(convOnOrder_.begin(), convOnOrder_.end(), p), convOnOrder_.end());
-    if (on) convOnOrder_.push_back(p);
-}
-
-// 画像処理の作業用の VRAM が足りない: 今の空きでかけられる数（maxConvPasses）まで、畳み込み・ソーベルのパスを切る。
-//   切るのは後から入れたものから（開いたときから ON のものは並びの後ろ = 平均化 → ソーベル → ガウシアンから）。
-//   補正（画像補正・色補正・トーンカーブ）はバッファを使わないので切らない。まだ足りなければ次のコマでもう一度来る
-void PlayerController::onProcVramShortage(const QString& text, int maxConvPasses)
-{
-    auto isOn = [](ConvPass p) {
-        switch (p) {
-        case ConvPass::Gaussian:  return g_AppSettings.gaussianfilterEnabled;
-        case ConvPass::Sobel:     return g_AppSettings.sobelfilterEnabled;
-        case ConvPass::Averaging: return g_AppSettings.averagingfilterEnabled;
-        }
-        return false;
-    };
-    // 切る順: 入れた順の新しい方から → 入れた順にないもの（並びの後ろから）
-    std::vector<ConvPass> order(convOnOrder_.rbegin(), convOnOrder_.rend());
-    for (ConvPass p : { ConvPass::Averaging, ConvPass::Sobel, ConvPass::Gaussian })
-        if (std::find(order.begin(), order.end(), p) == order.end()) order.push_back(p);
-
-    int onCount = 0;
-    for (ConvPass p : order) onCount += isOn(p) ? 1 : 0;
-    QStringList cut;
-    for (ConvPass p : order) {
-        if (onCount <= maxConvPasses) break;
-        if (!isOn(p)) continue;
-        switch (p) {
-        case ConvPass::Gaussian:  setGaussian(false);  cut << tr("ガウシアン"); break;
-        case ConvPass::Sobel:     setSobel(false);     cut << tr("ソーベル");   break;
-        case ConvPass::Averaging: setAveraging(false); cut << tr("平均化");     break;
-        }
-        --onCount;
-    }
-    qWarning().noquote() << "[VideoEngine] 画像処理の VRAM 不足で切った:" << (cut.isEmpty() ? QString("なし") : cut.join("・"));
-    if (cut.isEmpty()) return;   // 切るものが無い（設定が先に変わった）。次のコマで測り直す
-    emit alertRequested(QStringLiteral("warning"), tr("VRAM 不足"),
-                        tr("VRAM が不足しているため、%1をオフにしました。\n\n%2\n\n"
-                           "同時に使用するには、デコード設定で表示用 GPU の重みを下げてください。")
-                            .arg(cut.join(tr("・")), text));
-}
-
 void PlayerController::setGaussian(bool on)
 {
     noteConvPass(ConvPass::Gaussian, on);
@@ -2209,6 +2137,7 @@ void PlayerController::reopenForDecodeSettings()
 void PlayerController::openScreenshotSettings()
 {
     if (!shotSettings_) return;
+    if (fileOpen() && !controls_enabled_) return;   // 保存中・高精度シーク中は開かない（QML もボタンを無効にしている）
     shotSettings_->setSourceHighBit(engine_ && engine_->highBitDepth());   // 10bit の動画のときだけ 10bit を選べる
     shotSettings_->open();   // QML 側は opened() で画面を出す
 }

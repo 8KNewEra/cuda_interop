@@ -324,11 +324,14 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
   （32K 10bit で写し先だけ 4.25 GB。表示用 GPU に常駐させると再生の余裕を食い、保存の作業領域が取れずに OOM になった）。
 - 保存する GPU: VRAM の空き（NVML）がいちばん多い GPU。候補は表示用 GPU と primary context がもう動いている GPU
   （動いていない GPU に作ると、後でその GPU をデコードに使うときに FFmpeg の primary_ctx が失敗する）。
-  必要な量（写し先 ＋ 8bit の写し先 ＋ `gpuimg::Encoder` の作業 256MB × 7 ＋ 残し 0.5GB）が入らなければ保存しない（ログに理由）。
+  必要な量（写し先 ＋ 8bit の写し先 ＋ `gpuimg::Encoder` の作業 256MB × 7 ＋ 残し 0.5GB）が入らなければ保存しない。
 - 全解像度の処理後を面ごとにその GPU の写し先へ `cudaMemcpy3DPeerAsync`（変換のストリーム。次のコマが処理後を書き換える前。
   圧縮はしない）→ 保存のストリームが写しの終わりを待つ → 10bit で 8bit 保存なら写し先を texture にして `rgba16_to_rgba8_tex`
   → スレッドプールでその GPU の `gpuimg::Encoder(dev, 256MB)` で `save`（上の行から並ぶので反転しない）→ 全部放す。
   保存中に次の要求が来たら見送る（`screenshotSaving`）。終わったら `screenshot_finished`。
+- 保存できなかったとき（VRAM 不足・確保やコピーの失敗・書き出しの失敗）は `screenshotFailed(level, title, text)` を出し、
+  `PlayerController` が AlertDialog で知らせる（以前はログだけで、保存できたように見えていた。2026-12-12）。
+- 保存中は操作パネルの「保存」と「保存先・形式」のボタンを無効にする（`controlsEnabled`）。
 - 形式: PNG / TIFF / JPEG / BMP（`ScreenshotSettings`、ini `[Screenshot]`）。
   - 10bit 経路の PNG / TIFF は `screenshot_depth = "16"` なら RGBA16 のまま 16bit で保存（`gpuimg::Image::rgba16`）。
   - それ以外（JPEG / BMP、8bit を選んだ PNG / TIFF）は `rgba16_to_rgba8_tex` で 8bit に四捨五入（`screenshot_dither` でディザ）。

@@ -5,6 +5,7 @@
 // ==============================================================
 #include "src/imageprocess/cuda_imageprocess.h"
 #include "src/main/apicheck.h"
+#include "src/main/vrampolicy.h"
 
 #include <QDebug>
 #include <algorithm>
@@ -73,13 +74,9 @@ bool CUDA_ImageProcess::proc_is_identity(const ProcParams& p)
 }
 
 // 要るバッファ bufs 枚のうち、これから確保する missing 枚が、表示用 GPU の空きに収まるか（確保の前に測る）。
-//   空きから「全体の 1 割」を残せなければ確保しない（procShortage_ に説明）。
-//   Windows（WDDM）は VRAM が足りなくても確保を失敗させず、メインメモリへ追い出して続けるので、確保してからでは遅い。
-//   実測（2026-12-12、32K 10bit・1-5-5-5、34.4 GB の GPU）: 空き 6.4 GB で 1 枚 4.25 GB × 2 を確保すると、
-//   再生中に GUI スレッドが 1 回 3 秒止まるまで遅くなった。1 割は PlayerController::openVramShortage と同じ残し方
+//   空きから全体の kVramKeepRatio を残せなければ確保しない（procShortage_ に説明）。確保してからでは遅い（vrampolicy.h）
 bool CUDA_ImageProcess::proc_check_vram(int bufs, int missing, int w, int h, bool rgba16)
 {
-    constexpr double kKeepRatio = 0.10;
     procShortage_.clear();
     procFitBufs_ = kProcBufs;
     if (missing <= 0) return true;
@@ -87,13 +84,13 @@ bool CUDA_ImageProcess::proc_check_vram(int bufs, int missing, int w, int h, boo
     if (cudaMemGetInfo(&freeB, &totalB) != cudaSuccess || totalB == 0) { cudaGetLastError(); return true; }   // 測れなければ止めない
     const double one   = double(w) * (rgba16 ? 8 : 4) * double(h);
     const double need  = double(missing) * one;
-    const double avail = double(freeB) - double(totalB) * kKeepRatio;
+    const double avail = double(freeB) - vramKeepBytes(totalB);
     if (need <= avail) return true;
     // 持てる数 = 今あるもの（作り直さない分）＋ 空きに入る分
     procFitBufs_ = std::min(kProcBufs, (bufs - missing) + (avail > 0 ? int(avail / one) : 0));
     // 表示用の 1 行（必要 = 作業用 ＋ 残す分）
     procShortage_ = QString("必要 %1 GB／空き %2 GB（GPU 全体 %3 GB）")
-                        .arg((need + double(totalB) * kKeepRatio) / 1e9, 0, 'f', 1)
+                        .arg((need + vramKeepBytes(totalB)) / 1e9, 0, 'f', 1)
                         .arg(freeB / 1e9, 0, 'f', 1).arg(totalB / 1e9, 0, 'f', 1);
     return false;
 }

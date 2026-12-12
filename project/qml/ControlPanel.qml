@@ -447,7 +447,7 @@ Rectangle {
                         IconButton {
                             implicitWidth: 36; implicitHeight: 34
                             iconSize: 16
-                            enabled: player.ready
+                            enabled: player.ready && (!player.fileOpen || player.controlsEnabled)   // 保存中は触れない
                             paths: ["M3 7h6l2 2h10v10H3z"]
                             tip: "スクリーンショットの保存先・形式"
                             onClicked: player.openScreenshotSettings()

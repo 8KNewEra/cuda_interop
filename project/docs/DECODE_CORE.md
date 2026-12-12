@@ -67,6 +67,8 @@ classDiagram
 | ファイル | 役割 |
 |---|---|
 | `src/qmlui/playercontroller.cpp` | デコーダの選択（`start_decode_thread`）、`decode_view` で VideoEngine へ |
+| `src/qmlui/playercontroller_vram.cpp` | VRAM 不足の扱い（開いた後の空きの確認 3.8・画像処理の作業用が足りないときに切る） |
+| `src/main/vrampolicy.h` | VRAM の残し方（全体の 1 割。表示の組・開くとき・画像処理で共通）と、その理由の実測 |
 | `src/videoprocess/decode_thread.*` | 基底。ループ（`processFrame`）、ハンドシェイク、先行、シーク、フレーム番号と pts、エンコード用の音声 |
 | `src/videoprocess/nvgpudecode.*` | NVDEC（`*_cuvid`）。1 タイル / マルチタイル、タイル間の pts 整列、マルチ GPU の転送 |
 | `src/videoprocess/cpudecode.*` | CPU デコード（MP4 で NVDEC に入らないもの） |

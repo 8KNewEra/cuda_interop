@@ -243,6 +243,8 @@ signals:
     void encode_finished();
     void encode_error(QString error);
     void screenshot_finished();
+    // 画像を保存できなかった（screenshot_finished の前に出す）。level = "warning"（VRAM 不足）/ "error"
+    void screenshotFailed(QString level, QString title, QString text);
     // VRAM の空きが足りず画像処理をかけられない（処理前を出している）。処理の設定が変わるまで 1 回だけ。
     //   maxConvPasses = 今の空きでかけられる畳み込み・ソーベルのパスの数（ガウシアン・ソーベル・平均化の ON の数の上限）
     void procVramShortage(QString text, int maxConvPasses);

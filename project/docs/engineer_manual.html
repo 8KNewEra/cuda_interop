@@ -169,6 +169,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <li><code>playercontroller.cpp</code>: 上から「構築 → ファイルを開く・閉じる → 後始末 → 準備 → コマの受け取りと表示 → 表示のペース → 表示の間隔 → デコードの上限 → 再生操作 → …」の順に並んでいる。</li>
 <li><code>videoengine.cpp</code>: 「初期化 → upload → FBO_Rendering → 拍と描画 → 描画の前後と計測 → 画面に出たコマ → 各ツール」。</li>
 <li><code>videoengine_ring.cpp</code>: 「組を作る → コマごとの受け渡し → 後始末」。</li>
+<li><code>playercontroller_vram.cpp</code>: VRAM 不足の扱い（開いた後の空きの確認、画像処理の作業用が足りないときに切る）。残し方は <code>src/main/vrampolicy.h</code>。</li>
 <li><code>presenthost.cpp</code>: 1 枚を描いて Present するまで。</li>
 </ol>
 </section>
