@@ -468,7 +468,7 @@ decode_thread::processFrame
 表示用 GPU xfer_stream_
   (local_ev_ と encEnd と consumed[ringNo] を待つ) → xfer_fetch（ヘッダと見込み分は DMA、超過分はカーネル）
   ─┬ 詰めたまま GUI へ（QML 版の通常）: 取り込み先[ringNo] まで。→ h2d_ev_[s] → decode_ready
-   │   解凍は engine の変換ストリームで upload のとき（8.5.3）: decode_ready 待ち → nvCOMP 解凍（展開先[ringNo]）→ 変換
+   │   解凍は engine の変換ストリームで upload のとき（8.5.3）: decode_ready 待ち → nvCOMP 解凍（展開先。1 面）→ 変換
    └ それ以外: nvCOMP 解凍 → xfer_inv（差分を戻して r_y/r_uv[ringNo]）→ h2d_ev_[s] → decode_ready
 ```
 
@@ -484,7 +484,7 @@ decode_thread::processFrame
   既定ストリームに積まないので cuvid の出力コピーも待たせない。
 - 初期化に失敗したらそのファイルの間は圧縮なし（5.1）に戻る。
 - **詰めたまま GUI に渡す**（1 行が 16 バイトの倍数・高さ偶数）: 表示用 GPU では展開だけして差分は戻さず、
-  `VideoFrame::tile_packed` を立てて展開先（`XferCodec` がリングの段数ぶん持つ）を `d_y / d_uv` に載せる。
+  `VideoFrame::tile_packed` を立てて展開先（`XferCodec` が 1 面持つ）を `d_y / d_uv` に載せる。
   GUI の変換カーネルが差分を戻しながら RGBA にする（8.6 の「変換」）。差分戻しの書き出しと読み直し（16K 10bit で 1 フレーム約 0.6GB）が無くなる。
   10bit が表示用 GPU のメモリ帯域で頭打ちだったため入れた（8bit も同じ経路に揃えている）。
   詰めたまま渡すタイルは転送先リング `r_y / r_uv` を確保しない。条件を満たさないときは `xfer_inv` で戻して `r_y / r_uv` へ。
@@ -497,11 +497,15 @@ decode_thread::processFrame
 - デコーダは取り込み（`XferCodec::fetch`。メインメモリの枠 s → 表示用 GPU の取り込み先[ringNo]）までを行い、コマに
   `VideoFrame::pending_expand`（`RingExpand`。`XferCodec` を共有で持つ）を付けて送る。`decode_ready` は取り込みの完了。
 - engine は upload で、変換ストリームが `decode_ready` を待った後、変換の直前に `pending_expand->run`（`XferCodec::expand`。
-  取り込み先[ringNo] → 展開先[ringNo]）。解凍するのは表示に出すコマだけ、時刻は Present の直後（`vblankDrawIssued` の後の upload）だけ。
+  取り込み先[ringNo] → 展開先）。解凍するのは表示に出すコマだけ、時刻は Present の直後（`vblankDrawIssued` の後の upload）だけ。
   解凍の時間は 1 コマの GPU の仕事（`gpuWorkMs`）に入り、表示の間隔の決め方にも入る。
 - 取り込み先・チャンク表・ヘッダはリングの段数ぶん持つ（解凍が upload まで遅れるため。16K・別 GPU 3 枚で約 1.2GB）。
   デコーダが次にその段へ取り込む前に `consumed`（engine が変換の後に記録 = 解凍の後）を GPU 側で待つ（`wait_slot_consumed`）。
   出さずに捨てたコマは解凍しないので待つものも無い。メインメモリの枠は取り込みで空くので 3 段のまま。
+- 展開先（解凍した詰めた並び）は 1 面だけ持つ。解凍とそれを読む変換は engine の変換ストリームに順に積むので、
+  次のコマの解凍は前のコマの変換が読み終えた後になる（同じコマを upload し直すときも、そのたびに解凍し直す）。
+  以前はリングの段数ぶん持っていて、32K 10bit・別 GPU のタイル 12 本（1-5-5-5）で約 8GB 余分だった（2026-12-12）。
+  ★ 展開先を変換ストリーム以外で読む処理を足すときは、展開先を分けるか、その処理も同じストリームに積むこと。
 - 経緯（2026-11-29）: 以前はデコーダが送ったコマを全部 xfer_stream_ で解凍していた。240Hz・16K の 4 倍速（2 vblank ごと）で、
   出すのは 120 コマ/秒なのに解凍は 170〜220 回/秒。時刻も vblank と無関係で、解凍と次のコマの変換が描画・画面合成の時間帯に
   重なると、描画が GPU で約 2ms 待たされて vblank に遅れた（Present ごとの記録 `render_present.csv`。RENDER_CORE.md 9.1）。
@@ -540,7 +544,7 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 
 ### 8.7 同期とバッファの関係（壊さないための条件）
 
-- `hw_frames` / `r_y` / `r_uv` / 詰めたまま渡す展開先のリング（8 段。`ringNo` で同じ段を使う）: 同時に使うのは GUI の未受け取り ≦ 3（先行の上限）＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）
+- `hw_frames` / `r_y` / `r_uv` / 詰めたまま渡す取り込み先のリング（8 段。`ringNo` で同じ段を使う）: 同時に使うのは GUI の未受け取り ≦ 3（先行の上限）＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）
   ＋ デコード中 1 = 6。先行の上限を上げるならリングも増やす。超えるとログに `RING OVERRUN`（防ぐ仕組みは無い）。
 - メインメモリの枠（`kStage` = 3）: 再利用は前回の取り込み完了（`h2d_ev_[s]`）を待つ（圧縮なしは別 GPU の既定ストリーム、
   圧縮ありは組のストリームで待つ）。

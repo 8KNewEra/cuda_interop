@@ -520,8 +520,9 @@ void nvgpudecode::mark_expand_start()
 
 // 詰めたまま渡すコマの解凍（VideoFrame::pending_expand）。engine が upload で変換ストリームに積む。
 //   XferCodec は共有で持つ（デコーダが片付けても、このコマが残っていれば解凍できる）。
-//   取り込み先・展開先はリングの ring 段: デコーダが次にこの段へ取り込む前に、engine がこの段を読み終えた印（consumed。
-//   変換の後に記録する = 解凍の後）を GPU 側で待つ（wait_slot_consumed）ので、解凍の前に上書きされない
+//   取り込み先はリングの ring 段: デコーダが次にこの段へ取り込む前に、engine がこの段を読み終えた印（consumed。
+//   変換の後に記録する = 解凍の後）を GPU 側で待つ（wait_slot_consumed）ので、解凍の前に上書きされない。
+//   展開先は 1 面（XferCodec）: 解凍と変換を同じ変換ストリームに積むので、次のコマの解凍は前のコマの変換の後になる
 struct RingExpand : PendingExpand {
     std::vector<std::shared_ptr<XferCodec>> codecs;
     int ring = 0;
@@ -675,12 +676,12 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
             //   docs/DECODE_CORE.md 8.5.3）
             ok = ok && c.fetch(s, ringNo, xfer_stream_);
             pending->codecs.push_back(codecs_[g]);
-            // Frame のタイルを展開先（リングの ringNo 段）に向ける
+            // Frame のタイルを展開先（1 面。解凍は upload で変換の直前）に向ける
             for (size_t k = 0; k < idx.size(); k++) {
                 const int i = idx[k];
-                Frame.d_y[i]         = c.packedPlane(ringNo, int(2 * k));
+                Frame.d_y[i]         = c.packedPlane(int(2 * k));
                 Frame.y_pitch[i]     = c.planeRowBytes(int(2 * k));
-                Frame.d_uv[i]        = c.packedPlane(ringNo, int(2 * k + 1));
+                Frame.d_uv[i]        = c.packedPlane(int(2 * k + 1));
                 Frame.uv_pitch[i]    = c.planeRowBytes(int(2 * k + 1));
                 Frame.tile_packed[i] = 1;
             }

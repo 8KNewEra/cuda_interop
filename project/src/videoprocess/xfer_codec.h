@@ -47,7 +47,7 @@ public:
     ~XferCodec() { release(); }
 
     // tileW / tileH: 受け持つタイルの大きさ（タイル順）、bps: 1 = NV12、2 = P010、nStage: メインメモリの枠数
-    //   ringSize > 0 なら詰めたまま渡す（差分は GUI の変換カーネルが戻す）。展開先をリングの段数ぶん持つ
+    //   ringSize > 0 なら詰めたまま渡す（差分は GUI の変換カーネルが戻す）。取り込み先をリングの段数ぶん持つ（展開先は 1 面）
     bool init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
               const std::vector<int>& tileW, const std::vector<int>& tileH, int nStage, int ringSize = 0);
     void release();
@@ -73,17 +73,18 @@ public:
 
     // dst のストリーム st で枠 s を展開する（st には先に compressedEvent(s) を待たせる。デコード・エンコード共通）
     //   普段は差分を戻して dst へ（デコード: 表示用 GPU のリング、エンコード: 別 GPU の NVENC 入力フレーム）。
-    //   詰めたまま渡すとき（デコードだけ）は展開先リングの ring 段へ展開するだけ（packedPlane で読む）
+    //   詰めたまま渡すとき（デコードだけ）は取り込み先の ring 段から展開先へ展開するだけ（packedPlane で読む）
     bool decompress(int s, int ring, cudaStream_t st, const std::vector<Dst>& dst);
     // 詰めたまま渡すときだけ: 取り込みと解凍を分けて行う
     //   fetch: 枠 s（メインメモリ）を dst のリングの ring 段の取り込み先へ（st には先に compressedEvent(s) を待たせる）。
     //     これで枠 s は空く。解凍はしない
-    //   expand: ring 段の取り込み先を解凍して展開先リングの ring 段へ（packedPlane で読む）。fetch の後に st で（GUI の変換ストリーム）。
+    //   expand: ring 段の取り込み先を解凍して展開先（1 面）へ（packedPlane で読む）。fetch の後に st で（GUI の変換ストリーム）。
+    //     展開先は 1 面なので、解凍と、それを読む変換は同じストリームで順に積むこと（次の解凍が前のコマの変換の後になる）。
     //     どのスレッドから呼んでもよいが、expand 同士は同時に呼ばない（作業領域と Bitcomp のプランを共有する）
     bool fetch(int s, int ring, cudaStream_t st);
     bool expand(int ring, cudaStream_t st);
     bool     packed() const { return ringSize_ > 0; }
-    uint8_t* packedPlane(int ring, int plane) const { return dTight_[ring] + planes_[plane].off; }   // plane: タイル t の Y = 2t、UV = 2t+1
+    uint8_t* packedPlane(int plane) const { return dTight_ + planes_[plane].off; }   // plane: タイル t の Y = 2t、UV = 2t+1
     size_t   planeRowBytes(int plane) const { return size_t(planes_[plane].elems) * size_t(bps_); }
 
     // 枠 s の前回の計測（終わっていれば true。待たない）
@@ -143,8 +144,8 @@ private:
     std::vector<void**>    dCompPtrs_;
     std::vector<size_t*>   dCompBytes_;
     std::vector<uint64_t*> dHdr_;
-    std::vector<uint8_t*> dTight_;   // 展開した詰めた並び（普段は 1 面、詰めたまま渡すときはリングの段数）
-    std::vector<void**>   dOutPtrs_; // その展開先のチャンク表
+    uint8_t* dTight_ = nullptr;      // 展開した詰めた並び（1 面）
+    void**   dOutPtrs_ = nullptr;    // その展開先のチャンク表
     size_t* dOutBufBytes_ = nullptr; size_t* dOutBytes_ = nullptr;
     int*      dStatus_ = nullptr;
     void*     dTemp_ = nullptr;      size_t  dTempBytes_ = 0;
