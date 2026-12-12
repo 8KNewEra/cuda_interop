@@ -223,13 +223,17 @@ bool VideoEngine::syncFront()
         while (pick >= 0 && !done(ready_[size_t(pick)])) --pick;
         // 出してよいのに処理が終わっていないコマ（pick より新しい分）: この sync は見送った（処理の遅れ。classifyMiss）
         for (int i = pick + 1; i <= eligible; ++i) ready_[size_t(i)].heldNotReady = true;
+        // 見送ったコマがあれば、拍がないとき（一時停止中）は自分で見直しを頼む（拍があれば次の拍で見直す）。
+        //   古いコマを出したときも頼む。頼まないと、見送った新しいコマは次に何か描くまで処理済みに残り、
+        //   一時停止中の画面が 1 回分ずつ古いまま進む（2026-12-12: 画像処理が重いとき、タイル境界チェックを切っても強調が残り、
+        //   コマ送りで絵が変わらなかった）
+        if (pick < eligible && !heartbeat_) {
+            QMetaObject::invokeMethod(this, [this] {
+                QTimer::singleShot(1, this, [this] { if (!ready_.empty()) kickPresent(); });
+            }, Qt::QueuedConnection);
+        }
         if (pick < 0) {
             notReadyHolds_.fetch_add(1);
-            if (!heartbeat_) {   // 拍がないときは自分で描き直しを頼む（拍があれば次の拍で見直す）
-                QMetaObject::invokeMethod(this, [this] {
-                    QTimer::singleShot(1, this, [this] { if (!ready_.empty()) kickPresent(); });
-                }, Qt::QueuedConnection);
-            }
             return false;
         }
     }

@@ -867,6 +867,13 @@ void VideoEngine::setHeartbeat(bool on)
         deferredUpdate_ = false;
         presentWindow_->requestUpdate();   // 止めていた UI の更新を描く
     }
+    // 表示のペースの外（一時停止など）では、出す時刻・sync の回数の予定は使わない。予定を待つ処理済みのコマを残すと、
+    //   拍の止まった後は誰も拾わず、画面は 1 つ前のコマのまま（ラベルは新しいコマ）になり、次に何か描き直したときに
+    //   初めて出て絵が動いて見える（2026-12-12: 一時停止してから表示ツール・画像処理を切り替えると映像が一瞬動いた）
+    if (!on && !ready_.empty()) {
+        for (ReadyFrame& r : ready_) { r.releaseAtNs = 0; r.releaseAtGen = 0; }
+        QTimer::singleShot(0, this, [this] { if (!ready_.empty()) kickPresent(); });
+    }
 }
 
 // vblank の拍（VblankClock のスレッドから届く）。sync の回数を vblank の回数で数え、描くのは要る vblank だけ
