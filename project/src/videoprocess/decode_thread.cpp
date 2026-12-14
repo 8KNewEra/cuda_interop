@@ -755,7 +755,8 @@ void decode_thread::processFrame() {
         if(decode_state==STATE_DECODE_READY){
             decode_state=STATE_DECODING;
 
-            // ★ この経路は画像を書き換えないので slot は進めない
+            // ★ この経路は画像を書き換えないので slot は進めない（処理の設定が変わっていれば、同じ段を処理し直す）
+            refresh_paused_frame();
             ++inflight_frames;   // GUI が受け取ると receve_decode_flag で減る（先行の枚数の勘定を合わせる）
             emit send_decode_image(Frame,true,video_reverse_flag);
             decode_state=STATE_WAIT_DECODE_FLAG;

@@ -226,5 +226,8 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
         if (!ok) return false;
         in = out;
     }
+    // 診断: CUDA_VIEWER_PROC_BURN=回数 で、画像を変えない重い計算を足す（表示用 GPU だけ / 各 GPU で処理 の比べ）
+    static const int burn = std::max(0, qEnvironmentVariableIntValue("CUDA_VIEWER_PROC_BURN"));
+    if (burn > 0 && !proc_burn(dst, w, h, rgba16, burn, s)) return false;
     return true;
 }

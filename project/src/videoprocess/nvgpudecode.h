@@ -188,13 +188,18 @@ private:
     std::unique_ptr<TileSplitProc> split_;
     bool splitTried_ = false;               // 開いてから 1 度だけ用意を試す（失敗したら使わない）
     void run_split(int ringSlot);           // Frame.proc の版で処理して Frame.split_* を付ける（使わないときは空のまま）
+    // リングの段 ringNo のタイルを Frame に載せ、処理・補正前の受け渡し・decode_ready・consumed（nvgpudecode.cpp）
+    enum SlotResult { SlotOk, SlotXferFailed, SlotFatal };
+    SlotResult stage_slot();
+    void refresh_paused_frame() override;   // 一時停止中: 最後のコマを今の版で処理し直す
+    int lastSlot_ = -1;                     // 最後に送ったコマの段
 
     // ---- 性能 HUD: デコード（待ち）の内訳（get_multidecode_image 1 回分の CPU 実時間 ms）----
     //   cuvid は avcodec_send_packet の中でパース〜出力コピーまで進むので、待ちはほぼ send に出る
     struct DecodeProf {
-        double read = 0, xfer = 0;
+        double read = 0, xfer = 0, split = 0;   // split = 各 GPU で処理する仕事を積む（run_split）
         std::map<int, double> send, recv;   // GPU 番号 → ms
-        void clear() { read = xfer = 0; send.clear(); recv.clear(); }
+        void clear() { read = xfer = split = 0; send.clear(); recv.clear(); }
     };
     DecodeProf prof_;
     int tileGpu(int i) const { return (vd[i].gpu >= 0) ? vd[i].gpu : g_openglDeviceID; }

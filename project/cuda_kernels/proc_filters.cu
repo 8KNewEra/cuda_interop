@@ -269,6 +269,21 @@ __device__ __forceinline__ void copyBody(const Image& src, const Image& dst, int
     storeRaw(dst, x, y, loadRaw<P>(src, x, y));
 }
 
+// ---- 計算だけの重い処理（診断。CUDA_VIEWER_PROC_BURN=回数）----
+//   画素ごとに iters 回の積和をして、画像は変えない（起きない条件のときだけ書く）。縁も要らない。
+//   重い処理を足したときの速さ（表示用 GPU だけ / 各 GPU で処理）を見積もるため
+template <typename P>
+__device__ __forceinline__ void burnBody(const Image& img, int w, int h, int iters)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= w || y >= h) return;
+    const P v = loadRaw<P>(img, x, y);
+    float a = float(v.x) + 1.0f, b = float(v.y) + 1.0f;
+    for (int i = 0; i < iters; ++i) { a = fmaf(a, 0.999991f, b * 1e-6f); b = fmaf(b, 0.999993f, a * 1e-6f); }
+    if (a == -1.0f && b == -1.0f) storeRaw(img, x, y, v);   // 起きない（積和を消されないため）
+}
+
 // ---- 比べる（3-3b の確かめる経路。CUDA_VIEWER_PROC_SPLIT=2）----
 //   out[0] = 違う画素の数、out[1] = R/G/B の差の最大、out[2] / out[3] = 違う画素の 1 つ（x, y）
 template <typename P>
@@ -318,6 +333,8 @@ proc_sobel_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, 
 { procgpu::sobelBody<P>(src, dst, w, h, a, usePre, pre); }                                                                \
 extern "C" __global__ void proc_copy_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h)                 \
 { procgpu::copyBody<P>(src, dst, w, h); }                                                                                 \
+extern "C" __global__ void proc_burn_##SUF##_kernel(procgpu::Image img, int w, int h, int iters)                         \
+{ procgpu::burnBody<P>(img, w, h, iters); }                                                                               \
 extern "C" __global__ void proc_compare_##SUF##_kernel(procgpu::Image a, procgpu::Image b, int w, int h, unsigned int* out)  \
 { procgpu::compareBody<P>(a, b, w, h, out); }
 

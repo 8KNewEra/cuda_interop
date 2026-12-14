@@ -153,6 +153,7 @@ private:
                     const procgpu::SobelArgs& a, const procgpu::ColorArgs* pre, cudaStream_t stream);
     // src をそのまま dst へ写す（ON のパスが無いとき。ふつうは呼ぶ側が処理後を作らず処理前を使う）
     bool proc_copy(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, cudaStream_t stream);
+    bool proc_burn(const procgpu::Image& img, int w, int h, bool rgba16, int iters, cudaStream_t stream);   // 診断
 
     // ---- 処理パスの並びとバッファ（cuda_imageprocess_filters.cpp）----
     struct ProcBuf { void* ptr = nullptr; size_t pitch = 0; };

@@ -1820,6 +1820,7 @@ void PlayerController::setEyedropper(bool on)
     if (g_AppSettings.eyedropperEnabled == on) return;
     g_AppSettings.eyedropperEnabled = on;
     if (!on && engine_) engine_->setPickRequest(-1, -1);   // 毎フレームの読み取りを止める
+    if (engine_) engine_->syncNeedInput();   // スポイトは補正前も読むので、デコーダに送ってもらう
     emit filterChanged();
     emit pickChanged();
 }

@@ -105,6 +105,7 @@ public:
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
+    void syncNeedInput();   // 補正前が要るか（比較表示・スポイト）をデコーダへ（ProcParamsHub::needInput）
     QVariantMap pickResult();
     QVariantMap lastPick() const { return pickX_ < 0 ? QVariantMap() : pickResult_; }
     bool    histValid()       const { return hist_valid_; }
@@ -271,11 +272,16 @@ private:
     quint64 procStaleFrames_ = 0;         // 計測: デコーダが付けた版と表示で使った版が違うコマの数（3-3b の設計用）
     // 処理パスをかける（処理後を決める: procIsInput_）。f = upload したコマ（各 GPU で処理した結果があれば使う。rerender は null）
     bool process(const VideoFrame* f);
-    bool copySplitResult(const VideoFrame& f);   // 各 GPU で処理した結果 → 全解像度の処理後（IMG_PROCESS_CORE.md 5.7）
+    bool copySplitResult(const VideoFrame& f);   // 各 GPU で処理して送った結果 → 全解像度の処理後（IMG_PROCESS_CORE.md 5.9）
+    bool    inputValid_ = true;      // 全解像度の入力が今のコマのもの（補正前を送らないコマ = VideoFrame::no_input で false）
+    quint64 renderedSplit_ = 0;      // 最後に戻した各 GPU の結果（SplitResult::serial）
     quint64 splitUsed_ = 0, splitStale_ = 0;     // 計測: 各 GPU の結果を使ったコマ・版が違って表示用 GPU で処理したコマ
     // CUDA_VIEWER_PROC_SPLIT=2: 表示用 GPU でも処理して、各 GPU の結果と 1 画素ずつ比べる（表示は表示用 GPU の結果）
     void verifySplit(const VideoFrame& f);
     unsigned int* d_cmp_ = nullptr;
+    procgpu::Image cmpImg_;                      // 各 GPU の結果を戻す先（=2 のときだけ。全解像度の線形バッファ）
+    int  cmpImgW_ = 0, cmpImgH_ = 0;
+    bool cmpImg16_ = false;
     quint64 cmpFrames_ = 0, cmpDiffFrames_ = 0;
     unsigned int cmpMax_ = 0;
     bool procShortNotified_ = false;      // procVramShortage を出した（設定が変わるか、かけられたら戻す）
@@ -401,6 +407,7 @@ private:
     bool   histRendered_ = false;   // 最後に描いたコマでヒストグラムを集計したか（一時停止中に ON にしたら描き直す）
     // 一時停止中の再描画が要るか: 別のコマ・処理の設定や係数の変更・画像保存の要求・ヒストグラムの ON/OFF
     bool   rerenderNeeded(const VideoFrame& Frame) const;
+    bool   newFrameData(const VideoFrame& Frame) const;   // 送り直されたコマに新しい split・補正前がある
 
     // ---- CUDA ----
     CUDA_ImageProcess* CUDA_IMG_Proc = nullptr;

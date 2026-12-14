@@ -1,4 +1,5 @@
 #include "src/videoprocess/xfer_codec.h"
+#include "src/main/gpuspan.h"
 
 #include <QDebug>
 #include <algorithm>
@@ -96,6 +97,30 @@ bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
         off = align16(off + size_t(uw) * (h / 2) * bps);
     }
     total_ = off;
+    return initBuffers();
+}
+
+// 処理後の RGB（3-4。TileSplitProc）: タイルごとに G・R−G・B−G ＋ 左との差の 3 面（xfer_rgb_pack が書く）を 1 つの面として並べる。
+//   詰めたまま渡す（解凍は engine の upload で、展開先からタイルごとに xfer_rgb_unpack で戻す）。前処理（xfer_fwd）は使わない
+bool XferCodec::initRgb(int srcGpu, int dstGpu, Algo algo, int bps,
+                        const std::vector<int>& tileW, const std::vector<int>& tileH, int nStage, int ringSize)
+{
+    release();
+    src_ = srcGpu; dst_ = dstGpu; algo_ = algo; delta_ = true; bps_ = bps; nStage_ = nStage; ringSize_ = ringSize;
+    if (algo == None || ringSize <= 0 || tileW.empty() || tileW.size() != tileH.size()) return false;
+    planes_.clear();
+    size_t off = 0;
+    for (size_t t = 0; t < tileW.size(); t++) {
+        planes_.push_back({ off, tileW[t], 3 * tileH[t], 1 });
+        off = align16(off + size_t(tileW[t]) * 3 * tileH[t] * bps);
+    }
+    total_ = off;
+    return initBuffers();
+}
+
+// 作業領域・メインメモリの枠・取り込み先・展開先を用意する（planes_ と total_ は呼ぶ側が決めておく）
+bool XferCodec::initBuffers()
+{
     n_ = int((total_ + chunk_ - 1) / chunk_);
 
     // 1 チャンクの圧縮後の最大、作業領域
@@ -174,9 +199,13 @@ bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
     chk(cudaHostAlloc((void**)&hFlag_, sizeof(int) * 2, cudaHostAllocPortable | cudaHostAllocMapped));
     if (hFlag_) { hFlag_[0] = 0; hFlag_[1] = 0; }
     hHdr_.assign(nStage_, nullptr); hData_.assign(nStage_, nullptr);
+    //   送る側と受ける側が同じ GPU（3-4 の表示用 GPU のタイル）なら、データの枠はその GPU のメモリに置く
+    //   （メインメモリを往復しない。ヘッダは CPU が大きさを読むのでメインメモリのまま）
+    localStage_ = (src_ == dst_);
     for (int s = 0; s < nStage_; s++) {
         chk(cudaHostAlloc((void**)&hHdr_[s], sizeof(uint64_t) * (2 + 2 * size_t(n_)), cudaHostAllocPortable | cudaHostAllocMapped));
-        chk(cudaHostAlloc((void**)&hData_[s], maxComp_ * n_, cudaHostAllocPortable | cudaHostAllocMapped));
+        if (localStage_) chk(cudaMalloc((void**)&hData_[s], maxComp_ * n_));
+        else             chk(cudaHostAlloc((void**)&hData_[s], maxComp_ * n_, cudaHostAllocPortable | cudaHostAllocMapped));
     }
 
     // ---- 受ける側の GPU（dst_。デコード: 表示用 GPU、エンコード: 別 GPU）----
@@ -279,6 +308,8 @@ bool XferCodec::compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inp
         ck(cudaStreamWaitEvent(k.stream, k.ready, 0));
     }
     cudaStream_t cs = k.stream;
+    const long long id = ++seq_;
+    void* spCmp = GpuSpan::begin(cs, (tag_ + "_cmp").c_str(), src_, id);   // 診断（RENDER_DEBUG）
     ck(cudaEventRecord(encBeg_[s], cs));
     for (size_t t = 0; src && t < src->size(); t++) {
         const Src& f = (*src)[t];
@@ -311,13 +342,16 @@ bool XferCodec::compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inp
     if (st == nvcompSuccess && algo_ != Bitcomp)
         ck(xfer_status(k.statuses, n_, nullptr, nullptr, &hFlag_[0], cs));
     ck(cudaEventRecord(cmpEnd_[s], cs));
+    GpuSpan::end(cs, spCmp);
     // メインメモリの枠 s を受ける側の GPU が読み終えるまで待ってから書く
     if (stageFree) ck(cudaStreamWaitEvent(cs, stageFree, 0));
+    void* spSend = GpuSpan::begin(cs, (tag_ + "_send").c_str(), src_, id);
     ck(cudaEventRecord(sendBeg_[s], cs));
     ok = ok && st == nvcompSuccess
             && xfer_pack(k.slotPtrs, k.compBytes, n_, k.hdr, hHdr_[s], hData_[s], cs) == cudaSuccess;
     // 終わりの印は失敗しても記録する（待つ側が止まらないように）
     ck(cudaEventRecord(encEnd_[s], cs));
+    GpuSpan::end(cs, spSend);
     ck(cudaEventRecord(k.done, cs));
     k.used = true;
     used_[s] = true;
@@ -378,11 +412,13 @@ bool XferCodec::fetchImpl(int s, int o, cudaStream_t st)
     auto ck = [&](cudaError_t e) { if (e != cudaSuccess) ok = false; };
     ck(cudaSetDevice(dst_));
     ck(cudaEventRecord(decBeg_[s], st));
+    void* sp = GpuSpan::begin(st, (tag_ + "_fetch").c_str(), src_, s);   // 診断（RENDER_DEBUG）
     const size_t cap = maxComp_ * size_t(n_);
     const size_t est = lastComp_ ? lastComp_ + lastComp_ / 4 + (size_t(1) << 20) : cap / 4;
     ck(xfer_fetch(hHdr_[s], dHdr_[o], n_, hData_[s], dData_[o], std::min(est, cap), maxComp_, cap,
                   (const void**)dCompPtrs_[o], dCompBytes_[o], &hFlag_[1], st));
     ck(cudaEventRecord(fetchEnd_[s], st));
+    GpuSpan::end(st, sp);
     return ok;
 }
 
@@ -390,6 +426,7 @@ bool XferCodec::fetchImpl(int s, int o, cudaStream_t st)
 bool XferCodec::expandImpl(int o, cudaStream_t st)
 {
     if (cudaSetDevice(dst_) != cudaSuccess) return false;
+    void* sp = GpuSpan::begin(st, (tag_ + "_expand").c_str(), src_, o);   // 診断（RENDER_DEBUG）
     nvcompStatus_t r = nvcompSuccess;
     switch (algo_) {
     case Cascaded:
@@ -412,6 +449,7 @@ bool XferCodec::expandImpl(int o, cudaStream_t st)
     // チャンクごとの結果と展開後の大きさを GPU 上で検査して hFlag_[1] へ（Bitcomp は状態を返さない）
     if (algo_ != Bitcomp && xfer_status((const int*)dStatus_, n_, dOutBytes_, dOutBufBytes_, &hFlag_[1], st) != cudaSuccess)
         return false;
+    GpuSpan::end(st, sp);
     return true;
 }
 
@@ -490,7 +528,7 @@ void XferCodec::release()
     }
     if (hFlag_) { cudaFreeHost(hFlag_); hFlag_ = nullptr; }
     for (uint64_t* p : hHdr_)  if (p) cudaFreeHost(p);
-    for (uint8_t*  p : hData_) if (p) cudaFreeHost(p);
+    for (uint8_t*  p : hData_) if (p) { if (localStage_) cudaFree(p); else cudaFreeHost(p); }
     hHdr_.clear(); hData_.clear();
     used_.clear();
     sTempBytes_ = dTempBytes_ = 0;

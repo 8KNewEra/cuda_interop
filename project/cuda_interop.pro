@@ -77,6 +77,7 @@ SOURCES += \
     $$PWD/src/qmlui/decodesettings.cpp \
     $$PWD/src/videoprocess/xfer_codec.cpp \
     $$PWD/src/videoprocess/tilesplitproc.cpp \
+    $$PWD/src/videoprocess/tilesplithalo.cpp \
     $$PWD/src/videoprocess/xferprobe.cpp \
     $$PWD/src/qmlui/playercontroller.cpp \
     $$PWD/src/qmlui/playercontroller_vram.cpp \
@@ -121,6 +122,7 @@ HEADERS += \
     $$PWD/src/main/__global__.h \
     $$PWD/src/main/fps_thread.h \
     $$PWD/src/main/gpuworklog.h \
+    $$PWD/src/main/gpuspan.h \
     $$PWD/src/main/renderdebug.h \
     $$PWD/src/main/apicheck.h \
     $$PWD/src/main/vrampolicy.h \

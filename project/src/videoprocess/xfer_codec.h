@@ -20,6 +20,7 @@
 #include <cuda_runtime.h>
 #include <QString>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -50,7 +51,14 @@ public:
     //   ringSize > 0 なら詰めたまま渡す（差分は GUI の変換カーネルが戻す）。取り込み先をリングの段数ぶん持つ（展開先は 1 面）
     bool init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
               const std::vector<int>& tileW, const std::vector<int>& tileH, int nStage, int ringSize = 0);
+    // 処理後の RGB を送る（3-4。TileSplitProc）。タイル t の面 = G・R−G・B−G ＋ 左との差の 3 面（w × 3h、xfer_rgb_pack）。
+    //   いつも詰めたまま渡す（ringSize > 0）。送り込みは nextTight / compressPacked、受け取りは fetch / expand。
+    //   srcGpu == dstGpu（表示用 GPU のタイル）も使える（メインメモリを通さない）
+    bool initRgb(int srcGpu, int dstGpu, Algo algo, int bps,
+                 const std::vector<int>& tileW, const std::vector<int>& tileH, int nStage, int ringSize);
     void release();
+    // 診断（RENDER_DEBUG=1 の render_gpu.csv。GpuSpan）で区間の名前の頭に付ける（"nv12" / "split" など）
+    void setTag(const char* tag) { tag_ = tag; }
 
     // src で圧縮してメインメモリの枠 s へ（戻るときは dstGpu が current）。中身は compressImpl 1 本
     //   stageFree: 枠 s を前回読み終えたイベント（無ければ nullptr）
@@ -97,6 +105,8 @@ public:
 
 private:
     static QString name(Algo a);
+    bool initBuffers();
+    bool localStage_ = false;     // 送る側と受ける側が同じ GPU: データの枠（hData_）をその GPU のメモリに置く
     bool fetchImpl(int s, int o, cudaStream_t st);
     bool expandImpl(int o, cudaStream_t st);
     struct Src { const uint8_t* y; size_t yPitch; const uint8_t* uv; size_t uvPitch; };   // 前処理の入力（デコード: cuvid の面）
@@ -104,6 +114,8 @@ private:
     struct Plane { size_t off; int elems; int rows; int lag; };   // 詰めた並びの 1 面（lag: 差分の相手。Y = 1、UV = 2）
     bool ready_ = false;
     int  src_ = -1, dst_ = -1, nStage_ = 0, bps_ = 1, ringSize_ = 0;
+    std::string tag_ = "xfer";   // 診断の区間の名前の頭（setTag）
+    long long   seq_ = 0;        // 診断: 圧縮した回数（区間の番号）
     Algo algo_ = None;
     bool delta_ = true;
     std::vector<Plane> planes_;   // タイルごとに Y, UV の順

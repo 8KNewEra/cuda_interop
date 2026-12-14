@@ -647,6 +647,14 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
   （mono_now_ns の ms。ほかの CSV の `t_ms` と同じ値）、`dur_ms`。expand・convert は
   ストリームがその位置に来たときの CPU のコールバックの時刻、process は変換の終わりの時刻に CUDA のイベントの間隔を足したもの。遅れたコマの描画と画面合成の時間帯に
   どの仕事が重なっていたかを見る。
+  - GPU をまたぐ区間（`GpuSpan`。2026-12・3-4b の速さの調べ）: `kind` が `<名前>_g<GPU 番号>`。どれも CUDA のコールバックの時刻で、
+    4 台とも同じ時計。`cuvid_ready`（cuvid の出力コピーが済んだ時点。長さ 0）、`split_conv`（各 GPU の変換と縁送り）、
+    `split_proc`（縁の取り込み・処理・並べ）、`split_cmp` / `split_send`（各 GPU の処理後の圧縮・メインメモリへの書き出し）、
+    `split_fetch` / `split_expand`（表示用 GPU の取り込み・解凍）、`nv12_cmp` / `nv12_send` / `nv12_fetch` / `nv12_expand`（補正前の NV12 の転送）。
+    コールバックの間はそのストリームが止まるので、RENDER_DEBUG のときだけ。
+  - CPU で積んだ時刻（長さ 0。`GpuSpan::cpuMark`）: `cpu_split_issue`（デコードのスレッドが各 GPU の処理を積み始めた）、
+    `cpu_upload_begin` / `cpu_upload_waited`（engine がコマを受け取った・in-flight クランプの待ちが終わった）、
+    `cpu_unpack_issue`（engine が戻しを積んだ）。GPU の区間と並べて、積むのが遅いのか GPU で待っているのかを見分ける。
   - 最初の計測（2026-11-29。240Hz・2 vblank ごと・16K 4 倍速、約 50 秒）: 映像のコマは画面合成の分で締め切りの 1 vblank 後に出るのが基準。
     基準より遅れが始まったコマ 282（約 5%）のうち、A 109（うち 79 が前の Present の空き待ち。その 72 は、前の vblank に出した表の変わらない
     Present = 保険のタイマーが出してよい sync の前に kickPresent したもの。→ `frameDue` で表に入るコマがあるときだけ描くよう直した）、

@@ -98,6 +98,8 @@ protected:
     //デコード周り
     virtual bool initialized_ffmpeg()=0;
     virtual void get_decode_image()=0;
+    // 一時停止中に最後のコマを送り直す前に呼ぶ（各 GPU で処理し直すデコーダだけ。nvgpudecode）
+    virtual void refresh_paused_frame() {}
     // 表示の計測: 送る直前に Frame へ刻み・デコード開始・送出の時刻を写す（通常の再生の送出だけ）
     void stamp_frame_times() {
         Frame.t_tick_ns         = cur_tick_ns_;

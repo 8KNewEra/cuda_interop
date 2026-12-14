@@ -431,6 +431,7 @@ struct PendingExpand {
 
 //デコードフレーム
 struct ProcSnapshot;   // src/imageprocess/procsnapshot.h
+struct SplitResult;    // src/videoprocess/tilesplitproc.h
 
 struct VideoFrame {
     static const int MAX_TILES = kMaxTiles;   // cuda_kernels/tile_layout.h
@@ -457,14 +458,17 @@ struct VideoFrame {
     // デコーダがこのコマを送り出すときの処理パスの値の版（ProcParamsHub::current。3-3）。
     //   別の GPU でこのコマを処理するときはこの版を使う（1 コマの中で設定が混ざらない）。空 = 付けていない（CPU デコード）
     std::shared_ptr<const ProcSnapshot> proc;
-    // 各 GPU で処理した結果（3-3b の確かめる経路: CUDA_VIEWER_PROC_SPLIT=1。docs/IMG_PROCESS_CORE.md 5.7）。
-    //   表示用 GPU の線形バッファ（全解像度・処理後。形式は全解像度の画像と同じ）。proc の版で処理してある。
-    //   engine は split_done を待って全解像度の処理後へ写し、写し終えたら split_consumed を記録する
-    //   （デコーダはリングのこの段の結果を書き直す前にそれを待つ）。split_ptr が空なら無し（engine が自分で処理する）
-    void*       split_ptr      = nullptr;
-    size_t      split_pitch    = 0;
+    // 各 GPU で処理して圧縮して送った結果（CUDA_VIEWER_PROC_SPLIT=1。docs/IMG_PROCESS_CORE.md 5.7・5.9）。proc の版で処理してある。
+    //   engine は split_done（表示用 GPU への取り込みの完了）を待って解凍し、全解像度の処理後へ戻して（SplitResult::unpack）、
+    //   戻し終えたら split_consumed を記録する（デコーダはリングのこの段の取り込み先へ書く前にそれを待つ）。
+    //   split が空なら無し（engine が自分で処理する）
+    std::shared_ptr<const SplitResult> split;
     cudaEvent_t split_done     = nullptr;
     cudaEvent_t split_consumed = nullptr;
+    // 補正前の画像（NV12 / P010 のタイル）を送っていない（3-4b の 2 回目）。split があり、比較表示・スポイトを使っていない
+    //   （ProcParamsHub::needInput が false）ときだけ。engine は入力への変換をせず、split を（版が違っても）使う。
+    //   タイルのポインタ（別の GPU の分）は中身が無いので読まない
+    bool no_input = false;
 
     // --- SRC_YUV_PLANE のとき使用 ---
     //   CPUデコード結果をGPUへ上げただけのプレーンを直接指す（RGBA化しない）

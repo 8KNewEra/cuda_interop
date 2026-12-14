@@ -13,6 +13,7 @@
 #include "src/imageprocess/procparams.h"
 
 #include <QtGlobal>
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -33,7 +34,14 @@ public:
     // 今の版（どのスレッドからでも。まだ 1 度も作っていなければ空）
     ProcSnapshotPtr current() const;
 
+    // 補正前の画像（engine の全解像度の入力）が要るか（3-4b の 2 回目）。比較表示・スポイト・1 画素ずつ比べる（PROC_SPLIT=2）。
+    //   GUI スレッドが書き（VideoEngine::syncNeedInput）、デコーダが読む。要らなければデコーダは
+    //   各 GPU で処理したコマの NV12 / P010 を表示用 GPU へ送らない（VideoFrame::no_input）
+    void setNeedInput(bool on) { needInput_.store(on); }
+    bool needInput() const     { return needInput_.load(); }
+
 private:
+    std::atomic<bool> needInput_{true};
     mutable std::mutex m_;
     ProcSnapshotPtr cur_;
     quint64 next_ = 1;

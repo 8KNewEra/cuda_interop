@@ -624,6 +624,7 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
             std::vector<int> w, h;
             for (int i : idx) { w.push_back(vd[i].hw_frames[ringNo]->width); h.push_back(vd[i].hw_frames[ringNo]->height); }
             c = std::make_shared<XferCodec>();
+            c->setTag("nv12");
             const bool pack = packed_eligible(vd[idx[0]].hw_frames[ringNo]);   // 詰めたまま GUI へ（差分は変換で戻す）
             if (!c->init(g, g_openglDeviceID, xferAlgo_, xferDelta_, bps, w, h, kStage, pack ? ringSize : 0)) {
                 qWarning() << "[nvgpudecode] 圧縮転送を使えないので、圧縮しない転送に戻します";
@@ -702,13 +703,12 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
     return true;
 }
 
-// 各 GPU で自分のタイルを処理する（3-3b の確かめる経路。CUDA_VIEWER_PROC_SPLIT=1）。
-//   cuvid の出力（表示用 GPU は dec_stream、別の GPU は既定ストリームに積まれる）をその GPU で変換・処理し、
-//   表示用 GPU の結果（リングの段 ringSlot）へ写す。engine は版が今のものと同じときだけ、それを処理後に使う
+// 各 GPU で自分のタイルを処理して送る（CUDA_VIEWER_PROC_SPLIT=1。IMG_PROCESS_CORE.md 5.7・5.9）。
+//   cuvid の出力（表示用 GPU は dec_stream、別の GPU は既定ストリームに積まれる）をその GPU で変換・処理・圧縮し、
+//   表示用 GPU のリングの段 ringSlot の取り込み先へ。engine は版が今のものと同じときだけ、それを解凍して処理後に使う
 void nvgpudecode::run_split(int ringSlot)
 {
-    Frame.split_ptr = nullptr;
-    Frame.split_pitch = 0;
+    Frame.split.reset();
     Frame.split_done = nullptr;
     Frame.split_consumed = nullptr;
     static const bool on = qEnvironmentVariableIntValue("CUDA_VIEWER_PROC_SPLIT") >= 1;   // 1 = 使う・2 = 比べる（engine）
@@ -739,8 +739,7 @@ void nvgpudecode::run_split(int ringSlot)
     }
     TileSplitProc::Result r;
     if (split_->run(in, *Frame.proc, ringSlot, r)) {
-        Frame.split_ptr = r.ptr;
-        Frame.split_pitch = r.pitch;
+        Frame.split = std::move(r.split);
         Frame.split_done = r.done;
         Frame.split_consumed = r.consumed;
     }
@@ -825,6 +824,7 @@ bool nvgpudecode::receive_into_slot(int i, int64_t* out_pts)
 void nvgpudecode::clear_pending()
 {
     readyFifo_.clear();   // 送り出しの深さの待ちは取り直す（シーク・flush をまたがない）
+    lastSlot_ = -1;       // 一時停止中の処理し直しは、次に送ったコマから（シーク・flush で段の中身が変わる）
     // ★ シーク/flush をまたいで見送り回数を持ち越さない
     mismatch_skips_ = 0;
 
@@ -1280,7 +1280,7 @@ void nvgpudecode::get_multidecode_image() {
 void nvgpudecode::emit_decode_breakdown(double totalMs)
 {
     QVariantList parts;
-    double sum = prof_.read + prof_.xfer;
+    double sum = prof_.read + prof_.xfer + prof_.split;
     auto add = [&](const QString& key, const QString& label, double ms) {
         parts << QVariantMap{ {"key", key}, {"label", label}, {"ms", ms} };
     };
@@ -1296,8 +1296,120 @@ void nvgpudecode::emit_decode_breakdown(double totalMs)
         sum += s + r;
     }
     add("xfer",  QStringLiteral("Issue copies"), prof_.xfer);
+    if (prof_.split > 0) add("split", QStringLiteral("Per-GPU proc"), prof_.split);
     add("other", QStringLiteral("Other"), (std::max)(0.0, totalMs - sum));
     emit decode_breakdown(parts);
+}
+
+// ==============================================================
+// リングの段 ringNo のタイルを Frame に載せ、各 GPU の処理（run_split）と補正前のタイルの受け渡しを積み、
+//   decode_ready・consumed を付ける（publish_decode_frame と、一時停止中に処理し直す refresh_paused_frame）。
+//   補正前のタイル（NV12 / P010）は、各 GPU で処理した結果があり、engine が補正前を使わない（比較表示・スポイトを
+//   使っていない: ProcParamsHub::needInput）ときは送らない（Frame.no_input。3-4b の 2 回目。IMG_PROCESS_CORE.md 5.9）。
+//   送ると表示用 GPU が毎コマ取り込み・変換をし、engine も届くのを待つので、各 GPU で処理する経路が 1 コマずつしか流れなかった
+// ==============================================================
+nvgpudecode::SlotResult nvgpudecode::stage_slot()
+{
+    Frame.src_mode   = SRC_NV12_TILE;
+    // ★ d_y/d_uv は MAX_TILES 本しかないので、本数もそこで頭打ちにする。
+    //   ポインタを詰めるループだけ clamp されていて、本数が抜けていた。
+    Frame.tile_count = std::min((int)vd.size(), (int)VideoFrame::MAX_TILES);
+    Frame.tile_w     = VideoInfo.width;
+    Frame.tile_h     = VideoInfo.height;
+
+    std::vector<int> remoteTiles;   // このコマで別の GPU から送るタイル（transfer_remote）
+    for (uint8_t& p : Frame.tile_packed) p = 0;   // 詰めたタイルは transfer_compressed が付け直す
+    Frame.packed_delta = 0;
+    Frame.pending_expand.reset();
+    for (int i = 0; i < (int)vd.size() && i < VideoFrame::MAX_TILES; i++) {
+        AVFrame* f = vd[i].hw_frames[ringNo];
+        if (vd[i].gpu >= 0 && vd[i].gpu != g_openglDeviceID) {
+            // 別の GPU でデコードしたタイル: 表示用 GPU のリングへ送ってから、そちらを渡す
+            if (!alloc_remote_tile(i, f)) {
+                // 確保は毎コマやり直しても同じ結果なので止める（VRAM・ページ固定メモリの不足）
+                fail_decode(QStringLiteral("GPU %1 のタイルの転送先を確保できません（VRAM かメインメモリの不足）").arg(vd[i].gpu));
+                return SlotFatal;
+            }
+            // 詰めたまま渡すときは r_y が無い（transfer_compressed が展開先に向け直す）
+            Frame.d_y[i]      = vd[i].r_y.empty()  ? nullptr : vd[i].r_y[ringNo];
+            Frame.y_pitch[i]  = vd[i].r_ypitch;
+            Frame.d_uv[i]     = vd[i].r_uv.empty() ? nullptr : vd[i].r_uv[ringNo];
+            Frame.uv_pitch[i] = vd[i].r_uvpitch;
+            remoteTiles.push_back(i);
+            continue;
+        }
+        Frame.d_y[i]      = f->data[0];
+        Frame.y_pitch[i]  = (size_t)f->linesize[0];
+        Frame.d_uv[i]     = f->data[1];
+        Frame.uv_pitch[i] = (size_t)f->linesize[1];
+    }
+    {
+        QElapsedTimer ts;   // 性能 HUD の内訳（各 GPU で処理する仕事を積む）
+        ts.start();
+        run_split(ringNo);   // 各 GPU で処理する（CUDA_VIEWER_PROC_SPLIT。ふだんは何もしない）
+        prof_.split += ts.nsecsElapsed() / 1e6;
+    }
+    Frame.no_input = Frame.split && !ProcParamsHub::instance().needInput();
+
+    // ==============================================================
+    // ★ NVDEC の出力コピー完了を記録する
+    //
+    //   cuviddec.c の cuvid_output_frame は cuMemcpy2DAsync を積むだけで
+    //   cuStreamSynchronize を呼ばずに戻る。したがって Frame.d_y が指す
+    //   NV12 面はこの時点でまだ転送中。GUI 側に GPU 側で待たせる。
+    //   ★ dec_stream は NULL（既定ストリーム）でも正常。判定は
+    //     dec_sync_by_event で行うこと。
+    //   補正前を送らないコマ（no_input）は表示用 GPU のタイルの分だけ（engine は読まないが、印は同じ形で付ける）
+    // ==============================================================
+    if (!remoteTiles.empty() && !Frame.no_input) {
+        // 別の GPU のタイルがあるコマ: 転送して decode_ready を記録（transfer_remote）
+        QElapsedTimer tx;   // 性能 HUD の内訳（転送の発行）
+        tx.start();
+        const bool sent = transfer_remote(remoteTiles);
+        prof_.xfer += tx.nsecsElapsed() / 1e6;
+        if (!sent) return SlotXferFailed;
+    } else if (dec_sync_by_event && ringNo < (int)decode_ready_ev.size() && decode_ready_ev[ringNo]) {
+        if (cudaEventRecord(decode_ready_ev[ringNo], dec_stream) == cudaSuccess) {
+            Frame.decode_ready = decode_ready_ev[ringNo];
+        } else {
+            cudaGetLastError();
+            CUDA_OK(cudaDeviceSynchronize());   // 印を付けられなければデコードの終わりを待ってから渡す
+            Frame.decode_ready = nullptr;
+        }
+    } else {
+        // フォールバック。初期化時に警告済み（同じコンテキストでなければ
+        // これでは待てない）。
+        CUDA_OK(cudaDeviceSynchronize());
+        Frame.decode_ready = nullptr;
+    }
+
+    // engine が読み終えた印（この枠を次に使い回す前に wait_slot_consumed で待つ）
+    Frame.consumed = (ringNo < (int)consumed_ev.size()) ? consumed_ev[ringNo] : nullptr;
+    return SlotOk;
+}
+
+// 一時停止中の送り直しの前（decode_thread::processFrame）: 最後のコマを、今の処理の版で各 GPU で処理し直す。
+//   補正前を送っていないコマで比較表示・スポイトが ON になったとき、処理がすべて OFF になったとき（engine が補正前を出す）も
+//   補正前を送り直す。リングの段は最後のコマのまま（engine は読み終えている = consumed）
+void nvgpudecode::refresh_paused_frame()
+{
+    if (!split_ || lastSlot_ < 0 || !Frame.proc || Frame.d_y[0] == nullptr) return;
+    ProcParamsHub& hub = ProcParamsHub::instance();
+    const ProcSnapshotPtr cur = hub.current();
+    if (!cur) return;
+    const bool stale     = cur->version != Frame.proc->version;
+    const bool wantInput = Frame.no_input && (hub.needInput() || CUDA_ImageProcess::proc_is_identity(cur->params));
+    if (!stale && !wantInput) return;
+    const VideoFrame prevFrame = Frame;
+    const int saved = ringNo;
+    ringNo = lastSlot_;
+    Frame.proc = cur;
+    const SlotResult sr = stage_slot();
+    ringNo = saved;
+    if (sr != SlotOk) {
+        Frame = prevFrame;   // 送り直しは前のまま（次の送り直しでもう一度試す）
+        if (sr == SlotXferFailed) qWarning() << "[nvgpudecode] 一時停止中の処理し直しで転送に失敗（前の絵のまま）";
+    }
 }
 
 // ==============================================================
@@ -1379,84 +1491,21 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     //   いない面（圧縮転送なら展開前の面）を指したまま、前のコマの decode_ready で送ってしまう
     const VideoFrame prevFrame = Frame;
 
-    Frame.src_mode   = SRC_NV12_TILE;
-    // ★ d_y/d_uv は MAX_TILES 本しかないので、本数もそこで頭打ちにする。
-    //   ポインタを詰めるループだけ clamp されていて、本数が抜けていた。
-    Frame.tile_count = std::min((int)vd.size(), (int)VideoFrame::MAX_TILES);
-    Frame.tile_w     = VideoInfo.width;
-    Frame.tile_h     = VideoInfo.height;
-
-    std::vector<int> remoteTiles;   // このコマで別の GPU から送るタイル（transfer_remote）
-    for (uint8_t& p : Frame.tile_packed) p = 0;   // 詰めたタイルは transfer_compressed が付け直す
-    Frame.packed_delta = 0;
     Frame.proc = ProcParamsHub::instance().current();   // このコマの処理パスの値の版（3-3。IMG_PROCESS_CORE.md 5.6）
-    for (int i = 0; i < (int)vd.size() && i < VideoFrame::MAX_TILES; i++) {
-        AVFrame* f = vd[i].hw_frames[ringNo];
-        if (vd[i].gpu >= 0 && vd[i].gpu != g_openglDeviceID) {
-            // 別の GPU でデコードしたタイル: 表示用 GPU のリングへ送ってから、そちらを渡す
-            if (!alloc_remote_tile(i, f)) {
-                // 確保は毎コマやり直しても同じ結果なので止める（VRAM・ページ固定メモリの不足）
-                fail_decode(QStringLiteral("GPU %1 のタイルの転送先を確保できません（VRAM かメインメモリの不足）").arg(vd[i].gpu));
-                return;
-            }
-            // 詰めたまま渡すときは r_y が無い（transfer_compressed が展開先に向け直す）
-            Frame.d_y[i]      = vd[i].r_y.empty()  ? nullptr : vd[i].r_y[ringNo];
-            Frame.y_pitch[i]  = vd[i].r_ypitch;
-            Frame.d_uv[i]     = vd[i].r_uv.empty() ? nullptr : vd[i].r_uv[ringNo];
-            Frame.uv_pitch[i] = vd[i].r_uvpitch;
-            remoteTiles.push_back(i);
-            continue;
-        }
-        Frame.d_y[i]      = f->data[0];
-        Frame.y_pitch[i]  = (size_t)f->linesize[0];
-        Frame.d_uv[i]     = f->data[1];
-        Frame.uv_pitch[i] = (size_t)f->linesize[1];
-    }
-    run_split(ringNo);   // 各 GPU で処理する（確かめる経路だけ。ふだんは何もしない）
-
-    // ==============================================================
-    // ★ NVDEC の出力コピー完了を記録する
-    //
-    //   cuviddec.c の cuvid_output_frame は cuMemcpy2DAsync を積むだけで
-    //   cuStreamSynchronize を呼ばずに戻る。したがって Frame.d_y が指す
-    //   NV12 面はこの時点でまだ転送中。GUI 側に GPU 側で待たせる。
-    //   ★ dec_stream は NULL（既定ストリーム）でも正常。判定は
-    //     dec_sync_by_event で行うこと。
-    // ==============================================================
-    if (!remoteTiles.empty()) {
-        // 別の GPU のタイルがあるコマ: 転送して decode_ready を記録（transfer_remote）
-        QElapsedTimer tx;   // 性能 HUD の内訳（転送の発行）
-        tx.start();
-        const bool sent = transfer_remote(remoteTiles);
-        prof_.xfer += tx.nsecsElapsed() / 1e6;
-        if (!sent) {
-            // 1 コマの失敗は前のコマで埋める。続くなら止める（毎コマ同じ絵のまま固まらないように）
-            if (++xfer_fail_ >= kMaxXferFails) {
-                fail_decode(QStringLiteral("別の GPU からの転送が続けて失敗しました（%1 回）").arg(xfer_fail_));
-                return;
-            }
-            Frame = prevFrame;   // 前のコマのまま（写しを取った時点の音声 = このコマで読んだ分はそのまま残る）
-            resend_last_frame();
+    const SlotResult sr = stage_slot();
+    if (sr == SlotFatal) return;
+    if (sr == SlotXferFailed) {
+        // 1 コマの失敗は前のコマで埋める。続くなら止める（毎コマ同じ絵のまま固まらないように）
+        if (++xfer_fail_ >= kMaxXferFails) {
+            fail_decode(QStringLiteral("別の GPU からの転送が続けて失敗しました（%1 回）").arg(xfer_fail_));
             return;
         }
-        xfer_fail_ = 0;
-    } else if (dec_sync_by_event && ringNo < (int)decode_ready_ev.size() && decode_ready_ev[ringNo]) {
-        if (cudaEventRecord(decode_ready_ev[ringNo], dec_stream) == cudaSuccess) {
-            Frame.decode_ready = decode_ready_ev[ringNo];
-        } else {
-            cudaGetLastError();
-            CUDA_OK(cudaDeviceSynchronize());   // 印を付けられなければデコードの終わりを待ってから渡す
-            Frame.decode_ready = nullptr;
-        }
-    } else {
-        // フォールバック。初期化時に警告済み（同じコンテキストでなければ
-        // これでは待てない）。
-        CUDA_OK(cudaDeviceSynchronize());
-        Frame.decode_ready = nullptr;
+        Frame = prevFrame;   // 前のコマのまま（写しを取った時点の音声 = このコマで読んだ分はそのまま残る）
+        resend_last_frame();
+        return;
     }
-
-    // engine が読み終えた印（この枠を次に使い回す前に wait_slot_consumed で待つ）
-    Frame.consumed = (ringNo < (int)consumed_ev.size()) ? consumed_ev[ringNo] : nullptr;
+    xfer_fail_ = 0;
+    lastSlot_ = ringNo;   // 一時停止中に処理し直すときの段（refresh_paused_frame）
 
     // フレーム番号と時刻（基底で共通化。0 除算と NOPTS もそこでふさいでいる）
     //   ★ 転送が済んでから進める。失敗して前のコマを再送するときに番号（slider_No も）が進んでいると、

@@ -106,6 +106,8 @@ extern "C"{
     __global__ void proc_sobel_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre, procgpu::ColorArgs pre);
     __global__ void proc_copy_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h);
     __global__ void proc_copy_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h);
+    __global__ void proc_burn_rgba8_kernel (procgpu::Image img, int w, int h, int iters);
+    __global__ void proc_burn_rgba16_kernel(procgpu::Image img, int w, int h, int iters);
     __global__ void proc_compare_rgba8_kernel (procgpu::Image a, procgpu::Image b, int w, int h, unsigned int* out);
     __global__ void proc_compare_rgba16_kernel(procgpu::Image a, procgpu::Image b, int w, int h, unsigned int* out);
 
@@ -551,6 +553,15 @@ bool CUDA_ImageProcess::proc_copy(const procgpu::Image& src, const procgpu::Imag
     void* args[] = { &in, &out, &w, &h };
     const void* k = rgba16 ? (const void*)proc_copy_rgba16_kernel : (const void*)proc_copy_rgba8_kernel;
     return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_copy");
+}
+
+// 計算だけの重い処理（診断。CUDA_VIEWER_PROC_BURN=回数。画像は変えない）
+bool CUDA_ImageProcess::proc_burn(const procgpu::Image& img, int w, int h, bool rgba16, int iters, cudaStream_t stream)
+{
+    procgpu::Image im = img;
+    void* args[] = { &im, &w, &h, &iters };
+    const void* k = rgba16 ? (const void*)proc_burn_rgba16_kernel : (const void*)proc_burn_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_burn");
 }
 
 // 2 枚の画像を比べる（3-3b の確かめる経路）。out はデバイスの 4 個（呼ぶ側が 0 にしておく）

@@ -3,6 +3,7 @@
 //   P010 は >>6 して 10bit で扱い、戻すときに <<6
 #include <cuda_runtime.h>
 #include <stdint.h>
+#include "proc_filters.h"   // procgpu::Image（xfer_rgb_unpack の書き先）
 
 namespace {
 
@@ -346,7 +347,8 @@ extern "C" cudaError_t xfer_fetch(const uint64_t* hostHdr, uint64_t* devHdr, int
 {
     copyBytes &= ~size_t(15);
     cudaError_t e = cudaMemcpyAsync(devHdr, hostHdr, sizeof(uint64_t) * (2 + 2 * size_t(n)), cudaMemcpyHostToDevice, st);
-    if (e == cudaSuccess && copyBytes) e = cudaMemcpyAsync(devData, hostData, copyBytes, cudaMemcpyHostToDevice, st);
+    // hostData はふつうメインメモリ、送る側と受ける側が同じ GPU ならその GPU のメモリ（XferCodec::localStage_）
+    if (e == cudaSuccess && copyBytes) e = cudaMemcpyAsync(devData, hostData, copyBytes, cudaMemcpyDefault, st);
     if (e != cudaSuccess) return e;
     xfer_fetch_kernel<<<n, 256, 0, st>>>(devHdr, n, hostData, devData, uint64_t(copyBytes), uint64_t(maxChunk), uint64_t(cap),
                                          compPtrs, compBytes, flag);
@@ -408,5 +410,107 @@ extern "C" cudaError_t xfer_rgb_pack(const uint8_t* src, size_t pitch, int w, in
     const dim3 block(256), grid((w + 255) / 256, h);
     if (bps == 2) xfer_rgb_pack_kernel<uint16_t, ushort4><<<grid, block, 0, st>>>(src, pitch, w, h, mode, 16, dst);
     else          xfer_rgb_pack_kernel<uint8_t,  uchar4 ><<<grid, block, 0, st>>>(src, pitch, w, h, mode, 8,  dst);
+    return cudaGetLastError();
+}
+
+// ==============================================================
+// xfer_rgb_pack（mode 1）の逆: G・R−G・B−G ＋ 左との差の 3 面 → RGBA（3-4。engine の upload で、解凍した展開先から
+//   全解像度の処理後へ。src/videoprocess/tilesplitproc.cpp の SplitResult）。1 ブロック = 1 行。
+//   1 スレッドが続く kUnpackV 画素を受け持ち、行の中の累積和（3 面ぶん）はブロックで走査して区間ごとに繰り越す。
+//   書き先は (ox, oy) から w × h（procgpu::Image: 線形バッファか全解像度の画像の surface）。アルファは最大
+// ==============================================================
+namespace {
+constexpr int kUnpackThreads = 256, kUnpackV = 8, kUnpackWarps = kUnpackThreads / 32;
+struct Tri { int a, b, c; };
+
+// ブロックの排他的な累積和（3 系列）。agg = ブロック全体の合計。全スレッドで呼ぶ（中で __syncthreads）
+//   ワープの中はシャッフルで、ワープの合計は共有メモリでワープ 0 が足す（decode_rows.cuh と同じやり方）
+__device__ __forceinline__ void blockScanTri(const Tri& v, Tri& pre, Tri& agg, Tri* warpSum)
+{
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    Tri inc = v;
+    #pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const int a = __shfl_up_sync(0xffffffffu, inc.a, o);
+        const int b = __shfl_up_sync(0xffffffffu, inc.b, o);
+        const int c = __shfl_up_sync(0xffffffffu, inc.c, o);
+        if (lane >= o) { inc.a += a; inc.b += b; inc.c += c; }
+    }
+    if (lane == 31) warpSum[warp] = inc;
+    __syncthreads();
+    if (warp == 0) {
+        Tri s = (lane < kUnpackWarps) ? warpSum[lane] : Tri{ 0, 0, 0 };
+        #pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int a = __shfl_up_sync(0xffffffffu, s.a, o);
+            const int b = __shfl_up_sync(0xffffffffu, s.b, o);
+            const int c = __shfl_up_sync(0xffffffffu, s.c, o);
+            if (lane >= o) { s.a += a; s.b += b; s.c += c; }
+        }
+        if (lane < kUnpackWarps) warpSum[lane] = s;   // ワープ lane までの合計
+    }
+    __syncthreads();
+    const Tri before = warp > 0 ? warpSum[warp - 1] : Tri{ 0, 0, 0 };
+    pre = { before.a + inc.a - v.a, before.b + inc.b - v.b, before.c + inc.c - v.c };
+    agg = warpSum[kUnpackWarps - 1];
+    __syncthreads();   // 次に warpSum を書く前に全員が読み終える
+}
+
+template <typename T, typename P, int BITS>
+__global__ void xfer_rgb_unpack_kernel(const uint8_t* src, int w, int h, procgpu::Image out, int ox, int oy)
+{
+    __shared__ Tri warpSum[kUnpackWarps];
+    __shared__ Tri carry;
+    const int y = blockIdx.x;
+    if (y >= h) return;
+    const uint32_t mask = (1u << BITS) - 1u;
+    const size_t plane = size_t(w) * h;
+    const T* p0 = reinterpret_cast<const T*>(src) + size_t(y) * w;
+    const T* p1 = p0 + plane;
+    const T* p2 = p1 + plane;
+    if (threadIdx.x == 0) carry = { 0, 0, 0 };
+    __syncthreads();
+    for (int base = 0; base < w; base += kUnpackThreads * kUnpackV) {
+        const int x0 = base + threadIdx.x * kUnpackV;
+        int d[3][kUnpackV];
+        Tri tot = { 0, 0, 0 };
+        #pragma unroll
+        for (int j = 0; j < kUnpackV; j++) {
+            const int x = x0 + j;
+            const bool in = x < w;
+            d[0][j] = in ? unzigzag(p0[x]) : 0;
+            d[1][j] = in ? unzigzag(p1[x]) : 0;
+            d[2][j] = in ? unzigzag(p2[x]) : 0;
+            tot.a += d[0][j]; tot.b += d[1][j]; tot.c += d[2][j];
+        }
+        Tri pre, agg;
+        blockScanTri(tot, pre, agg, warpSum);
+        int s0 = carry.a + pre.a, s1 = carry.b + pre.b, s2 = carry.c + pre.c;
+        #pragma unroll
+        for (int j = 0; j < kUnpackV; j++) {
+            s0 += d[0][j]; s1 += d[1][j]; s2 += d[2][j];
+            const int x = x0 + j;
+            if (x >= w) break;
+            const uint32_t g = uint32_t(s0) & mask;
+            const uint32_t r = (uint32_t(s1) + g) & mask;
+            const uint32_t b = (uint32_t(s2) + g) & mask;
+            P px;
+            px.x = decltype(px.x)(r); px.y = decltype(px.y)(g); px.z = decltype(px.z)(b); px.w = decltype(px.w)(mask);
+            const int X = ox + x, Y = oy + y;
+            if (out.ptr) reinterpret_cast<P*>(static_cast<char*>(out.ptr) + size_t(Y) * out.pitch)[X] = px;
+            else         out.surf.write(px, X, Y);
+        }
+        __syncthreads();   // carry を読み終えてから
+        if (threadIdx.x == 0) { carry.a += agg.a; carry.b += agg.b; carry.c += agg.c; }
+        __syncthreads();
+    }
+}
+} // namespace
+
+extern "C" cudaError_t xfer_rgb_unpack(const uint8_t* src, int w, int h, int bps, procgpu::Image out, int ox, int oy,
+                                       cudaStream_t st)
+{
+    if (bps == 2) xfer_rgb_unpack_kernel<uint16_t, ushort4, 16><<<h, kUnpackThreads, 0, st>>>(src, w, h, out, ox, oy);
+    else          xfer_rgb_unpack_kernel<uint8_t,  uchar4,  8 ><<<h, kUnpackThreads, 0, st>>>(src, w, h, out, ox, oy);
     return cudaGetLastError();
 }
