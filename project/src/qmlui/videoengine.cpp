@@ -496,14 +496,21 @@ void VideoEngine::releaseFrameStore()
 }
 
 // NVDEC のタイルを行ごとのカーネル（decode_rows.cuh）に渡す形にする。行ごとに使えるか・詰めたタイルがあるかも返す
-static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, bool& aligned, bool& packed)
+//   rows / mx / my: 行数と縁つきのタイルの縁（VideoInfo。縁なしは 0）
+static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, int rows, int mx, int my, bool& aligned, bool& packed)
 {
     P010Tiles t = {};
     t.count = Frame.tile_count;
     t.cols  = std::max(1, cols);   // 横のタイル数（tileGrid。2×1 / 2×2 / 4×2 / 4×4）
-    t.srcW  = Frame.tile_w;
+    t.srcW  = Frame.tile_w;   // 書き出されたタイル（縁つきなら縁を含む）
     t.srcH  = Frame.tile_h;
     t.delta = Frame.packed_delta;
+    // 縁つきのタイル: 内側だけを書く（docs/DECODE_CORE.md 3.1。縁なしなら内側 = 書き出されたタイル）
+    t.rows   = std::max(1, rows);
+    t.mx     = mx;
+    t.my     = my;
+    t.innerW = Frame.tile_w - 2 * t.mx;
+    t.innerH = Frame.tile_h - 2 * t.my;
     aligned = true;
     packed  = false;
     auto a16 = [](const void* p, size_t pitch) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0 && pitch % 16 == 0; };
@@ -529,7 +536,8 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
         return false;
     }
     bool aligned = false, packed = false;
-    const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
+    const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, VideoInfo.height_scale,
+                                        VideoInfo.tile_margin_x, VideoInfo.tile_margin_y, aligned, packed);
     if (aligned)
         return rgba16_ ? CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, interop_stream)
                        : CUDA_IMG_Proc->decode_rows_nv12_to_rgba8 (surf, t, width_, height_, interop_stream);

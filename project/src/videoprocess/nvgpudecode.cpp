@@ -1,4 +1,5 @@
 #include "src/videoprocess/nvgpudecode.h"
+#include <QRegularExpression>
 #include "src/videoprocess/decode_gpu_map.h"
 #include "src/main/gpuworklog.h"
 #include "src/main/apicheck.h"
@@ -250,6 +251,7 @@ void nvgpudecode::describe_tile_layout(AVCodecID codec)
     tileGrid(int(vd.size()), cols, rows);   // 本数は開くときに確かめた
     VideoInfo.width_scale  = cols;
     VideoInfo.height_scale = rows;
+    read_tile_margin(cols, rows);
     VideoInfo.decode_mode  = vd.size() > 1
         ? QString("Tiled Multi-Stream:stream_x%1(tile:%2×%3)\n").arg(vd.size()).arg(cols).arg(rows)
         : QStringLiteral("Tiled Multi-Stream:stream_x1(tile:1)\n");
@@ -269,6 +271,36 @@ void nvgpudecode::describe_tile_layout(AVCodecID codec)
         VideoInfo.decode_mode = VideoInfo.decode_mode.trimmed() + "\nDecode GPU: " + parts.join(" + ") + "\n";
         qDebug().noquote() << "[nvgpudecode] マルチ GPU デコード:" << parts.join(" + ");
     }
+}
+
+// 縁つきのタイル（docs/DECODE_CORE.md 3.1）: メタデータ comment の印から縁を読み、VideoInfo.width / height を内側にする。
+//   get_last_frame_pts が VideoInfo.width / height に NVDEC の出力の大きさ（書き出されたタイル）を入れた後に呼ぶ。
+//   印が無い・大きさが合わないときは縁なし（今までのファイル）
+void nvgpudecode::read_tile_margin(int cols, int rows)
+{
+    VideoInfo.tile_enc_w = VideoInfo.width;
+    VideoInfo.tile_enc_h = VideoInfo.height;
+    VideoInfo.tile_margin_x = VideoInfo.tile_margin_y = 0;
+    const AVDictionaryEntry* e = av_dict_get(fmt_ctx->metadata, "comment", nullptr, 0);
+    if (!e || !e->value) return;
+    const QString c = QString::fromUtf8(e->value);
+    const int at = c.indexOf(TILE_MARGIN_TAG);
+    if (at < 0) return;
+    bool ok = false;
+    const int m = c.mid(at + int(strlen(TILE_MARGIN_TAG))).section(QRegularExpression("[^0-9]"), 0, 0).toInt(&ok);
+    const int mx = tileMarginFor(cols, m), my = tileMarginFor(rows, m);
+    const int iw = VideoInfo.width - 2 * mx, ih = VideoInfo.height - 2 * my;
+    if (!ok || m <= 0 || (m & 1) || iw < 2 * mx || ih < 2 * my || (iw & 1) || (ih & 1)) {
+        qWarning() << "[nvgpudecode] 縁つきのタイルの印が合わない（" << c << "、タイル" << VideoInfo.width << "x" << VideoInfo.height
+                   << "）→ 縁なしとして開く";
+        return;
+    }
+    VideoInfo.tile_margin_x = mx;
+    VideoInfo.tile_margin_y = my;
+    VideoInfo.width  = iw;
+    VideoInfo.height = ih;
+    qInfo().noquote() << QString("[nvgpudecode] 縁つきのタイル: 縁 %1、書き出されたタイル %2x%3 → 内側 %4x%5")
+                             .arg(m).arg(VideoInfo.tile_enc_w).arg(VideoInfo.tile_enc_h).arg(iw).arg(ih);
 }
 
 // NVDEC の出力コピーの完了（decode_ready）と、engine が枠を読み終えた印（consumed）のイベント（リングの段ごと）
@@ -1335,8 +1367,8 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     // ★ d_y/d_uv は MAX_TILES 本しかないので、本数もそこで頭打ちにする。
     //   ポインタを詰めるループだけ clamp されていて、本数が抜けていた。
     Frame.tile_count = std::min((int)vd.size(), (int)VideoFrame::MAX_TILES);
-    Frame.tile_w     = VideoInfo.width;
-    Frame.tile_h     = VideoInfo.height;
+    Frame.tile_w     = VideoInfo.tile_enc_w;   // 書き出されたタイル（縁つきなら縁を含む。切り抜きは変換で）
+    Frame.tile_h     = VideoInfo.tile_enc_h;
 
     std::vector<int> remoteTiles;   // このコマで別の GPU から送るタイル（transfer_remote）
     for (uint8_t& p : Frame.tile_packed) p = 0;   // 詰めたタイルは transfer_compressed が付け直す

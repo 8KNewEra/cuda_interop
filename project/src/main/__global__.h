@@ -324,6 +324,12 @@ struct DecodeInfo {
     int height=2160;
     int width_scale=1;
     int height_scale=1;
+    // 縁つきのタイル（docs/DECODE_CORE.md 3.1）。width / height は内側（画像の上の 1 タイル）、
+    //   tile_enc_w / tile_enc_h は書き出されたタイル（NVDEC の出力の大きさ）、tile_margin_x / y はその向きの縁（縁なしは 0）
+    int tile_enc_w = 0;
+    int tile_enc_h = 0;
+    int tile_margin_x = 0;
+    int tile_margin_y = 0;
     QString decode_mode="";
     // タイルごとのデコード GPU（CUDA デバイス番号。nvgpudecode が開くときに決める。CPU デコードは空）
     std::vector<int> tile_gpu;
@@ -440,8 +446,8 @@ struct VideoFrame {
     //   NVDEC が出力した NV12 タイルを直接指す（コピーしない）
     //   有効期間はデコード側のリング（vd[i].hw_frames）が一周するまで
     int      tile_count = 0;                  // 1 / 2 / 4 / 8 / 16（tileGrid）
-    int      tile_w     = 0;                  // 1タイルの幅  (= VideoInfo.width)
-    int      tile_h     = 0;                  // 1タイルの高さ(= VideoInfo.height)
+    int      tile_w     = 0;                  // 1タイルの幅  (= VideoInfo.tile_enc_w。縁つきなら縁を含む)
+    int      tile_h     = 0;                  // 1タイルの高さ(= VideoInfo.tile_enc_h)
     uint8_t* d_y     [MAX_TILES] = {};
     size_t   y_pitch [MAX_TILES] = {};
     uint8_t* d_uv    [MAX_TILES] = {};

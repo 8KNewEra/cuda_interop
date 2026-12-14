@@ -60,13 +60,13 @@ __global__ void p010_tiles_to_rgba16_surf_kernel(
     int oy = blockIdx.y * blockDim.y + threadIdx.y;
     if (ox >= outW || oy >= outH) return;
 
-    const int tx = ox / t.srcW;
-    const int ty = oy / t.srcH;
+    const int tx = ox / t.innerW;   // 縁つきのタイルは内側の大きさで並ぶ（縁なしなら innerW = srcW）
+    const int ty = oy / t.innerH;
     const int q  = ty * t.cols + tx;
     if (tx >= t.cols || q >= t.count) return;
 
-    const int sx = ox - tx * t.srcW;
-    const int sy = oy - ty * t.srcH;
+    const int sx = ox - tx * t.innerW + tileInnerOffset(tx, t.cols, t.mx);
+    const int sy = oy - ty * t.innerH + tileInnerOffset(ty, t.rows, t.my);
 
     const uint16_t* y_row  = reinterpret_cast<const uint16_t*>(t.y[q]  + sy * t.yp[q]);
     const uint16_t* uv_row = reinterpret_cast<const uint16_t*>(t.uv[q] + (sy >> 1) * t.uvp[q]);

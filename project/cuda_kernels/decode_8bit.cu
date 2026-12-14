@@ -94,12 +94,14 @@ __global__ void nv12_tiles_to_rgba8_surf_kernel(
     const int oy = blockIdx.y * blockDim.y + threadIdx.y;
     if (ox >= outW || oy >= outH) return;
 
-    const int tx = ox / t.srcW;
-    const int ty = oy / t.srcH;
+    const int tx = ox / t.innerW;   // 縁つきのタイルは内側の大きさで並ぶ（縁なしなら innerW = srcW）
+    const int ty = oy / t.innerH;
     const int q  = ty * t.cols + tx;
     if (tx >= t.cols || q >= t.count) return;
+    const int sx = ox - tx * t.innerW + tileInnerOffset(tx, t.cols, t.mx);
+    const int sy = oy - ty * t.innerH + tileInnerOffset(ty, t.rows, t.my);
 
-    const uchar4 pixel = nv12_pixel_to_rgba_8bit(t.y[q], t.yp[q], t.uv[q], t.uvp[q], ox - tx * t.srcW, oy - ty * t.srcH);
+    const uchar4 pixel = nv12_pixel_to_rgba_8bit(t.y[q], t.yp[q], t.uv[q], t.uvp[q], sx, sy);
     out.write(pixel, ox, oy);
 }
 

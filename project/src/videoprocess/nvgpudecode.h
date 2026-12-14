@@ -27,7 +27,8 @@ protected:
     // ---- 開く（initialized_ffmpeg の中身）----
     bool create_display_device(bool& ctxShared);              // 表示用 GPU の FFmpeg デバイスコンテキスト（primary context）
     bool open_tile_decoder(int i, int streamIndex, int gpu);  // タイル i のデコーダ（vd に足す）
-    void describe_tile_layout(AVCodecID codec);               // タイルの並び・GPU ごとの NVDEC の基数と割り振りの表示
+    void describe_tile_layout(AVCodecID codec);
+    void read_tile_margin(int cols, int rows);   // 縁つきのタイル（VideoInfo.width / height を内側にする）               // タイルの並び・GPU ごとの NVDEC の基数と割り振りの表示
     bool init_ready_events(bool ctxShared);                   // decode_ready / consumed のイベント
 
     // ---- 1 コマの下ごしらえ（単一・マルチ共通）----

@@ -176,6 +176,40 @@ sequenceDiagram
 - タイルの並びは左上から行ごと（デコードと同じ）。1 ファイルに映像ストリームを並べるか、タイルごとに別ファイル（`separate_files`。
   `out.mp4` → `out.tile0.mp4` …、音声はタイル 0 だけ）。書き出したタイル分割のファイルはこのアプリの NVDEC 経路でそのまま開ける。
 
+### 4.3 縁つきのタイル（試し中。ブランチ tile-overlap。2026-12-14）
+
+- 目的: タイルの境目を、エンコーダから見て「画面の端」でなくする（画質）。後で各 GPU で処理するとき、縁の受け渡しを
+  無くす（docs/IMG_PROCESS_CORE.md 5.7。縁は最大 9 画素）。
+  - 今は境目が画面の端になるので、(1) 端の外を指す動きベクトルは端の画素を伸ばした値を参照し、隣のタイルから入ってくる物は
+    参照が無い、(2) デブロッキングが境目をまたがず、両側が別々に量子化されたまま並ぶ。縁を足すと、残す画素は画面の内側になり、
+    端の悪さは捨てる縁の側へ行く。レート制御がタイルごとに違うことは残る。
+- 決め方
+  - 縁の幅 m（0 / 16 / 32 / 64）。画質を比べる間は環境変数 `CUDA_VIEWER_TILE_MARGIN` で選ぶ（`save_encode::initTileMargin`）。
+    比べ終えたら 1 つに決めて、切り替えは消す。列が 1 本なら横の縁は 0、行が 1 本なら縦の縁は 0
+    （`mx` / `my`）。
+  - 内側の大きさ = 今のタイルの大きさ（`innerW = W / cols`、`innerH = H / rows`）。書き出すタイルは全部同じ大きさ
+    `encW = innerW + 2·mx`、`encH = innerH + 2·my`。
+  - タイル (c, r) の書き出す範囲の左上（画像の座標）: `x = c·innerW − cx(c)`、`cx(c) = 0（左端の列）/ 2·mx（右端の列）/ mx（ほか）`
+    （画面の端の列は窓を内側へずらして、大きさをそろえる）。縦も同じ（`cy(r)`）。
+    `cx` / `cy` は「書き出したタイルの中で、内側が始まる位置」で、デコード側も同じ式で求める（`tile_layout.h` に 1 か所）。
+  - 条件: m は 16 の倍数（偶数であること ＋ CTU・ブロックの格子に合わせる）。`encW` / `encH` が NVENC の上限（HEVC・AV1 8192、
+    H.264 4096）以下で偶数。`innerW ≥ 2·mx`（窓が画面に収まる）。選べない幅は設定画面で出さない（`tileAllowed` と同じ所）。
+    例: 16K 4×2 で m = 64 → 3968×4448。32K 4×4 で m = 64 → 7808×4448（8192 以下）。
+- ファイルへの記録: 全体のメタデータ `comment` に `cmv-tile-margin=<m>`（mp4 は udta の ©cmt に入る。追加の設定なしで書けて読める）。
+  別ファイル（`separate_files`）でもタイルごとのファイルに同じものを書く。無ければ m = 0（今までのファイル）。
+- 変換（`encode_rows.cuh`）: `NV12Tiles` の `outW` / `outH` を `encW` / `encH` にし、タイルの左上を `ox[q]` / `oy[q]`（画像の座標）で渡す
+  （今は `(q % cols)·outW`、`(q / cols)·outH` を計算している所）。ほかは同じ（窓は画面の中なので、端で止める処理もそのまま効く）。
+- 大きさが変わる所: NVENC の入力フレーム・転送の中継・圧縮転送の大きさ（`tileSize`）、VRAM の見積もり（`encode_pool_mb`）、
+  設定画面の情報欄（書き出すタイルの大きさと、増える割合）。ビットレートは「1 本あたり」のままなので、同じ値なら縁の分だけ画質が
+  下がる（画質を比べるときは合計のビットレートをそろえる）。
+- 増えるもの: NVENC の仕事とビットレートが (encW·encH) / (innerW·innerH) 倍（16K 4×2 で m = 16 → 約 1.6%、m = 64 → 約 6.7%）。
+- 画質の比べ方（既定の m を決める）: 同じ元の動画を m = 0 / 16 / 64 で、合計のビットレートをそろえて書き出す。
+  ffmpeg で各タイルを切り抜いて並べ直し（`crop` → `xstack`）、元の動画との PSNR / SSIM を、画面全体と「境目から 32 画素以内」で出す
+  （`tools/tile_margin_psnr.ps1`。ASCII だけ）。境目の表示（タイル境界の検出）で目で見た段差も比べる。
+  - 例: `tools\tile_margin_psnr.bat -Ref 元.mp4 -Test 縁16.mp4 -Frames 300`（PowerShell の実行の制限をこの実行だけ外す .bat）。
+    タイルの並びはストリームの本数、縁は comment の印から読む。元がタイル分割なら並べ直して比べる。
+    結果は 画面全体・縦の境目・横の境目 の順に PSNR と SSIM。ffmpeg のログは比べる側の隣の `.psnr.log`
+
 ## 5. 1 フレームの流れ（save_encode::encode_video）
 
 ```
@@ -282,7 +316,7 @@ flowchart LR
 | コーデック・プロファイル（深さ）・ディザ | `codec` / `output_depth` / `dither` |
 | プリセット・チューニング・B フレーム・GOP | `preset` / `tune` / `b_frames` / `gop_size` |
 | レート制御・ビットレート | `rc_mode` / `pass_mode` / `target_bit_rate` / `max_bit_rate` / `cq` / `bitrate_basis` |
-| タイル分割・分割エンコード | `encode_tile` / `split_encode_mode` |
+| タイル分割・分割エンコード | `encode_tile` / `split_encode_mode`（縁は 4.3。今は環境変数） |
 | 音声 | `audio_enable` / `audio_codec` / `audio_bitrate` / `audio_gain_db` |
 | 別 GPU への転送の圧縮 | `xfer_codec`（`none` / `ans` / `bitcomp` / `cascaded`、既定 `ans`）/ `xfer_delta`（既定 true） |
 

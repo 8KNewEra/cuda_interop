@@ -30,4 +30,27 @@ inline bool tileCountSupported(int count)
     return tileGrid(count, c, r);
 }
 
+// ---- 縁つきのタイル（docs/ENCODE_CORE.md 4.3・DECODE_CORE.md 3.1）----
+//   書き出すタイル = 内側（今のタイルの大きさ）＋ 縁 m を両側。全部同じ大きさで、画面の端の列・行は窓を内側へずらす。
+//   書き出し（save_encode / encode_rows）と読み込み（nvgpudecode / decode_rows）が同じ式を見る
+#ifdef __CUDACC__
+#define TILE_LAYOUT_HD __host__ __device__
+#else
+#define TILE_LAYOUT_HD
+#endif
+
+// ファイルのメタデータ comment に書く印（"cmv-tile-margin=16"）
+#define TILE_MARGIN_TAG "cmv-tile-margin="
+
+// 並びの向き（列か行）の本数 n での縁（1 本なら縁は要らない）
+TILE_LAYOUT_HD inline int tileMarginFor(int n, int margin) { return n > 1 ? margin : 0; }
+
+// 書き出したタイルの中で、内側が始まる位置（idx 番目の列・行。n 本。m = その向きの縁）
+//   左端（上端）は 0、右端（下端）は 2m、ほかは m
+TILE_LAYOUT_HD inline int tileInnerOffset(int idx, int n, int m)
+{
+    if (n <= 1 || m <= 0) return 0;
+    return idx == 0 ? 0 : (idx == n - 1 ? 2 * m : m);
+}
+
 #endif // TILE_LAYOUT_H

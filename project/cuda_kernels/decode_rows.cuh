@@ -17,7 +17,7 @@
 
 #include <cuda_runtime.h>
 #include <stdint.h>
-#include "tiles_10bit.h"   // P010Tiles（8bit の NV12 も同じ並びで渡す）
+#include "tiles_10bit.h"   // P010Tiles（8bit の NV12 も同じ並びで渡す）。tile_layout.h（縁つきのタイル）も
 
 namespace decode_rows {
 
@@ -36,9 +36,14 @@ __device__ __forceinline__ void convert(const P010Tiles& t, int outW, int outH, 
     const int q = blockIdx.y;
     const int r = blockIdx.x;                    // UV の行（Y は 2r と 2r+1）
     if (q >= t.count || 2 * r >= t.srcH) return;
+    // 縁つきのタイル: 内側（cx..cx+innerW、cy..cy+innerH）だけを書く。行は頭から全部読む（詰めたタイルの差分は行頭から足す）
+    const int c  = q % t.cols, rw = q / t.cols;
+    const int cx = tileInnerOffset(c,  t.cols, t.mx);
+    const int cy = tileInnerOffset(rw, t.rows, t.my);
+    if (2 * r + 1 < cy || 2 * r >= cy + t.innerH) return;   // 縁の行（cy・innerH は偶数なので 2 行とも外）
     const bool hasB = 2 * r + 1 < t.srcH;
-    const int ox0 = (q % t.cols) * t.srcW;
-    const int oy0 = (q / t.cols) * t.srcH + 2 * r;
+    const int ox0 = c * t.innerW - cx;           // タイルの x = 0 の画像の座標（縁の分だけ左へ）
+    const int oy0 = rw * t.innerH - cy + 2 * r;
 
     const uint4* ya = reinterpret_cast<const uint4*>(t.y[q]  + size_t(2 * r) * t.yp[q]);
     const uint4* yb = reinterpret_cast<const uint4*>(t.y[q]  + size_t(hasB ? 2 * r + 1 : 2 * r) * t.yp[q]);
@@ -127,7 +132,10 @@ __device__ __forceinline__ void convert(const P010Tiles& t, int outW, int outH, 
         // 書き込み: 区間の画素 p（= x - V*base）を隣り合うスレッドで
         const int px = min(kRowThreads * V, t.srcW - V * base);
         for (int p = threadIdx.x; p < px; p += kRowThreads) {
-            const int ox = ox0 + V * base + p;
+            const int xi = V * base + p;             // タイルの中の x
+            if (xi < cx) continue;
+            if (xi >= cx + t.innerW) break;
+            const int ox = ox0 + xi;
             if (ox >= outW) break;
             const int u = sUV[p & ~1], v = sUV[(p & ~1) + 1];
             if (oy0 < outH)             write(int(sYa[p]), u, v, ox, oy0);

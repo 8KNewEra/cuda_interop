@@ -64,8 +64,8 @@ __device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, 
     const int q = blockIdx.y;
     const int r = blockIdx.x;                       // UV の行（Y はタイルの 2r と 2r+1 行）
     if (q >= t.count || 2 * r >= t.outH) return;
-    const int ox = (q % t.cols) * t.outW;           // タイルの左上（画像の座標）
-    const int y0 = (q / t.cols) * t.outH + 2 * r;
+    const int ox = t.ox[q];                         // タイルの左上（画像の座標。縁つきなら縁を含む窓の左上）
+    const int y0 = t.oy[q] + 2 * r;
     if (y0 >= srcH) return;
     const int  y1   = min(y0 + 1, srcH - 1);        // 色差の 2×2 の下の行（画像の端で止める）
     const bool hasB = 2 * r + 1 < t.outH && y0 + 1 < srcH;

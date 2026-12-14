@@ -158,6 +158,11 @@ private:
     void initialized_ffmpeg_hardware_context(int i);
     void initialized_ffmpeg_codec_context(int i);
     int height_,width_;          // 書き出す大きさ（偶数に切り下げ済み）
+    // 縁つきのタイル（docs/ENCODE_CORE.md 4.3。cuda_kernels/tile_layout.h）。内側 = 画像の上の 1 タイル、書き出すタイル = 内側 ＋ 縁 ×2
+    //   今は画質を比べるため CUDA_VIEWER_TILE_MARGIN（0 / 16 / 32 / 64）で選ぶ。比べ終えたら 1 つに決める
+    int tileMargin_ = 0, mx_ = 0, my_ = 0;
+    int innerW_ = 0, innerH_ = 0, encW_ = 0, encH_ = 0;
+    void initTileMargin();
     int texW_ = 0, texH_ = 0;    // 入力（全解像度の画像）の大きさ。width_ / height_ は偶数に切り下げた書き出す大きさ
 
     void encode_video(VideoFrame Frame,

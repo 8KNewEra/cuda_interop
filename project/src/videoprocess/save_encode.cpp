@@ -177,6 +177,7 @@ void save_encode::init(int h,int w,bool srcRgba16_) {
         qDebug() << "[save_encode] 幅・高さが奇数なので" << w << "x" << h << "→" << width_ << "x" << height_ << "で書き出す";
     frame_index = 0;
     int ret = 0;
+    initTileMargin();
 
     // ★ 出力の形は最初に確定させる。下のログも分岐も参照する。
     separate_ = encodeSettings.separate_files;
@@ -239,14 +240,11 @@ void save_encode::init(int h,int w,bool srcRgba16_) {
 
     // ---- 参考: リングが消費する VRAM を出しておく ----
     {
-        const int wt = std::max(1, encodeSettings.width_tile);
-        const int ht = std::max(1, encodeSettings.height_tile);
         const int tiles = std::max(1, encodeSettings.encode_tile);
         const double one_mb =
-            (double)(width_ / wt) * (double)(height_ / ht) * 1.5 * (out10 ? 2 : 1) / (1024.0 * 1024.0);
-        // ★ 設定画面の「想定使用 VRAM」と同じ式（encode_pool_mb。P010 は 1 サンプル 2 バイト）
-        const int total_mb = encode_pool_mb(width_ / wt, height_ / ht,
-                                            encodeRingSize, tiles, out10 ? 2 : 1);
+            (double)encW_ * (double)encH_ * 1.5 * (out10 ? 2 : 1) / (1024.0 * 1024.0);
+        // ★ 設定画面の「想定使用 VRAM」と同じ式（encode_pool_mb。P010 は 1 サンプル 2 バイト）。縁つきなら書き出すタイルの大きさ
+        const int total_mb = encode_pool_mb(encW_, encH_, encodeRingSize, tiles, out10 ? 2 : 1);
 
         qDebug() << "[save_encode] 出力 =" << (separate_ ? "タイルごとに別ファイル" : "1ファイル")
                  << " files =" << (separate_ ? tiles : 1);
@@ -401,6 +399,9 @@ void save_encode::init(int h,int w,bool srcRgba16_) {
         AVFormatContext* f = files_[fi];
         const QString p = separate_ ? tile_path(fi) : encodeSettings.encode_path;
 
+        // 縁つきのタイルなら印を書く（読み込み側が切り抜く。docs/ENCODE_CORE.md 4.3）
+        if (tileMargin_ > 0)
+            av_dict_set(&f->metadata, "comment", QByteArray(TILE_MARGIN_TAG + QByteArray::number(tileMargin_)).constData(), 0);
         ret = avio_open(&f->pb, p.toUtf8().constData(), AVIO_FLAG_WRITE);
         if (ret < 0) throw_text(QStringLiteral("出力ファイルを開けません（%1）").arg(av_err_text(ret)));
         openedPaths_.push_back(p);   // 失敗したときに消す
@@ -651,8 +652,8 @@ void save_encode::initialized_ffmpeg_codec_context(int i){
         throw_text(QStringLiteral("エンコーダ %1 が GPU のフレームを受け取れません").arg(encodeSettings.codec));
 
     //メタデータ設定
-    ve[i]->codec_ctx->width = width_/encodeSettings.width_tile;
-    ve[i]->codec_ctx->height = height_/encodeSettings.height_tile;
+    ve[i]->codec_ctx->width  = encW_;   // 書き出すタイル（縁つきなら内側 ＋ 縁 ×2）
+    ve[i]->codec_ctx->height = encH_;
     ve[i]->codec_ctx->pix_fmt = hw_pix_fmt;
     ve[i]->codec_ctx->sw_pix_fmt = out10 ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
     // 8bit / 10bit とも BT.709 limited で変換している（encode_8bit.cu / encode_10bit.cu）。その旨を書いておく
@@ -788,8 +789,8 @@ void save_encode::initialized_ffmpeg_hardware_context(int i)
 
     frames_ctx->format    = AV_PIX_FMT_CUDA;
     frames_ctx->sw_format = out10 ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;   // 10bit 出力は P010
-    frames_ctx->width     = width_  / encodeSettings.width_tile;
-    frames_ctx->height    = height_ / encodeSettings.height_tile;
+    frames_ctx->width     = encW_;
+    frames_ctx->height    = encH_;
     frames_ctx->initial_pool_size = encodeRingSize + 4;
     ret = av_hwframe_ctx_init(ve[i]->hw_frames_ctx);
     if (ret < 0)
@@ -1075,12 +1076,47 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
 }
 
 // ==============================================================
-// 1 タイルの大きさ（書き出す大きさ width_ / height_ をタイル数で割ったもの。P010 は 1 要素 2 バイト）
+// 縁つきのタイルの大きさを決める（docs/ENCODE_CORE.md 4.3）
+//   今は画質を比べるため CUDA_VIEWER_TILE_MARGIN（0 / 16 / 32 / 64）で選ぶ。比べ終えたら 1 つに決めて、この切り替えは消す。
+//   書き出すタイルが NVENC の上限（HEVC・AV1 8192、H.264 4096）を超える・窓が画面に収まらないときは縁なしにする
+// ==============================================================
+void save_encode::initTileMargin()
+{
+    const int count = std::max(1, encodeSettings.encode_tile);
+    const int cols  = count > 1 ? std::max(1, encodeSettings.width_tile)  : 1;
+    const int rows  = count > 1 ? std::max(1, encodeSettings.height_tile) : 1;
+    innerW_ = width_  / cols;
+    innerH_ = height_ / rows;
+    int m = count > 1 ? std::max(0, qEnvironmentVariableIntValue("CUDA_VIEWER_TILE_MARGIN")) : 0;
+    if (m % 16 != 0 || m > 64) {
+        qWarning() << "[save_encode] CUDA_VIEWER_TILE_MARGIN は 0 / 16 / 32 / 64:" << m << "→ 縁なし";
+        m = 0;
+    }
+    const int limit = encodeSettings.codec.contains("264") ? 4096 : 8192;
+    const int mx = tileMarginFor(cols, m), my = tileMarginFor(rows, m);
+    if (m > 0 && (innerW_ + 2 * mx > limit || innerH_ + 2 * my > limit || innerW_ < 2 * mx || innerH_ < 2 * my)) {
+        qWarning() << "[save_encode] 縁" << m << "を足すとタイルが" << innerW_ + 2 * mx << "x" << innerH_ + 2 * my
+                   << "になり書き出せない（上限" << limit << "）→ 縁なし";
+        m = 0;
+    }
+    tileMargin_ = m;
+    mx_ = tileMarginFor(cols, m);
+    my_ = tileMarginFor(rows, m);
+    encW_ = innerW_ + 2 * mx_;
+    encH_ = innerH_ + 2 * my_;
+    if (m > 0)
+        qInfo().noquote() << QString("[save_encode] 縁つきのタイル: 縁 %1、内側 %2x%3 → 書き出すタイル %4x%5（%6% 増）")
+                                 .arg(m).arg(innerW_).arg(innerH_).arg(encW_).arg(encH_)
+                                 .arg((double(encW_) * encH_ / (double(innerW_) * innerH_) - 1) * 100, 0, 'f', 1);
+}
+
+// ==============================================================
+// 1 タイルの大きさ（書き出す大きさ width_ / height_ をタイル数で割った内側 ＋ 縁。P010 は 1 要素 2 バイト）
 // ==============================================================
 save_encode::TileSize save_encode::tileSize() const
 {
-    const int w = width_ / encodeSettings.width_tile;
-    const int h = height_ / encodeSettings.height_tile;
+    const int w = encW_;   // 縁つきなら内側 ＋ 縁 ×2
+    const int h = encH_;
     const size_t bps = out10 ? 2 : 1;
     return { w, h, size_t(w) * bps, size_t((w + 1) & ~1) * bps };
 }
@@ -1095,8 +1131,15 @@ NV12Tiles save_encode::encodeRowsTiles(int slot)
     NV12Tiles t = {};
     t.count = (int)ve.size();
     t.cols  = (t.count == 1) ? 1 : encodeSettings.width_tile;
-    t.outW  = (t.count == 1) ? width_  : width_  / encodeSettings.width_tile;
-    t.outH  = (t.count == 1) ? height_ : height_ / encodeSettings.height_tile;
+    t.outW  = encW_;   // 書き出すタイル（縁つきなら内側 ＋ 縁 ×2。1 本なら全体）
+    t.outH  = encH_;
+    // タイルの左上（画像の座標）。縁つきなら縁を含む窓の左上（画面の端の列・行は窓を内側へずらす。tile_layout.h）
+    const int rows = std::max(1, (t.count == 1) ? 1 : encodeSettings.height_tile);
+    for (int i = 0; i < t.count; i++) {
+        const int c = i % t.cols, r = i / t.cols;
+        t.ox[i] = c * innerW_ - tileInnerOffset(c, t.cols, mx_);
+        t.oy[i] = r * innerH_ - tileInnerOffset(r, rows, my_);
+    }
     // 全タイルに書き込み先を入れる（入れ損ねたタイルはカーネルが空の先へ書いて不正アクセスになる）。
     //   本数はコンストラクタで tileCountSupported を確かめ済み（kMaxTiles 以下）
     for (int i = 0; i < t.count; i++) {

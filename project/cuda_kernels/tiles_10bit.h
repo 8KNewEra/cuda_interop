@@ -23,6 +23,13 @@ struct P010Tiles {
     //   （pitch = 1 行のバイト数）で、値はそのまま（P010 は >>6 済み）。delta = 1 なら行内の差分（ジグザグ）で、変換と一緒に戻す
     uint8_t        packed[kMaxTiles];
     int            delta;
+    // 縁つきのタイル（tile_layout.h）。srcW / srcH は書き出されたタイルの大きさ、innerW / innerH は内側（画像の上の 1 タイル）。
+    //   mx / my はその向きの縁（縁なしなら 0 で、innerW = srcW）
+    int            innerW;
+    int            innerH;
+    int            rows;
+    int            mx;
+    int            my;
 };
 
 // NVENC へ渡す NV12 タイル（エンコード出力）。タイルは左上から行ごとの順。10bit の P010 も同じ並びで渡す
@@ -40,6 +47,9 @@ struct NV12Tiles {
     //   （P010Tiles の packed / delta と対）
     uint8_t  packed[kMaxTiles];
     int      delta;
+    // 縁つきのタイル（tile_layout.h）: タイルの左上（画像の座標）。縁なしなら (q % cols)·outW、(q / cols)·outH
+    int      ox[kMaxTiles];
+    int      oy[kMaxTiles];
 };
 
 #endif // TILES_10BIT_H
