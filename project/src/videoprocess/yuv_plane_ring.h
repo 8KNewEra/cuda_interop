@@ -17,7 +17,7 @@
 //
 //   NVDEC経路（nvgpudecode）は FFmpeg 側のフレームプールをそのまま
 //   指すのでこれを必要としない。よって decode_thread には置かず、
-//   必要な派生クラス（cpudecode / avidecode）が持つ。
+//   必要な CPU デコード（cpudecode / avidecode）が持つ。
 //
 //   面数は「同時に走りうるフレーム数 + 1」あれば足りる。
 //   16K 422P10 は1面あたり約531MBなので増やしすぎないこと。

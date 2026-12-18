@@ -948,19 +948,24 @@ void EncodeController::cancel()
     emit stateChanged();
 }
 
-void EncodeController::encodeEnded(const QString& elapsed)
+void EncodeController::encodeEnded(const QString& elapsed, int framesWritten)
 {
     // キャンセルしても途中までのファイルは閉じて書き終える
     encoding_ = false;
     finished_ok_ = !canceled_;
-    if (!canceled_) progress_ = progress_max_;
+    // 進捗は実際に書いたコマ数にする（以前は完了なら総数で埋めていて、範囲の終わりより前でファイルが終わっても 100% と出た）
+    progress_ = std::clamp(framesWritten, 0, progress_max_);
     // 平均速度 = 書き出したフレーム数 / 開始からの時間
     const double sec = totalTimer_.isValid() ? totalTimer_.nsecsElapsed() / 1e9 : 0.0;
     const QString avg = sec > 0.0 ? QString(" · 平均 %1 fps").arg(progress_ / sec, 0, 'f', 2) : QString();
     encode_fps_ = 0.0;
     fpsTimer_.invalidate();
+    // ファイルが範囲の終わりより前で終わった（docs/DECODE_CORE.md 3.1）: 書いた分は正しいが、足りないことを出す
+    const QString shortNote = (!canceled_ && progress_ < progress_max_)
+        ? QString(" · 範囲の途中でファイル終了（%1 / %2 フレーム）").arg(progress_).arg(progress_max_)
+        : QString();
     status_ = canceled_ ? QString("キャンセル · 途中まで保存（%1%2）").arg(elapsed, avg)
-                        : QString("完了 · 処理時間 %1%2").arg(elapsed, avg);
+                        : QString("完了 · 処理時間 %1%2%3").arg(elapsed, avg, shortNote);
     canceled_ = false;
     updateTileAllocation();
     emit changed();

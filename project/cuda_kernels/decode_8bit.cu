@@ -1,38 +1,39 @@
 // ==============================================================
 // 8bit 経路: デコード結果 → RGBA8（全解像度の画像へ surface 経由で直接書く）
-//   入力は 8bit / 10bit どちらもあるが、出力は常に RGBA8（10bit 入力も 8bit に落とす）
+//   8bit の素材だけが来る（9bit 以上の素材は decode_10bit.cu の RGBA16 経路。VideoEngine::wantsRgba16）
 //
 //   前半: NVDEC の NV12。行ごとのカーネル（decode_rows_nv12_to_rgba8_kernel、decode_rows.cuh）が本線で、
 //         圧縮転送の詰めたタイルもこれで読む。画素ごとの nv12_tiles_to_rgba8_surf_kernel は先頭・pitch が 16 の倍数で
 //         ないときの予備（10bit の p010_tiles_to_rgba16_surf_kernel と対。本数は tile_layout.h の 1〜16 本）。
-//   後半: CPU デコード（cpudecode / avidecode）の YUV / RGB プレーン
+//   後半: CPU デコード（cpudecode / avidecode）の 8bit の YUV プレーン（10bit のプレーンは decode_10bit.cu の RGBA16 経路）
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
 //   書き込みは SplitSurf::write（画素の座標で渡す。1 辺 16384 を超える画像は面に分かれる: split_image.h）。
-//   色の行列は全カーネル BT.709（10bit 経路・エンコード側と同じ。HDR は非対応）。
-//   レンジは limited（16-235）。yuv422p_8bit だけは旧実装どおり full range（0-255）として読む。
+//   色の行列とレンジは引数の YuvCoef（yuv_matrix.h。素材ごとに決める。docs/DECODE_CORE.md 5.4）。
+//   どのカーネルも同じ式（yuv8_to_rgba_8bit。小数点以下は切り捨て）なので、同じ素材は NVDEC でも CPU デコードでも同じ値になる。
 // ==============================================================
 #include <cuda_runtime.h>
 #include <surface_indirect_functions.h>
 #include "decode_rows.cuh"
 #include "split_image.h"
+#include "yuv_matrix.h"
 
 // ##############################################################
 // NVDEC の NV12
 // ##############################################################
 
 // --------------------------------------------------------------
-// 共通: NV12 の 1 画素を RGBA へ（BT.709 limited range）
+// 共通: 8bit の Y / U / V の 1 画素を RGBA へ（係数は YuvCoef の 8bit 用。BT.709 limited は以前の値そのまま）
 // --------------------------------------------------------------
-__device__ __forceinline__ uchar4 yuv8_to_rgba_8bit(int Y, int U, int V)
+__device__ __forceinline__ uchar4 yuv8_to_rgba_8bit(int Y, int U, int V, const YuvCoef& c)
 {
-    float fY = (float)Y - 16.0f;
-    float fU = (float)U - 128.0f;
-    float fV = (float)V - 128.0f;
+    float fY = (float)Y - c.yOff;
+    float fU = (float)U - c.cOff;
+    float fV = (float)V - c.cOff;
 
-    float R = 1.1644f * fY + 1.7927f * fV;
-    float G = 1.1644f * fY - 0.2132f * fU - 0.5329f * fV;
-    float B = 1.1644f * fY + 2.1124f * fU;
+    float R = c.ky * fY + c.krv * fV;
+    float G = c.ky * fY - c.kgu * fU - c.kgv * fV;
+    float B = c.ky * fY + c.kbu * fU;
 
     uchar4 p;
     p.x = (uint8_t)fminf(fmaxf(R, 0.0f), 255.0f);
@@ -45,7 +46,7 @@ __device__ __forceinline__ uchar4 yuv8_to_rgba_8bit(int Y, int U, int V)
 __device__ __forceinline__ uchar4 nv12_pixel_to_rgba_8bit(
     const uint8_t* Yp, size_t pitchY,
     const uint8_t* UVp, size_t pitchUV,
-    int sx, int sy)
+    int sx, int sy, const YuvCoef& c)
 {
     int Y = (int)Yp[sy * pitchY + sx];
 
@@ -54,7 +55,7 @@ __device__ __forceinline__ uchar4 nv12_pixel_to_rgba_8bit(
 
     int U = (int)UVp[uv_y * pitchUV + uv_x + 0];
     int V = (int)UVp[uv_y * pitchUV + uv_x + 1];
-    return yuv8_to_rgba_8bit(Y, U, V);
+    return yuv8_to_rgba_8bit(Y, U, V, c);
 }
 
 // ==============================================================
@@ -64,9 +65,10 @@ __device__ __forceinline__ uchar4 nv12_pixel_to_rgba_8bit(
 namespace {
 struct WriteRgba8 {
     SplitSurf out;
+    YuvCoef   c;
     __device__ void operator()(int Y, int U, int V, int x, int y) const
     {
-        out.write(yuv8_to_rgba_8bit(Y, U, V), x, y);
+        out.write(yuv8_to_rgba_8bit(Y, U, V, c), x, y);
     }
 };
 }
@@ -75,9 +77,10 @@ extern "C"
 __global__ void decode_rows_nv12_to_rgba8_kernel(
     SplitSurf out,
     P010Tiles t,
-    int outW, int outH)
+    int outW, int outH,
+    YuvCoef c)
 {
-    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8{ out });
+    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8{ out, c });
 }
 
 // ==============================================================
@@ -88,7 +91,8 @@ extern "C"
 __global__ void nv12_tiles_to_rgba8_surf_kernel(
     SplitSurf out,
     P010Tiles t,
-    int outW, int outH)
+    int outW, int outH,
+    YuvCoef c)
 {
     const int ox = blockIdx.x * blockDim.x + threadIdx.x;
     const int oy = blockIdx.y * blockDim.y + threadIdx.y;
@@ -99,38 +103,16 @@ __global__ void nv12_tiles_to_rgba8_surf_kernel(
     const int q  = ty * t.cols + tx;
     if (tx >= t.cols || q >= t.count) return;
 
-    const uchar4 pixel = nv12_pixel_to_rgba_8bit(t.y[q], t.yp[q], t.uv[q], t.uvp[q], ox - tx * t.srcW, oy - ty * t.srcH);
+    const uchar4 pixel = nv12_pixel_to_rgba_8bit(t.y[q], t.yp[q], t.uv[q], t.uvp[q], ox - tx * t.srcW, oy - ty * t.srcH, c);
     out.write(pixel, ox, oy);
 }
 
 // ##############################################################
-// CPU デコードの YUV / RGB プレーン
+// CPU デコードの 8bit の YUV プレーン（式は NVDEC と同じ yuv8_to_rgba_8bit）
 // ##############################################################
 
-// --------------------------------------------------------------
-// 共通ヘルパ（CPU デコード用）
-// --------------------------------------------------------------
-__device__ __forceinline__ unsigned short load10(const unsigned short* p, int is_be)
-{
-    unsigned short v = *p;
-    return is_be ? (unsigned short)(v >> 6) : (unsigned short)(v & 0x03FF);
-}
-
-__device__ __forceinline__ unsigned char clampu8(float v)
-{
-    return (unsigned char)(v < 0.f ? 0.f : (v > 255.f ? 255.f : v));
-}
-
-__device__ __forceinline__ void write_rgba(
-    const SplitSurf& out, int x, int y,
-    unsigned char R, unsigned char G, unsigned char B)
-{
-    uchar4 px = make_uchar4(R, G, B, 255);
-    out.write(px, x, y);
-}
-
 // ==============================================================
-// YUV420P 8bit（limited range BT.709）
+// YUV420P 8bit
 // ==============================================================
 extern "C"
 __global__ void yuv420p_to_rgba_8bit_surf_kernel(
@@ -138,75 +120,23 @@ __global__ void yuv420p_to_rgba_8bit_surf_kernel(
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
-    int width, int height)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (x >= width || y >= height) return;
-
-    uint8_t Y = y_plane[y * y_pitch + x];
-
-    int uv_x = x >> 1;
-    int uv_y = y >> 1;
-
-    uint8_t U = u_plane[uv_y * u_pitch + uv_x];
-    uint8_t V = v_plane[uv_y * v_pitch + uv_x];
-
-    int C = (int)Y - 16;
-    int D = (int)U - 128;
-    int E = (int)V - 128;
-
-    int R = (298 * C + 459 * E + 128) >> 8;             // BT.709 limited（×256 の整数係数）
-    int G = (298 * C -  55 * D - 136 * E + 128) >> 8;
-    int B = (298 * C + 541 * D + 128) >> 8;
-
-    R = min(max(R, 0), 255);
-    G = min(max(G, 0), 255);
-    B = min(max(B, 0), 255);
-
-    write_rgba(out, x, y, (unsigned char)R, (unsigned char)G, (unsigned char)B);
-}
-
-// ==============================================================
-// YUV420P 10bit
-// ==============================================================
-extern "C"
-__global__ void yuv420p_to_rgba_10bit_surf_kernel(
-    SplitSurf out,
-    const uint8_t* y_plane, size_t y_pitch,
-    const uint8_t* u_plane, size_t u_pitch,
-    const uint8_t* v_plane, size_t v_pitch,
     int width, int height,
-    int is_be)
+    YuvCoef c)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
 
     if (x >= width || y >= height) return;
 
-    const unsigned short* y_row = (const unsigned short*)(y_plane + y * y_pitch);
-    const unsigned short* u_row = (const unsigned short*)(u_plane + (y >> 1) * u_pitch);
-    const unsigned short* v_row = (const unsigned short*)(v_plane + (y >> 1) * v_pitch);
-
-    unsigned short Y10 = load10(&y_row[x],      is_be);
-    unsigned short U10 = load10(&u_row[x >> 1], is_be);
-    unsigned short V10 = load10(&v_row[x >> 1], is_be);
-
-    float Y = (float)(Y10 - 64)  * (1.0f / (940 - 64));
-    float U = (float)(U10 - 512) * (1.0f / (960 - 64));
-    float V = (float)(V10 - 512) * (1.0f / (960 - 64));
-
-    float R = Y + 1.5748f * V;
-    float G = Y - 0.1873f * U - 0.4681f * V;
-    float B = Y + 1.8556f * U;
-
-    write_rgba(out, x, y,
-               clampu8(R * 255.f), clampu8(G * 255.f), clampu8(B * 255.f));
+    const int Y = y_plane[y * y_pitch + x];
+    const int U = u_plane[(y >> 1) * u_pitch + (x >> 1)];
+    const int V = v_plane[(y >> 1) * v_pitch + (x >> 1)];
+    out.write(yuv8_to_rgba_8bit(Y, U, V, c), x, y);
 }
 
 // ==============================================================
-// YUV422P 8bit（full range BT.709。レンジは旧実装どおり full）
+// YUV422P 8bit
+//   以前はこれだけ full range 決め打ちだった。今はほかと同じく素材の情報で決める（無ければ limited。docs/DECODE_CORE.md 5.4）
 // ==============================================================
 extern "C"
 __global__ void yuv422p_to_rgba_8bit_surf_kernel(
@@ -214,67 +144,18 @@ __global__ void yuv422p_to_rgba_8bit_surf_kernel(
     const uint8_t* y_plane, size_t y_pitch,
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
-    int width, int height)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (x >= width || y >= height) return;
-
-    int Y = (int)y_plane[y * y_pitch + x];
-    int U = (int)u_plane[y * u_pitch + (x >> 1)];
-    int V = (int)v_plane[y * v_pitch + (x >> 1)];
-
-    int C = Y;
-    int D = U - 128;
-    int E = V - 128;
-
-    int R = C + ((1613 * E) >> 10);                     // BT.709 full（×1024 の整数係数）
-    int G = C - ((192 * D + 479 * E) >> 10);
-    int B = C + ((1900 * D) >> 10);
-
-    R = min(max(R, 0), 255);
-    G = min(max(G, 0), 255);
-    B = min(max(B, 0), 255);
-
-    write_rgba(out, x, y, (unsigned char)R, (unsigned char)G, (unsigned char)B);
-}
-
-// ==============================================================
-// YUV422P 10bit
-// ==============================================================
-extern "C"
-__global__ void yuv422p_to_rgba_10bit_surf_kernel(
-    SplitSurf out,
-    const uint8_t* y_plane, size_t y_pitch,
-    const uint8_t* u_plane, size_t u_pitch,
-    const uint8_t* v_plane, size_t v_pitch,
     int width, int height,
-    int is_be)
+    YuvCoef c)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
 
     if (x >= width || y >= height) return;
 
-    const unsigned short* y_row = (const unsigned short*)(y_plane + y * y_pitch);
-    const unsigned short* u_row = (const unsigned short*)(u_plane + y * u_pitch);
-    const unsigned short* v_row = (const unsigned short*)(v_plane + y * v_pitch);
-
-    unsigned short Y10 = load10(&y_row[x],      is_be);
-    unsigned short U10 = load10(&u_row[x >> 1], is_be);
-    unsigned short V10 = load10(&v_row[x >> 1], is_be);
-
-    float Y = (float)(Y10 - 64)  * (1.0f / (940 - 64));
-    float U = (float)(U10 - 512) * (1.0f / (960 - 64));
-    float V = (float)(V10 - 512) * (1.0f / (960 - 64));
-
-    float R = Y + 1.5748f * V;
-    float G = Y - 0.1873f * U - 0.4681f * V;
-    float B = Y + 1.8556f * U;
-
-    write_rgba(out, x, y,
-               clampu8(R * 255.f), clampu8(G * 255.f), clampu8(B * 255.f));
+    const int Y = y_plane[y * y_pitch + x];
+    const int U = u_plane[y * u_pitch + (x >> 1)];
+    const int V = v_plane[y * v_pitch + (x >> 1)];
+    out.write(yuv8_to_rgba_8bit(Y, U, V, c), x, y);
 }
 
 // ==============================================================
@@ -284,7 +165,8 @@ extern "C"
 __global__ void uyvy422_to_rgba_8bit_surf_kernel(
     SplitSurf out,
     const uint8_t* yuv, size_t yuv_pitch,
-    int width, int height)
+    int width, int height,
+    YuvCoef c)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -294,50 +176,8 @@ __global__ void uyvy422_to_rgba_8bit_surf_kernel(
     const uint8_t* row = yuv + y * yuv_pitch;
     int pair = (x >> 1) * 4;                  // U Y0 V Y1
 
-    uint8_t U = row[pair + 0];
-    uint8_t Y = row[pair + 1 + ((x & 1) << 1)];
-    uint8_t V = row[pair + 2];
-
-    int C = (int)Y - 16;
-    int D = (int)U - 128;
-    int E = (int)V - 128;
-
-    int R = (298 * C + 459 * E + 128) >> 8;             // BT.709 limited（×256 の整数係数）
-    int G = (298 * C -  55 * D - 136 * E + 128) >> 8;
-    int B = (298 * C + 541 * D + 128) >> 8;
-
-    R = min(max(R, 0), 255);
-    G = min(max(G, 0), 255);
-    B = min(max(B, 0), 255);
-
-    write_rgba(out, x, y, (unsigned char)R, (unsigned char)G, (unsigned char)B);
-}
-
-// ==============================================================
-// GBRP10 → RGBA8
-//   呼び出し側が r/g/b の順で正しいプレーンを渡すこと
-//   （AVFrame の data[] は G,B,R の順）
-// ==============================================================
-extern "C"
-__global__ void rgb_to_rgba_10bit_surf_kernel(
-    SplitSurf out,
-    const uint8_t* r_plane, size_t r_pitch,
-    const uint8_t* g_plane, size_t g_pitch,
-    const uint8_t* b_plane, size_t b_pitch,
-    int width, int height)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (x >= width || y >= height) return;
-
-    const unsigned short* Rp = (const unsigned short*)(r_plane + y * r_pitch);
-    const unsigned short* Gp = (const unsigned short*)(g_plane + y * g_pitch);
-    const unsigned short* Bp = (const unsigned short*)(b_plane + y * b_pitch);
-
-    unsigned char R8 = (unsigned char)((Rp[x] + 2) >> 2);
-    unsigned char G8 = (unsigned char)((Gp[x] + 2) >> 2);
-    unsigned char B8 = (unsigned char)((Bp[x] + 2) >> 2);
-
-    write_rgba(out, x, y, R8, G8, B8);
+    const int U = row[pair + 0];
+    const int Y = row[pair + 1 + ((x & 1) << 1)];
+    const int V = row[pair + 2];
+    out.write(yuv8_to_rgba_8bit(Y, U, V, c), x, y);
 }

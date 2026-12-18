@@ -123,11 +123,14 @@ Page {
             else win.alertQueue = win.alertQueue.concat([a])
         }
     }
+    // 書き出し中に閉じる操作が来た（player.closeConfirmRequested）。「はい」で中断してから閉じる
+    property bool closeConfirmOpen: false
+    Connections { target: player; function onCloseConfirmRequested() { win.closeConfirmOpen = true } }
     function nextAlert() {
         win.alertCur = win.alertQueue.length > 0 ? win.alertQueue[0] : null
         win.alertQueue = win.alertQueue.slice(1)
     }
-    readonly property bool modalOpen: encodeOpen || shotOpen || propsOpen || decodeOpen || alertCur !== null
+    readonly property bool modalOpen: encodeOpen || shotOpen || propsOpen || decodeOpen || alertCur !== null || closeConfirmOpen
     // 操作可能か（ダイアログなし かつ 重い処理中でない）
     // busy: 高精度シーク・画像保存などの重い処理中。controlsEnabled は未オープン時も
     //   false なので「ファイルを開いていて操作不可」のときだけ busy とする。
@@ -793,5 +796,21 @@ Page {
         title: win.alertCur ? win.alertCur.title : ""
         text:  win.alertCur ? win.alertCur.text : ""
         onClosed: win.nextAlert()
+    }
+
+    // 書き出し中に閉じる確認（警告より上）
+    AlertDialog {
+        anchors.fill: parent
+        anchors.topMargin: titleBar.visible ? titleBar.height : 0
+        visible: win.closeConfirmOpen
+        focus: visible
+        onVisibleChanged: if (visible) forceActiveFocus()
+        level: "warning"
+        title: "書き出し中です"
+        text: "書き出しを中止して閉じますか？\n途中までのファイルは保存されます。"
+        okText: "はい"
+        cancelText: "いいえ"
+        onClosed: { win.closeConfirmOpen = false; player.cancelEncodeAndQuit() }
+        onCanceled: win.closeConfirmOpen = false
     }
 }

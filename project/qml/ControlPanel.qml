@@ -104,6 +104,7 @@ Rectangle {
             value: player.frameNo
             rangeStart: player.rangeStart
             rangeEnd: player.rangeEnd
+            formatTime: (v) => player.formatFrameTime(v)
             onScrubbed: (v) => player.scrub(v)
             onReleased: (v) => player.scrubRelease(v)
             onStartMoved: (v) => player.setRangeStartFrame(v)

@@ -7,6 +7,7 @@
 #include "src/main/__global__.h"
 #include "cuda_kernels/tiles_10bit.h"      // P010Tiles / NV12Tiles（10bit 経路の引数）
 #include "cuda_kernels/split_image.h"      // SplitSurf / SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
+#include "cuda_kernels/yuv_matrix.h"       // YuvCoef（デコードの変換の色の行列とレンジ）
 #include "cuda_kernels/histogram_10bit.h"  // HistData10（10bit 経路のヒストグラム、1024 段）
 #include "cuda_kernels/proc_filters.h"     // 処理パスのカーネルの引数（procgpu::Image など）
 #include "cuda_kernels/display_view.h"     // 表示用の縮小と表示ツールの引数（dispgpu::ViewArgs）
@@ -21,35 +22,21 @@ public:
     CUDA_ImageProcess();
     ~CUDA_ImageProcess();
 
-    // ---- CPU デコードの YUV / RGB プレーン → RGBA の surface（RGBA8）----
+    // ---- CPU デコードの 8bit の YUV プレーン → RGBA の surface（RGBA8）----
+    //   c: 色の行列とレンジ（yuv_matrix.h の makeYuvCoef。8bit で作ったもの）
     bool yuv420p_to_RGBA_8bit_surf(SplitSurf out,
                                    uint8_t* d_y, size_t pitch_y,
                                    uint8_t* d_u, size_t pitch_u,
                                    uint8_t* d_v, size_t pitch_v,
-                                   int width, int height, cudaStream_t stream);
-    bool yuv420p_to_RGBA_10bit_surf(SplitSurf out,
-                                    uint8_t* d_y, size_t pitch_y,
-                                    uint8_t* d_u, size_t pitch_u,
-                                    uint8_t* d_v, size_t pitch_v,
-                                    int width, int height, int is_be, cudaStream_t stream);
+                                   int width, int height, const YuvCoef& c, cudaStream_t stream);
     bool yuv422p_to_RGBA_8bit_surf(SplitSurf out,
                                    uint8_t* d_y, size_t pitch_y,
                                    uint8_t* d_u, size_t pitch_u,
                                    uint8_t* d_v, size_t pitch_v,
-                                   int width, int height, cudaStream_t stream);
-    bool yuv422p_to_RGBA_10bit_surf(SplitSurf out,
-                                    uint8_t* d_y, size_t pitch_y,
-                                    uint8_t* d_u, size_t pitch_u,
-                                    uint8_t* d_v, size_t pitch_v,
-                                    int width, int height, int is_be, cudaStream_t stream);
+                                   int width, int height, const YuvCoef& c, cudaStream_t stream);
     bool uyvy422_to_RGBA_8bit_surf(SplitSurf out,
                                    uint8_t* d_yuv, size_t pitch_yuv,
-                                   int width, int height, cudaStream_t stream);
-    bool rgb_to_RGBA_10bit_surf(SplitSurf out,
-                                uint8_t* d_r, size_t pitch_r,
-                                uint8_t* d_g, size_t pitch_g,
-                                uint8_t* d_b, size_t pitch_b,
-                                int width, int height, cudaStream_t stream);
+                                   int width, int height, const YuvCoef& c, cudaStream_t stream);
 
 
     // ---- ヒストグラム ----
@@ -62,25 +49,26 @@ public:
     // NVDEC のタイル → RGBA の surface（QML 版。タイルの本数によらない。P010Tiles に NV12 / P010 のタイルを入れて渡す）
     //   decode_rows_*: 本線（行ごと。圧縮転送の詰めたタイルも扱う。条件: 先頭と pitch が 16 の倍数）
     //   *_tiles_*    : 画素ごとの予備。先頭・pitch が 16 の倍数でないとき（詰めたタイルは扱えない）
+    //   c: 色の行列とレンジ（makeYuvCoef。nv12 は 8bit、p010 は 10bit で作ったもの）
     bool decode_rows_nv12_to_rgba8(SplitSurf out, const P010Tiles& tiles,
-                                   int outW, int outH, cudaStream_t stream);
+                                   int outW, int outH, const YuvCoef& c, cudaStream_t stream);
     bool decode_rows_p010_to_rgba16(SplitSurf out, const P010Tiles& tiles,
-                                    int outW, int outH, cudaStream_t stream);
+                                    int outW, int outH, const YuvCoef& c, cudaStream_t stream);
     bool nv12_tiles_to_rgba8_surf(SplitSurf out, const P010Tiles& tiles,
-                                  int outW, int outH, cudaStream_t stream);
+                                  int outW, int outH, const YuvCoef& c, cudaStream_t stream);
     bool p010_tiles_to_rgba16_surf(SplitSurf out, const P010Tiles& tiles,
-                                   int outW, int outH, cudaStream_t stream);
-    // CPU デコードの 10bit プレーン → RGBA の surface（RGBA16）
+                                   int outW, int outH, const YuvCoef& c, cudaStream_t stream);
+    // CPU デコードの 10bit プレーン → RGBA の surface（RGBA16。c は 10bit で作ったもの）
     bool yuv420p10_to_rgba16_surf(SplitSurf out,
                                   uint8_t* d_y, size_t pitch_y,
                                   uint8_t* d_u, size_t pitch_u,
                                   uint8_t* d_v, size_t pitch_v,
-                                  int width, int height, int is_be, cudaStream_t stream);
+                                  int width, int height, int is_be, const YuvCoef& c, cudaStream_t stream);
     bool yuv422p10_to_rgba16_surf(SplitSurf out,
                                   uint8_t* d_y, size_t pitch_y,
                                   uint8_t* d_u, size_t pitch_u,
                                   uint8_t* d_v, size_t pitch_v,
-                                  int width, int height, int is_be, cudaStream_t stream);
+                                  int width, int height, int is_be, const YuvCoef& c, cudaStream_t stream);
     bool gbrp10_to_rgba16_surf(SplitSurf out,
                                uint8_t* d_r, size_t pitch_r,
                                uint8_t* d_g, size_t pitch_g,

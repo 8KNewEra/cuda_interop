@@ -5,6 +5,7 @@
 #include "src/videoprocess/xfer_codec.h"
 
 #include <deque>
+#include <QSet>
 #include <map>
 #include <memory>
 #include <vector>
@@ -18,11 +19,12 @@ public:
 
 protected:
     bool initialized_ffmpeg() override;
-    void get_decode_image()override;
+    void get_decode_image() override;   // 1 本は decode_thread、タイル分割は get_multidecode_image
     const char*selectDecoder(const char* codec_name);
-    void get_singledecode_image();
     void get_multidecode_image();
-    void high_res_seek_frame(int targetFrameNo,bool heavy_UI_flag)override;
+    void seek_to(int targetFrameNo) override;   // 1 本は decode_thread、タイル分割は high_res_seek_frame_multi
+    // 終端の確かめ（タイル 0 の 1 本だけ。NVDEC 1 基）の見積もり。1 基で毎秒約 40〜50 億画素（README「32K の制約」）より控えめに
+    double tail_decode_pixels_per_sec() const override { return 3.0e9; }
 
     // ---- 開く（initialized_ffmpeg の中身）----
     bool create_display_device(bool& ctxShared);              // 表示用 GPU の FFmpeg デバイスコンテキスト（primary context）
@@ -31,10 +33,12 @@ protected:
     bool init_ready_events(bool ctxShared);                   // decode_ready / consumed のイベント
 
     // ---- 1 コマの下ごしらえ（単一・マルチ共通）----
-    bool prepare_next_frame();      // シーク・逆再生の flush と範囲の端。false = 端で high_res_seek_frame が送った
-    void flush_decoders();          // 映像・音声のデコーダを flush して保留パケットも捨てる
+    void flush_decoders() override; // decode_thread のもの ＋ 保留パケット（pending_）も捨てる
     void send_eof(int i);           // 終端: デコーダの残りを出させる
-    bool decode_single_packet();    // 1 本（タイル分割なし）: packet を送ってコマを受け取る
+    // 1 本（タイル分割なし）の 3 つ: 送って受け取る・終わりで残りを出させる・送る（流れは decode_thread の play_single / seek_single）
+    bool send_video_packet() override;
+    bool drain_one() override;
+    void publish_frame() override { publish_decode_frame(); }
     bool collect_tile_frames(std::vector<bool>& got, std::vector<int64_t>& pts, int& got_count);   // 各タイルから 1 枚。true = 終端
     int64_t half_frame_pts() const { return VideoInfo.pts_per_frame > 1.0 ? int64_t(VideoInfo.pts_per_frame / 2.0) : 0; }   // タイル間の pts の許容差
 
@@ -44,13 +48,15 @@ protected:
     //        新しい Frame は作らず前回の Frame を再送する
     void publish_decode_frame(const std::vector<bool>* got = nullptr);
 
-    void high_res_seek_frame_single(int FrameNo);
-    void high_res_seek_frame_multi(int FrameNo);
+    // allowCommonRetry: 終端でタイルの最後のコマが違うとき、全タイルにある一番後ろのコマへ 1 回だけシークし直す
+    void high_res_seek_frame_multi(int FrameNo, bool allowCommonRetry = true);
+    bool tiles_in_step() const;                                    // 全タイルが同じコマを持っているか
+    static int newest_frame_in_all(const std::vector<QSet<int>>& seen);   // 全タイルに出てきた一番後ろのコマ（無ければ -1）
 
     // ★ 目標フレームへ届かないまま終端に当たったときの後始末。
     //   「末尾へシークしたのに画が変わらない」を避けるため、取れている
     //   最後のコマを必ず出す。原因の切り分け用に数値もログへ出す。
-    void publish_seek_fallback(int targetFrameNo);
+    void publish_seek_fallback(int targetFrameNo) override;
 
     // ==========================================================
     // ★ タイル間の pts 整列（順再生のまま。シークはしない）
@@ -63,7 +69,10 @@ protected:
     //     デコーダに溜めると *_cuvid の出力サーフェス（既定 25 枚）を
     //     食い潰して止まる。投入は pump_stream() だけで、入出力 1:1。
     // ==========================================================
-    bool align_tiles_pts(std::vector<int64_t>& pts);
+    // atEof: 揃わなかった理由がファイルの終わり（遅れているタイルにもう読むパケットが無い）なら true
+    bool align_tiles_pts(std::vector<int64_t>& pts, bool* atEof = nullptr);
+    // ファイルの終わりで、遅れているタイルのデコーダに残っているコマを出させて揃える。揃えば true
+    bool drain_lagging_tiles(std::vector<int64_t>& pts);
 
     // pending_[i] からパケットを 1 本取り出してデコーダへ入れ、
     // 出たフレームを受け取る。フレームが出たら true。
@@ -138,6 +147,8 @@ public:
     int max_decode_ahead() const override { return g_decode_skip_active.load(std::memory_order_acquire) ? 3 : 2; }
 private:
     static const int kMaxMismatchSkips = 8;
+    // 「終端へ届きませんでした」を出した (目標, 届いた所)。同じものはファイルごとに 1 回（終端へのシークを繰り返すたびに出ていた）
+    QSet<qint64> unreached_logged_;
 
     // 累計の不一致回数
     int mismatch_total_ = 0;

@@ -140,7 +140,8 @@ bool audio_decode::openFile()
     {
         const AVStream* vst = nullptr;
         for (unsigned i = 0; i < fmt_ctx_->nb_streams; i++) {
-            if (fmt_ctx_->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            if (fmt_ctx_->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO
+                && !(fmt_ctx_->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {   // カバー画像は除く（デコーダと同じ）
                 vst = fmt_ctx_->streams[i];
                 break;
             }

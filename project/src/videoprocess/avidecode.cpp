@@ -1,4 +1,7 @@
 #include "src/videoprocess/avidecode.h"
+extern "C" {
+#include <libavutil/pixdesc.h>   // av_get_pix_fmt_name（未対応の画素形式の表示）
+}
 
 
 // ===============================
@@ -10,8 +13,7 @@ bool avidecode::initialized_ffmpeg()
 {
     //最初にGPU設定
     if (cudaSetDevice(g_openglDeviceID) != cudaSuccess) {
-        Error_String = QStringLiteral("表示用 GPU を選べません（%1）").arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError())));
-        return false;
+        return fail_open(QStringLiteral("表示用 GPU を選べません（%1）").arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError()))));
     }
 
     packet = av_packet_alloc();
@@ -22,9 +24,8 @@ bool avidecode::initialized_ffmpeg()
     // ------------------------
     ret = avformat_open_input(&fmt_ctx, input_filename, nullptr, nullptr);
     if (ret < 0) {
-        Error_String = QString("avformat_open_input failed: %1")
-        .arg(ffmpegErrStr(ret));
-        return false;
+        return fail_open(QStringLiteral("ファイルを開けません（%1）")
+        .arg(ffmpegErrStr(ret)));
     }
 
     // ------------------------
@@ -32,25 +33,24 @@ bool avidecode::initialized_ffmpeg()
     // ------------------------
     ret = avformat_find_stream_info(fmt_ctx, nullptr);
     if (ret < 0) {
-        Error_String = QString("avformat_find_stream_info failed: %1")
-        .arg(ffmpegErrStr(ret));
-        return false;
+        return fail_open(QStringLiteral("ファイルの情報を読み取れません（%1）")
+        .arg(ffmpegErrStr(ret)));
     }
 
     // ------------------------
     // 映像ストリーム検索
     // ------------------------
     int video_stream_index = -1;
-    for (unsigned i = 0; i < fmt_ctx->nb_streams; i++) {
-        if (fmt_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+    for (unsigned i = 0; i < fmt_ctx->nb_streams; i++) {   // カバー画像（attached pic）は映像に数えない
+        if (fmt_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO
+            && !(fmt_ctx->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
             video_stream_index = i;
             break;
         }
     }
 
     if (video_stream_index == -1) {
-        Error_String = "No video streams found";
-        return false;
+        return fail_open(QStringLiteral("映像が入っていません"));
     }
 
     // ------------------------
@@ -64,8 +64,7 @@ bool avidecode::initialized_ffmpeg()
         for (int j = 0; j < ringSize; j++) {
             dec.hw_frames[j] = av_frame_alloc();
             if (!dec.hw_frames[j]) {
-                Error_String = "av_frame_alloc failed";
-                return false;
+                return fail_open(QStringLiteral("メモリが足りません（av_frame_alloc）"));
             }
         }
 
@@ -75,8 +74,7 @@ bool avidecode::initialized_ffmpeg()
         // ★ decoder を必ず取得する
         dec.decoder = avcodec_find_decoder(codecpar->codec_id);
         if (!dec.decoder) {
-            Error_String = "rawvideo decoder not found";
-            return false;
+            return fail_open(QStringLiteral("デコーダが見つかりません（%1）").arg(avcodec_get_name(codecpar->codec_id)));
         }
 
         // ★ 情報オーバーレイの「Decorder:」表示用。
@@ -85,15 +83,13 @@ bool avidecode::initialized_ffmpeg()
 
         dec.codec_ctx = avcodec_alloc_context3(dec.decoder);
         if (!dec.codec_ctx) {
-            Error_String = "avcodec_alloc_context3 failed";
-            return false;
+            return fail_open(QStringLiteral("メモリが足りません（avcodec_alloc_context3）"));
         }
 
         ret = avcodec_parameters_to_context(dec.codec_ctx, codecpar);
         if (ret < 0) {
-            Error_String = QString("avcodec_parameters_to_context failed: %1")
-            .arg(ffmpegErrStr(ret));
-            return false;
+            return fail_open(QStringLiteral("デコーダを準備できません（%1）")
+            .arg(ffmpegErrStr(ret)));
         }
 
         // ★ rawvideo は pix_fmt を上書きせず container の値を尊重する
@@ -103,9 +99,8 @@ bool avidecode::initialized_ffmpeg()
 
         ret = avcodec_open2(dec.codec_ctx, dec.decoder, nullptr);
         if (ret < 0) {
-            Error_String = QString("avcodec_open2 failed: %1")
-            .arg(ffmpegErrStr(ret));
-            return false;
+            return fail_open(QStringLiteral("デコーダを開けません（%1）")
+            .arg(ffmpegErrStr(ret)));
         }
 
         vd.push_back(dec);
@@ -128,10 +123,7 @@ bool avidecode::initialized_ffmpeg()
     // ★ 欠番の多いファイルでは avg_frame_rate が下振れする。実測で補正する。
     fix_frame_grid(vd[0].stream_index, time_base_d);
 
-    if (!get_last_frame_pts()) {
-        Error_String = "get_last_frame_pts failed";
-        return false;
-    }
+    if (!get_last_frame_pts()) return false;   // 理由は get_last_frame_pts が入れる
 
     // ------------------------
     // デコードモード
@@ -150,6 +142,7 @@ bool avidecode::initialized_ffmpeg()
     int    nplanes            = 0;
 
     AVCodecParameters* par = fmt_ctx->streams[video_stream_index]->codecpar;
+    set_color_info(par, par->width, par->height);
 
     if(par->format==AV_PIX_FMT_UYVY422){
         VideoInfo.bitdepth = 8;
@@ -207,8 +200,7 @@ bool avidecode::initialized_ffmpeg()
             planeHeights[p]    = VideoInfo.height;
         }
     }else{
-        Error_String="非対応フォーマット";
-        return false;
+        return fail_open(QStringLiteral("未対応の画素形式です（%1）").arg(QString::fromUtf8(av_get_pix_fmt_name(static_cast<AVPixelFormat>(par->format)))));
     }
 
     if (!planeRing.alloc(planeWidthBytes, planeHeights, nplanes, Error_String))
@@ -243,106 +235,8 @@ bool avidecode::initialized_ffmpeg()
     return true;
 }
 
-//映像ストリーム取得
-void avidecode::get_decode_image(){
-    //----------- シーク処理 -----------
-    if (slider_No != Frame.FrameNo || video_reverse_flag) {
-        // ----------- 逆再生、通常シーク処理 -----------
-        if (video_reverse_flag) {
-            slider_No--;
-            if (Frame.FrameNo-1 < VideoInfo.start_range_framesNo){
-                high_res_seek_frame(Frame.FrameNo-1,false);
-                return;
-            }
-        }
-
-        avcodec_flush_buffers(vd[0].codec_ctx);
-        if (audio_ctx)
-            avcodec_flush_buffers(audio_ctx);
-
-        seek_file(vd[0].stream_index,
-                      frame_to_pts(slider_No),
-                      AVSEEK_FLAG_BACKWARD);
-
-        Frame.FrameNo = slider_No;
-        seek_flag = true;
-    }else if(Frame.FrameNo+1 > VideoInfo.end_range_framesNo){
-        // ----------- 範囲外シーク処理 -----------
-        //終端、始端に戻す
-        if(!video_reverse_flag){
-            high_res_seek_frame(Frame.FrameNo+1,false);
-            return;
-        }
-    }
-
-    // ----------- パケット読み込みループ -----------
-    // ★ 終端（読めない失敗も）を何回見たか。終端 → 読み直し → 終端 を永久に繰り返さない
-    //   （ここは processFrame のミューテックスの中なので、回り続けると GUI まで固まる）
-    int eof_rounds = 0;
-    while (!thread_stop_flag) {
-        int ret = read_packet();
-
-        // ---------- EOF（読めない失敗も。そのときは read_packet が fail_decode 済みなので抜ける）----------
-        if (ret < 0) {
-            if (decode_failed_) { av_packet_unref(packet); return; }
-
-            avcodec_send_packet(vd[0].codec_ctx, nullptr);
-
-            if (avcodec_receive_frame(vd[0].codec_ctx, vd[0].hw_frames[ringNo]) == 0) {
-                av_packet_unref(packet);
-                break;
-            }
-
-            // 終端→先頭に戻ってループ（2 回目の終端は範囲の終わりと同じ扱い）
-            if (Frame.FrameNo < VideoInfo.end_range_framesNo - 1 && ++eof_rounds < 2) {
-                avcodec_flush_buffers(vd[0].codec_ctx);
-                if (audio_ctx)
-                    avcodec_flush_buffers(audio_ctx);
-
-                seek_file(vd[0].stream_index,
-                              frame_to_pts(Frame.FrameNo + 1),
-                              AVSEEK_FLAG_ANY);
-            } else {
-                emit decode_end();
-                high_res_seek_frame(VideoInfo.start_range_framesNo,false);
-                // ★ high_res_seek_frame の中で既に1フレーム emit しているので、
-                //   ここでループを抜けて二重 emit を避ける
-                av_packet_unref(packet);
-                return;
-            }
-
-            av_packet_unref(packet);
-            continue;
-        }
-
-        // ----------- AUDIO PACKET -----------
-        if (packet->stream_index == audio_stream_index) {
-            get_decode_audio();
-            av_packet_unref(packet);
-            continue;
-        }
-
-        // ----------- VIDEO PACKET -----------
-        if (packet->stream_index == vd[0].stream_index) {
-            const int sr = avcodec_send_packet(vd[0].codec_ctx, packet);
-            if (sr < 0 && sr != AVERROR(EAGAIN) && sr != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", sr);   // 壊れたパケット等。捨てて続ける
-            if (sr == 0) {
-                if (avcodec_receive_frame(vd[0].codec_ctx, vd[0].hw_frames[ringNo]) == 0) {
-                    av_packet_unref(packet);
-                    break;
-                }
-            }
-        }
-        av_packet_unref(packet);
-    }
-    if (thread_stop_flag) { av_packet_unref(packet); return; }   // 閉じる途中
-
-    gpu_upload();
-    av_packet_unref(packet);
-}
-
 //GPUへアップロード（★ゼロコピー：RGBA化はGUIスレッドで行う）
-void avidecode::gpu_upload(){
+void avidecode::publish_frame(){
     AVFrame* f = vd[0].hw_frames[ringNo];
 
     // 取れていないコマ（終端でデコーダが空だった等）は送らない。前のコマを送り直してハンドシェイクだけ回す
@@ -480,129 +374,4 @@ void avidecode::gpu_upload(){
     //   GUIスレッドは今 emit した面を読むので、ここで進めておかないと
     //   次フレームが同じ面を踏む。
     planeRing.advance();
-}
-
-//高精度シーク
-void avidecode::high_res_seek_frame(int targetFrameNo,bool heavy_UI_flag)
-{
-    //0より低い、最大フレーム数より多い数値が来た場合は修正
-    if(targetFrameNo<VideoInfo.start_range_framesNo){
-        if(video_play_flag){
-            targetFrameNo = VideoInfo.end_range_framesNo;
-        }else{
-            //停止時は始端固定 3、10、30秒送りの場合で範囲外の場合は始端に待機させる
-            targetFrameNo = VideoInfo.start_range_framesNo;
-        }
-    }else if(targetFrameNo>VideoInfo.end_range_framesNo){
-        if(video_play_flag){
-            targetFrameNo = VideoInfo.start_range_framesNo;
-        }else{
-            //停止時は終端固定 3、10、30秒送りの場合で範囲外の場合は終端に待機させる
-            targetFrameNo = VideoInfo.end_range_framesNo;
-        }
-    }else if(Frame.FrameNo < 0){
-        //0以下の処理
-        targetFrameNo = VideoInfo.end_range_framesNo;
-    }
-    // 重い処理が始まったらUIを止める
-    if(heavy_UI_flag){
-        //UIはfalse
-        emit heavy_process_signal(false);
-    }
-
-    // ----------- シーク処理 -----------
-    avcodec_flush_buffers(vd[0].codec_ctx);
-    if (audio_ctx)
-        avcodec_flush_buffers(audio_ctx);
-
-    seek_file(vd[0].stream_index,
-                  frame_to_pts(targetFrameNo),
-                  AVSEEK_FLAG_BACKWARD);
-
-    // ----------- パケット読み込みループ -----------
-    //デコードループ(最初はback1Frame記憶用)
-    int FrameNo = targetFrameNo-1;
-    if(FrameNo<0){
-        FrameNo = 0;
-    }
-    // ★ 終端に当たってデコーダも空、という状態を何回見たか。
-    //   目標が実在しない位置だと、読み直し -> 終端 を永久に繰り返す。
-    //   ここは processFrame のミューテックスの中なので、回り続けると
-    //   GUI スレッドまで巻き込んで固まる。
-    int eof_rounds = 0;
-
-    while(!thread_stop_flag){
-        // ★ 内側にも停止要求を見せる（長いスキャン中にクローズされても抜ける）
-        while (!thread_stop_flag) {
-            int ret = read_packet();
-
-            // ---------- EOF（読めない失敗も。read_packet が fail_decode 済み）----------
-            if (ret < 0) {
-                avcodec_send_packet(vd[0].codec_ctx, nullptr);
-                if (avcodec_receive_frame(vd[0].codec_ctx, vd[0].hw_frames[ringNo]) == 0) {
-                    av_packet_unref(packet);
-                    break;
-                }
-
-                // ★ デコーダも空。1 回だけ読み直しを許し、それでも届かなければ
-                //   取れている最後のコマを出して諦める。
-                if (++eof_rounds >= 2) {
-                    av_packet_unref(packet);
-                    gpu_upload();
-                    if (heavy_UI_flag) emit heavy_process_signal(true);   // 下の通常の終わりと同じく UI を戻す
-                    return;
-                }
-
-                // 終端→先頭に戻ってループ
-                uint64_t seek_frame{};
-                if (Frame.FrameNo < VideoInfo.end_range_framesNo - 1) {
-                    seek_frame = Frame.FrameNo + 1;
-                }
-
-                avcodec_flush_buffers(vd[0].codec_ctx);
-                if (audio_ctx)
-                    avcodec_flush_buffers(audio_ctx);
-
-                seek_file(vd[0].stream_index,
-                              frame_to_pts((int64_t)seek_frame),
-                              AVSEEK_FLAG_ANY);
-
-                av_packet_unref(packet);
-                continue;
-            }
-
-            // ----------- VIDEO PACKET -----------
-            if (packet->stream_index == vd[0].stream_index) {
-                const int sr = avcodec_send_packet(vd[0].codec_ctx, packet);
-                if (sr < 0 && sr != AVERROR(EAGAIN) && sr != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", sr);   // 壊れたパケット等。捨てて続ける
-                if (sr == 0) {
-                    if (avcodec_receive_frame(vd[0].codec_ctx, vd[0].hw_frames[ringNo]) == 0) {
-                        av_packet_unref(packet);
-                        break;
-                    }
-                }
-            }
-            // ★ 映像以外のパケットもここで解放する。シークは目標まで
-            //   読み続けるので、取りこぼすとその区間ぶん丸ごと漏れる。
-            av_packet_unref(packet);
-        }
-
-        //1 つ手前のコマを覚えてから、今のコマの番号を出す
-        back1FrameNo = FrameNo;
-        FrameNo = (VideoInfo.pts_per_frame > 0.0)
-                      ? pts_to_frame(vd[0].hw_frames[ringNo]->best_effort_timestamp)
-                      : FrameNo;
-
-        //ターゲットフレームの番号かどうか判定
-        if(targetFrameNo <= FrameNo){
-            gpu_upload();
-            break;
-        }
-        av_packet_unref(packet);
-    }
-
-    // 重い処理が終わったらUIを戻す
-    if(heavy_UI_flag){
-        emit heavy_process_signal(true);
-    }
 }

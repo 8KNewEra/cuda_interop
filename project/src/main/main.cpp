@@ -1,6 +1,7 @@
 #include "src/main/__global__.h"
 #include "src/qmlui/qmlapp.h"
 #include "src/main/driverprofile.h"
+#include "src/main/ffmpeglog.h"
 
 #include <QApplication>
 #include <QStyleFactory>
@@ -62,6 +63,7 @@ int main(int argc, char *argv[])
     }
 
     installFileLog();
+    FfmpegLog::install();   // FFmpeg のログも Qt のログへ（同じ内容はファイルごとに 1 回）
     QmlApp::prepare();   // QApplication を作る前（vsync の方針・グラフィックス API・スタイル）
 
     QApplication app(argc, argv);

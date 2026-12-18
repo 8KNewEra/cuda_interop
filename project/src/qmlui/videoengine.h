@@ -78,6 +78,8 @@ public:
     // エンコードを今すぐ終える（キャンセル・設定画面を閉じたとき）。積んだ分は書き出して閉じ、
     //   結果は encode_finished / encode_error で知らせる。エンコーダが無ければ何もしない
     void stopEncode();
+    // エンコード中なら理由を付けて中断する（ここまでのファイルは閉じる。encode_error で知らせる）。デコードの失敗など外からの中断
+    void abortEncodeWith(const QString& reason);
 
     // フィルタの ON/OFF・パラメータを変えたら立てる（次の描画で処理パスの値 procParams_ を作り直す）
     bool filter_change_flag = true;
@@ -89,6 +91,9 @@ public:
     int MinFrame = 0;
     int MaxFrame = 0;
     int encode_FrameCount = 0;
+    int lastEncodeFrames() const { return lastEncodeFrames_; }
+    int lastEncodeFrames_ = 0;   // 前回の書き出しで実際に書いたコマ数（stopEncode で控える。完了の表示）
+    int lastEncodedNo_ = -1;   // 最後に書いたコマの番号（先頭へ戻った・送り直しを見分ける。encodeFrame）
 
     double fps = 0.0;            // 処理したコマの FPS（表示用）
 
@@ -408,6 +413,7 @@ private:
     // 処理経路: false = 8bit（RGBA8）、true = 10bit（RGBA16）。全解像度の入力・処理後がこの形式
     bool rgba16_ = false;
     bool wantsRgba16(const VideoFrame& Frame) const;   // この素材は 10bit 経路で処理するか
+    YuvCoef yuvCoef() const;                            // 変換の色の行列とレンジ（素材と今の経路から）
     int FrameNo = 0;
     bool frame_valid_ = false;
     quint64 frame_serial_ = 0;

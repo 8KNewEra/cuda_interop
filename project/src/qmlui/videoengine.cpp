@@ -530,15 +530,22 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
     }
     bool aligned = false, packed = false;
     const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
+    const YuvCoef c = yuvCoef();
     if (aligned)
-        return rgba16_ ? CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, interop_stream)
-                       : CUDA_IMG_Proc->decode_rows_nv12_to_rgba8 (surf, t, width_, height_, interop_stream);
+        return rgba16_ ? CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, c, interop_stream)
+                       : CUDA_IMG_Proc->decode_rows_nv12_to_rgba8 (surf, t, width_, height_, c, interop_stream);
     if (packed) {
         qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
         return false;
     }
-    return rgba16_ ? CUDA_IMG_Proc->p010_tiles_to_rgba16_surf(surf, t, width_, height_, interop_stream)
-                   : CUDA_IMG_Proc->nv12_tiles_to_rgba8_surf (surf, t, width_, height_, interop_stream);
+    return rgba16_ ? CUDA_IMG_Proc->p010_tiles_to_rgba16_surf(surf, t, width_, height_, c, interop_stream)
+                   : CUDA_IMG_Proc->nv12_tiles_to_rgba8_surf (surf, t, width_, height_, c, interop_stream);
+}
+
+// YUV → RGB の係数（素材の色の行列とレンジ。値のビット数は経路で決まる: RGBA16 は 10bit、RGBA8 は 8bit。docs/DECODE_CORE.md 5.4）
+YuvCoef VideoEngine::yuvCoef() const
+{
+    return makeYuvCoef(VideoInfo.yuv_matrix, VideoInfo.yuv_full_range, rgba16_ ? 10 : 8);
 }
 
 // この素材を 10bit 経路（RGBA16）で処理するか（NVDEC: bitdepth が 9 以上。CPU デコード: 10bit のプレーン）
@@ -555,6 +562,7 @@ bool VideoEngine::yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf)
 {
     const int W = width_;
     const int H = height_;
+    const YuvCoef c = yuvCoef();
 
     uint8_t* p [3];
     size_t   pp[3];
@@ -568,10 +576,10 @@ bool VideoEngine::yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf)
         switch (Frame.plane_format) {
         case YUVFMT_YUV420P_10:
             return CUDA_IMG_Proc->yuv420p10_to_rgba16_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H,
-                                                           Frame.plane_is_be, interop_stream);
+                                                           Frame.plane_is_be, c, interop_stream);
         case YUVFMT_YUV422P_10:
             return CUDA_IMG_Proc->yuv422p10_to_rgba16_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H,
-                                                           Frame.plane_is_be, interop_stream);
+                                                           Frame.plane_is_be, c, interop_stream);
         case YUVFMT_GBRP_10:
             // data[0]=G, data[1]=B, data[2]=R → カーネルは r, g, b の順
             return CUDA_IMG_Proc->gbrp10_to_rgba16_surf(surf, p[2], pp[2], p[0], pp[0], p[1], pp[1], W, H, interop_stream);
@@ -581,26 +589,14 @@ bool VideoEngine::yuvToSurface(const VideoFrame& Frame, const SplitSurf& surf)
         }
     }
 
+    // 8bit 経路（RGBA8）: 8bit のプレーンだけがここに来る
     switch (Frame.plane_format) {
     case YUVFMT_YUV420P_8:
-        return CUDA_IMG_Proc->yuv420p_to_RGBA_8bit_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H, interop_stream);
-    case YUVFMT_YUV420P_10:
-        return CUDA_IMG_Proc->yuv420p_to_RGBA_10bit_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H,
-                                                         Frame.plane_is_be, interop_stream);
+        return CUDA_IMG_Proc->yuv420p_to_RGBA_8bit_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H, c, interop_stream);
     case YUVFMT_YUV422P_8:
-        return CUDA_IMG_Proc->yuv422p_to_RGBA_8bit_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H, interop_stream);
-    case YUVFMT_YUV422P_10:
-        return CUDA_IMG_Proc->yuv422p_to_RGBA_10bit_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H,
-                                                         Frame.plane_is_be, interop_stream);
+        return CUDA_IMG_Proc->yuv422p_to_RGBA_8bit_surf(surf, p[0], pp[0], p[1], pp[1], p[2], pp[2], W, H, c, interop_stream);
     case YUVFMT_UYVY422_8:
-        return CUDA_IMG_Proc->uyvy422_to_RGBA_8bit_surf(surf, p[0], pp[0], W, H, interop_stream);
-    case YUVFMT_GBRP_10:
-        // data[0]=G, data[1]=B, data[2]=R → カーネルは r, g, b の順
-        return CUDA_IMG_Proc->rgb_to_RGBA_10bit_surf(surf,
-                                                     p[2], pp[2],
-                                                     p[0], pp[0],
-                                                     p[1], pp[1],
-                                                     W, H, interop_stream);
+        return CUDA_IMG_Proc->uyvy422_to_RGBA_8bit_surf(surf, p[0], pp[0], W, H, c, interop_stream);
     default:
         qWarning() << "[VideoEngine] unsupported plane format:" << Frame.plane_format;
         return false;
@@ -1458,6 +1454,7 @@ void VideoEngine::encode_mode(int flag)
         save_encoder = nullptr;
         encode_FrameCount = 0;
     }
+    lastEncodedNo_ = -1;
 
     // save_encode のコンストラクタは VRAM 不足などで例外を投げる
     QString error;
@@ -1495,10 +1492,17 @@ void VideoEngine::encodeFrame(const VideoFrame& Frame)
 
     bool finished = false;
     cudaEvent_t convertDone = nullptr;
-    // 途中で失敗（ディスクの空き不足・エンコーダのエラー等）していたら、そこで終える
-    if (save_encoder != nullptr && !save_encoder->failed() && encode_FrameCount <= (MaxFrame - MinFrame)) {
+    // 範囲の終わりより前でファイルが終わると、デコーダは前のコマを送り直すか（同じ番号）、範囲の先頭へ戻ったコマを送ってくる
+    //   （前の番号）。送り直しは書かず、先頭へ戻ったら終える（以前は先頭のコマを最後に 1 枚書くことがあった。docs/DECODE_CORE.md 3.1）
+    const bool resent  = encode_FrameCount > 0 && Frame.FrameNo == lastEncodedNo_;
+    const bool wrapped = encode_FrameCount > 0 && Frame.FrameNo <  lastEncodedNo_;
+    if (resent) {
+        // 書かない（番号も数えない）
+    } else if (!wrapped && save_encoder != nullptr && !save_encoder->failed() && encode_FrameCount <= (MaxFrame - MinFrame)) {
+        // 途中で失敗（ディスクの空き不足・エンコーダのエラー等）していたら、下の else で終える
         save_encoder->encode(Frame, procPlane().tex, encode_ready_event, &convertDone);
         encode_FrameCount++;
+        lastEncodedNo_ = Frame.FrameNo;
     } else {
         finished = true;
     }
@@ -1521,9 +1525,18 @@ void VideoEngine::stopEncode()
     const QString failMsg = ok ? QString() : save_encoder->failMessage();
     delete save_encoder;
     save_encoder = nullptr;
+    lastEncodeFrames_ = encode_FrameCount;
     encode_FrameCount = 0;
+    lastEncodedNo_ = -1;
     if (ok) emit encode_finished();
-    else    emit encode_error(QStringLiteral("中断: %1（ファイルは途中まで）").arg(failMsg));
+    else    emit encode_error(QStringLiteral("中断: %1 · 途中まで保存").arg(failMsg));
+}
+
+void VideoEngine::abortEncodeWith(const QString& reason)
+{
+    if (!save_encoder) return;
+    save_encoder->abort(reason);
+    stopEncode();
 }
 
 void VideoEngine::abortEncode(const char* what, cudaError_t err)

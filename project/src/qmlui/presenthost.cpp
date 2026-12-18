@@ -482,6 +482,12 @@ bool PresentHost::event(QEvent* e)
     case QEvent::UpdateRequest:   // requestUpdate（DisplayProbe の描き直しなど）
         requestFrame();
         return true;
+    case QEvent::Close:           // 閉じる操作。書き出し中なら閉じずに確認を出す（closeGuard_）
+        if (closeGuard_ && !closeGuard_()) {
+            e->ignore();
+            return true;
+        }
+        break;
     default:
         break;
     }

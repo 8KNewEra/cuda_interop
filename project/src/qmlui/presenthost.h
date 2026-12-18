@@ -19,6 +19,7 @@
 #include <QWindow>
 #include <QPointer>
 #include <QSize>
+#include <functional>
 
 class QQuickRenderControl;
 class QQuickWindow;
@@ -48,6 +49,8 @@ public:
 
     // engine の拍（kickPresent の UpdateRequest。見えない QQuickWindow が受けて呼ぶ）: 描けるならその場で 1 枚
     void kick();
+    // 閉じる操作（閉じるボタン・Alt+F4・タスクバー）を受けてよいか。false なら閉じない（書き出し中の確認。qmlapp.cpp）
+    void setCloseGuard(std::function<bool()> guard) { closeGuard_ = std::move(guard); }
 
 protected:
     bool event(QEvent* e) override;
@@ -56,6 +59,8 @@ protected:
     QObject* focusObject() const override;
 
 private:
+    std::function<bool()> closeGuard_;
+
     // ---- 作る ----
     bool createQuick(QString* error);
     void startSlotNotifier();

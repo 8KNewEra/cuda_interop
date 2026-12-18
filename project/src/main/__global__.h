@@ -324,6 +324,11 @@ struct DecodeInfo {
     int height=2160;
     int width_scale=1;
     int height_scale=1;
+    // YUV → RGB の色の行列（YuvMatrixId、cuda_kernels/yuv_matrix.h）とレンジ。デコーダが開くときに決める（decode_thread::set_color_info）
+    //   color_guessed: ストリームに行列の情報が無く、大きさから決めた（docs/DECODE_CORE.md 5.4）
+    int  yuv_matrix     = 0;
+    bool yuv_full_range = false;
+    bool color_guessed  = false;
     QString decode_mode="";
     // タイルごとのデコード GPU（CUDA デバイス番号。nvgpudecode が開くときに決める。CPU デコードは空）
     std::vector<int> tile_gpu;

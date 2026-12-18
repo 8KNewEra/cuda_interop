@@ -3,6 +3,8 @@ import QtQuick
 // 再生位置＋再生範囲のスライダー
 //   ・トラックをクリック／ドラッグ → scrubbed（操作中）→ released（離したとき）
 //   ・橙のつまみ → 開始 / 終了を動かす
+//   ・トラックに載せている間・ドラッグ中は、指している位置の時刻とコマ番号を上に吹き出しで出す（tipValue）。
+//     下の時刻表示は「今出ている絵」の時刻のまま（ドラッグ中の軽いシークはキーフレームに着くので、絵の時刻と指す位置は違うことがある）
 //   つまみは開始＝左、終了＝右に張り出したタブ。3 点が重なっても
 //   左半分を掴めば開始、右半分なら終了、トラック上なら再生位置になる
 Item {
@@ -12,6 +14,7 @@ Item {
     property int  rangeStart: 0
     property int  rangeEnd: 1000
     property bool interactive: true
+    property var  formatTime: function(v) { return "" }   // コマ番号 → "00:06"（ControlPanel が player.formatFrameTime を渡す）
 
     signal scrubbed(int v)
     signal released(int v)
@@ -24,6 +27,9 @@ Item {
     property int  dragValue: 0
     // 再生位置は常に範囲内に描く（範囲つまみで押し出された直後も追従）
     readonly property int shownValue: Math.max(rangeStart, Math.min(rangeEnd, dragging ? dragValue : value))
+    // 吹き出しに出す位置（ドラッグ中はつまみ、載せているだけならマウスの位置。どちらでもなければ -1）
+    property int hoverValue: -1
+    readonly property int tipValue: !interactive ? -1 : dragging ? dragValue : (playArea.containsMouse ? hoverValue : -1)
 
     // レイアウト（縦）
     readonly property real trackY: 14          // トラック中心
@@ -62,12 +68,15 @@ Item {
         height: root.tabTop
         enabled: root.interactive
         cursorShape: Qt.PointingHandCursor
+        hoverEnabled: true
         onPressed: (mouse) => { root.dragValue = root.vInRange(mouse.x); root.scrubbed(root.dragValue) }
         onPositionChanged: (mouse) => {
+            root.hoverValue = root.vInRange(mouse.x)
             if (!pressed) return
-            const v = root.vInRange(mouse.x)
+            const v = root.hoverValue
             if (v !== root.dragValue) { root.dragValue = v; root.scrubbed(v) }
         }
+        onExited: root.hoverValue = -1
         onReleased: (mouse) => root.released(root.vInRange(mouse.x))
     }
 
@@ -153,6 +162,29 @@ Item {
         border.width: 4
         border.color: Qt.rgba(79/255, 209/255, 197/255, 0.30)
         z: 1
+    }
+
+    // 指している位置の吹き出し（トラックの上。左右の端からははみ出さない）
+    Rectangle {
+        id: tip
+        visible: root.tipValue >= 0
+        z: 3
+        readonly property real cx: root.xFor(Math.max(0, root.tipValue))
+        x: Math.max(0, Math.min(root.width - width, cx - width / 2))
+        y: root.trackY - 12 - height
+        width: tipText.implicitWidth + 16
+        height: tipText.implicitHeight + 8
+        radius: 6
+        color: Theme.panel2
+        border.color: Theme.border
+        Text {
+            id: tipText
+            anchors.centerIn: parent
+            text: root.formatTime(Math.max(0, root.tipValue)) + "  ·  " + Math.max(0, root.tipValue) + " F"
+            color: Theme.text
+            font.family: Theme.mono
+            font.pixelSize: 12
+        }
     }
 
     Marker { side: -1; frame: root.rangeStart; onMoved: (v) => root.startMoved(Math.min(v, root.rangeEnd)) }

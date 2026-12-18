@@ -238,8 +238,13 @@ public:
     Q_INVOKABLE void openScreenshotSettings();
     Q_INVOKABLE void openDecodeSettings();   // ファイル → デコード設定…
     Q_INVOKABLE void openEncodeSettings();
+    // ウィンドウを閉じてよいか（PresentHost の閉じる操作から）。書き出し中なら確認を出して false（docs/ENCODE_CORE.md 3）
+    bool allowWindowClose();
+    // その確認で「はい」: 書き出しを中断し、ファイルを閉じ終えてからウィンドウを閉じる
+    Q_INVOKABLE void cancelEncodeAndQuit();
 
     Q_INVOKABLE QString jumpLabel(bool forward) const;   // "+3s" / "-1f" など
+    Q_INVOKABLE QString formatFrameTime(int frames) const { return formatFrames(frames); }   // "00:06" など（スライダーの吹き出し）
 
 signals:
     void stateChanged();
@@ -261,6 +266,9 @@ signals:
     void encodeSettingsOpened();
     // 警告・エラーを出す（QML の AlertDialog。重なったら順に出す）。level = "warning" / "error"
     void alertRequested(const QString& level, const QString& title, const QString& text);
+    // 書き出し中に閉じる操作が来た（QML が「中止して閉じますか？」を出す）/ 中断が済んだので閉じる（qmlapp.cpp が窓を閉じる）
+    void closeConfirmRequested();
+    void quitRequested();
 
     // decode_thread へ
     void send_manual_back1frame();
@@ -278,7 +286,17 @@ private:
     QMetaObject::Connection encodeFinishedConn_;   // start_encode の完了の接続（エラーで終わったら外す）
     void start_decode_thread(const QString& filePath);
     void stop_decode_thread();
-    bool canUseGpuDecode(const QString& filename);
+    // どのデコーダで開くか（docs/DECODE_CORE.md 3.1）。openFile で調べ、start_decode_thread が使う
+    enum class DecodeRoute { None, Nvdec, CpuCodec, CpuGeneric };
+    struct SourceProbe {
+        DecodeRoute route = DecodeRoute::None;
+        QString why;                  // None のときの理由（警告に出す）
+        QString pixel, audio;         // 動画情報に出す映像・音声の概要
+        int     audioCh = 0;
+    };
+    static SourceProbe probeSource(const QString& filename);
+    SourceProbe probe_;               // openFile で調べた結果（probePath_ のもの）
+    QString     probePath_;
 
     // ---- 止めたデコーダの片付け（GUI スレッドは待たない。docs/DECODE_CORE.md 3.7）----
     //   片付けはデコードスレッドで行い destroyed で知らせる。次のファイルは片付けが終わってから開く
@@ -483,7 +501,7 @@ private:
     bool range_pushed_play_ = false;
     int  pushed_frame_ = 0;
     void pushPlayIntoRange();
-    // 開いたファイルの映像・音声の概要（動画情報に出す。canUseGpuDecode で読む）
+    // 開いたファイルの映像・音声の概要（動画情報に出す。probeSource で読む）
     QString srcPixel_;          // "10bit 4:2:0 · PQ" など
     int     displayBits_ = 0;   // ウィンドウの色バッファの深さ（setDisplayBits。0 = まだ分からない）
     int     outputBits_  = 0;   // モニターへの出力の深さ（setOutputBits。0 = 取れない）
@@ -495,6 +513,7 @@ private:
 
     int  encode_state = STATE_NOT_ENCODE;
     bool wasCanceled = false;
+    bool quitAfterEncode_ = false;   // 閉じる確認で「はい」: 書き出しを閉じ終えたら窓を閉じる
 
     const DecodeInfo& VideoInfo = DecodeInfoManager::getInstance().getSettings();
 };

@@ -3,17 +3,21 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // 警告・エラーの知らせ（player.alertRequested。MainView が順に出す）
-//   level: "warning"（橙）/ "error"（赤）。OK・Enter・Esc で閉じる（closed）
+//   level: "warning"（橙）/ "error"（赤）。OK・Enter で closed、Esc は cancelText があれば canceled（無ければ closed）
+//   確かめるとき（書き出し中に閉じる）は okText / cancelText を入れる（「はい」/「いいえ」）
 Item {
     id: root
     property string level: "warning"
     property string title: ""
     property string text: ""
+    property string okText: "OK"
+    property string cancelText: ""   // 空ならボタンを出さない
     signal closed()
+    signal canceled()
 
     readonly property color tone: level === "error" ? Theme.danger : Theme.warn
 
-    Keys.onEscapePressed: root.closed()
+    Keys.onEscapePressed: root.cancelText !== "" ? root.canceled() : root.closed()
     Keys.onReturnPressed: root.closed()
     Keys.onEnterPressed:  root.closed()
 
@@ -96,8 +100,30 @@ Item {
                 Layout.topMargin: 22
                 Item { Layout.fillWidth: true }
                 AbstractButton {
+                    id: cancel
+                    visible: root.cancelText !== ""
+                    text: root.cancelText
+                    implicitHeight: 40
+                    implicitWidth: 112
+                    hoverEnabled: true
+                    focusPolicy: Qt.NoFocus
+                    background: Rectangle {
+                        radius: 10
+                        color: cancel.hovered ? Theme.hover : Theme.panel2
+                        border.color: Theme.border
+                    }
+                    contentItem: Text {
+                        text: cancel.text
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        color: Theme.text
+                        font.family: Theme.font; font.pixelSize: 14
+                    }
+                    onClicked: root.canceled()
+                }
+                AbstractButton {
                     id: ok
-                    text: "OK"
+                    text: root.okText
                     implicitHeight: 40
                     implicitWidth: 112
                     hoverEnabled: true

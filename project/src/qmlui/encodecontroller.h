@@ -130,7 +130,7 @@ public:
     void setSourceHighBit(bool on) { src_high_bit_ = on; }
     void setProgress(int value);
     // 最後まで終わった
-    void encodeEnded(const QString& elapsed);
+    void encodeEnded(const QString& elapsed, int framesWritten);   // framesWritten: 実際に書いたコマ数
     // エンコーダの初期化に失敗した（開始前の状態へ戻す）
     void encodeFailed(const QString& message);
 

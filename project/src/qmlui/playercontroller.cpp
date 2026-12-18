@@ -1,4 +1,5 @@
 #include "src/qmlui/playercontroller.h"
+#include "src/main/ffmpeglog.h"
 #include "src/qmlui/videoengine.h"
 #include "src/qmlui/guiactivity.h"
 #include "src/qmlui/gpumemlog.h"
@@ -214,10 +215,11 @@ bool PlayerController::initialize()
 // ファイルを開く・閉じる（後始末 → 準備 → 再生 の順に進める。docs/DECODE_CORE.md 3.7・3.8）
 // ==============================================================
 
+// ドロップを受けるか。拡張子では選ばない（開けるかは中身で決める: probeSource）
 bool PlayerController::isSupportedFile(const QUrl& url) const
 {
-    const QString ext = QFileInfo(url.toLocalFile()).suffix().toLower();
-    return ext == "mp4" || ext == "avi" || ext == "mkv" || ext == "mov";
+    const QFileInfo fi(url.toLocalFile());
+    return url.isLocalFile() && fi.isFile();
 }
 
 void PlayerController::openFileDialog()
@@ -231,7 +233,8 @@ void PlayerController::openFileDialog()
     dlg->setWindowTitle(tr("動画ファイルを開く"));
     dlg->setDirectory(startDir);
     dlg->setFileMode(QFileDialog::ExistingFile);
-    dlg->setNameFilter(tr("動画ファイル (*.mp4 *.avi *.mkv *.mov)"));
+    dlg->setNameFilters({ tr("動画ファイル (*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.mxf *.ts *.m2ts *.mts *.mpg *.mpeg)"),
+                          tr("すべてのファイル (*)") });
     connect(dlg, &QFileDialog::fileSelected, this, [this](const QString& filePath) {
         openFile(QUrl::fromLocalFile(filePath));
     });
@@ -243,8 +246,12 @@ void PlayerController::openFile(const QUrl& url)
     GuiActivity::Scope gui("openFile");
     if (refuseOnGpuFault()) return;
     const QString filePath = url.isLocalFile() ? url.toLocalFile() : url.toString();
-    if (!isSupportedFile(QUrl::fromLocalFile(filePath))) {
-        emit alertRequested(QStringLiteral("warning"), tr("非対応のファイル"), tr("このファイル形式には対応していません。"));
+    // 開けないファイルなら、今のファイルは閉じずに理由を出す
+    probe_ = probeSource(filePath);
+    probePath_ = filePath;
+    if (probe_.route == DecodeRoute::None) {
+        probePath_.clear();
+        emit alertRequested(QStringLiteral("warning"), tr("ファイルを開けません"), probe_.why);
         return;
     }
     qDebug() << "Open file:" << filePath;
@@ -423,39 +430,83 @@ static QString describeAudio(const AVCodecParameters* par)
     return s;
 }
 
-// GPU デコードできるか（どの分岐でも閉じる）。
-//   ついでに動画情報に出す映像・音声の概要（srcPixel_ / srcAudio_）を読む
-bool PlayerController::canUseGpuDecode(const QString& filename)
+// どのデコーダで開くか（docs/DECODE_CORE.md 3.1）。拡張子・コンテナでは選ばず、映像の中身で決める。
+//   ついでに動画情報に出す映像・音声の概要を読む
+//   NVDEC   : H.264（4096 以下・8bit）/ HEVC・AV1・VP9（8192 以下・10bit まで）の 4:2:0（変換が NV12 / P010 の前提のため。
+//             H.264 の 10bit は Blackwell より前の NVDEC が扱えないので CPU へ）
+//   CPU     : 映像 1 本のときだけ。H.264 / HEVC / AV1 の 4:2:0 は cpudecode、それ以外は avidecode（FFmpeg の汎用 CPU デコード）
+//   タイル分割（映像 2 本以上）は NVDEC で扱えるものだけ
+PlayerController::SourceProbe PlayerController::probeSource(const QString& filename)
 {
-    srcPixel_.clear();
-    srcAudio_.clear();
-    srcAudioCh_ = 0;
+    FfmpegLog::startNewFile();   // FFmpeg のログの「同じ内容は 1 回」をここから数え直す（開くたびに最初に通る所）
+    SourceProbe r;
     const QByteArray path = filename.toUtf8();
     AVFormatContext* fmt = nullptr;
-    if (avformat_open_input(&fmt, path.constData(), nullptr, nullptr) < 0)
-        return false;
+    if (avformat_open_input(&fmt, path.constData(), nullptr, nullptr) < 0) {
+        r.why = tr("動画ファイルとして読み込めません。");
+        return r;
+    }
+    if (avformat_find_stream_info(fmt, nullptr) < 0) {
+        avformat_close_input(&fmt);
+        r.why = tr("動画ファイルとして読み込めません。");
+        return r;
+    }
 
-    bool ok = false;
-    if (avformat_find_stream_info(fmt, nullptr) >= 0) {
-        for (unsigned i = 0; i < fmt->nb_streams; i++) {
-            const AVCodecParameters* par = fmt->streams[i]->codecpar;
-            if (par->codec_type != AVMEDIA_TYPE_VIDEO) continue;
-            if (par->codec_id == AV_CODEC_ID_H264)
-                ok = (par->width <= 4096 && par->height <= 4096);
-            else if (par->codec_id == AV_CODEC_ID_HEVC || par->codec_id == AV_CODEC_ID_AV1)
-                ok = (par->width <= 8192 && par->height <= 8192);
-            srcPixel_ = describePixel(par);
-            break;
-        }
-        const int ai = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
-        if (ai >= 0) {
-            const AVCodecParameters* par = fmt->streams[ai]->codecpar;
-            srcAudio_   = describeAudio(par);
-            srcAudioCh_ = par->ch_layout.nb_channels;
-        }
+    const AVCodecParameters* par = nullptr;
+    int videoStreams = 0;
+    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+        const AVStream* st = fmt->streams[i];
+        if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO || (st->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+        if (!par) par = st->codecpar;
+        videoStreams++;
+    }
+    const int ai = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (ai >= 0) {
+        const AVCodecParameters* ap = fmt->streams[ai]->codecpar;
+        r.audio   = describeAudio(ap);
+        r.audioCh = ap->ch_layout.nb_channels;
+    }
+
+    if (!par) {
+        avformat_close_input(&fmt);
+        r.why = tr("映像が入っていません。");
+        return r;
+    }
+    r.pixel = describePixel(par);
+
+    const AVPixelFormat pf = static_cast<AVPixelFormat>(par->format);
+    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(pf);
+    const bool yuv420upTo10 = d && !(d->flags & AV_PIX_FMT_FLAG_RGB) && d->nb_components >= 3
+                           && d->log2_chroma_w == 1 && d->log2_chroma_h == 1 && d->comp[0].depth <= 10;
+    bool nvdecSize = false;
+    switch (par->codec_id) {
+    case AV_CODEC_ID_H264: nvdecSize = par->width <= 4096 && par->height <= 4096 && d && d->comp[0].depth <= 8; break;
+    case AV_CODEC_ID_HEVC:
+    case AV_CODEC_ID_AV1:
+    case AV_CODEC_ID_VP9:  nvdecSize = par->width <= 8192 && par->height <= 8192; break;
+    default: break;
+    }
+    const QString what = QString("%1 · %2 · %3x%4").arg(avcodec_get_name(par->codec_id))
+                             .arg(d ? d->name : "?").arg(par->width).arg(par->height);
+
+    if (nvdecSize && yuv420upTo10) {
+        r.route = DecodeRoute::Nvdec;
+    } else if (videoStreams > 1) {
+        r.why = tr("タイル分割の動画（映像 %1 本）は NVDEC で扱える形式のみ対応しています。\n"
+                   "HEVC / AV1 / VP9: 4:2:0, 10bit 以下, 1 本 8192 以下\n"
+                   "H.264: 4:2:0, 8bit, 1 本 4096 以下\n\n"
+                   "%2").arg(videoStreams).arg(what);
+    } else if ((par->codec_id == AV_CODEC_ID_H264 || par->codec_id == AV_CODEC_ID_HEVC || par->codec_id == AV_CODEC_ID_AV1)
+               && (pf == AV_PIX_FMT_YUV420P || pf == AV_PIX_FMT_YUV420P10LE)) {
+        r.route = DecodeRoute::CpuCodec;
+    } else if (pf == AV_PIX_FMT_NONE || pf == AV_PIX_FMT_UYVY422 || pf == AV_PIX_FMT_YUV420P || pf == AV_PIX_FMT_YUV420P10LE
+               || pf == AV_PIX_FMT_YUV422P || pf == AV_PIX_FMT_YUV422P10LE || pf == AV_PIX_FMT_GBRP10LE) {
+        r.route = DecodeRoute::CpuGeneric;   // 画素形式は avidecode が読めるもの（NONE は開いてみて決める）
+    } else {
+        r.why = tr("未対応の画素形式です。\n\n%1").arg(what);
     }
     avformat_close_input(&fmt);
-    return ok;
+    return r;
 }
 
 void PlayerController::start_decode_thread(const QString& filePath)
@@ -467,18 +518,19 @@ void PlayerController::start_decode_thread(const QString& filePath)
         return;
     }
 
-    if (canUseGpuDecode(filePath)) {
-        decodestream = new nvgpudecode(filePath);
-    } else {
-        const QString ext = QFileInfo(filePath).suffix().toLower();
-        if (ext == "mp4") {
-            decodestream = new cpudecode(filePath);
-        } else if (ext == "avi") {
-            decodestream = new avidecode(filePath);
-        } else {
-            emit alertRequested(QStringLiteral("warning"), tr("ファイルを開けません"), tr("この動画には対応していません。"));
-            return;
-        }
+    // openFile で調べたものがあればそれを使う（開き直しなどは調べ直す）
+    const SourceProbe pr = probePath_ == filePath ? probe_ : probeSource(filePath);
+    probePath_.clear();
+    srcPixel_   = pr.pixel;
+    srcAudio_   = pr.audio;
+    srcAudioCh_ = pr.audioCh;
+    switch (pr.route) {
+    case DecodeRoute::Nvdec:      decodestream = new nvgpudecode(filePath); break;
+    case DecodeRoute::CpuCodec:   decodestream = new cpudecode(filePath);   break;
+    case DecodeRoute::CpuGeneric: decodestream = new avidecode(filePath);   break;
+    default:
+        emit alertRequested(QStringLiteral("warning"), tr("ファイルを開けません"), pr.why);
+        return;
     }
 
     decode__thread = new QThread;
@@ -525,8 +577,12 @@ void PlayerController::start_decode_thread(const QString& filePath)
     //   本当に終わってから deleteFinishedThreads で消す（DECODE_CORE.md 3.7）
 
     connect(decodestream, &decode_thread::decode_error, this, [this](const QString& error) {
+        // 書き出し中なら、先にエンコーダを中断して閉じる（ここまでのファイルを書き終える。全解像度の画像を手放す前に）。
+        //   待ちのループは encode_error（encode_error_handler）で抜ける。以前はファイルだけ閉じて、書き出し中のまま待ち続けた
+        if (encode_state == STATE_ENCODING && engine_)
+            engine_->abortEncodeWith(error);
         closeFile();
-        emit alertRequested(QStringLiteral("error"), tr("デコードエラー"), tr("デコードに失敗しました。\n\n%1").arg(error));
+        emit alertRequested(QStringLiteral("error"), tr("デコードエラー"), error);
     }, Qt::SingleShotConnection);
 
     connect(decode__thread, &QThread::started, this, [this]() {
@@ -1622,7 +1678,15 @@ QVariantMap PlayerController::buildVideoInfo() const
     m["frameNo"]       = frameNo();
     m["hasAudio"]      = VideoInfo.audio;
     m["audioChannels"] = VideoInfo.audio_channels;
-    m["pixel"]         = srcPixel_.isEmpty() ? QString("%1bit").arg(VideoInfo.bitdepth) : srcPixel_;
+    {   // 画素形式 ＋ YUV の色の行列とレンジ（"8bit 4:2:0 · BT.601（推定） · Full" など。RGB の素材には付けない）
+        QString px = srcPixel_.isEmpty() ? QString("%1bit").arg(VideoInfo.bitdepth) : srcPixel_;
+        if (!px.contains("RGB")) {
+            px += QString(" · %1").arg(yuvMatrixName(VideoInfo.yuv_matrix));
+            if (VideoInfo.color_guessed) px += tr("（推定）");
+            if (VideoInfo.yuv_full_range) px += " · Full";
+        }
+        m["pixel"] = px;
+    }
     // 音声: "AAC LC · 48 kHz · 6ch → 2ch"（ダウンミックスしているときは元と再生のチャンネル数）
     QString audio = srcAudio_;
     if (srcAudioCh_ > 0) {
@@ -2218,7 +2282,8 @@ void PlayerController::openEncodeSettings()
     emit send_manual_pause();
 
     encoder_->setSourceHighBit(engine_->highBitDepth());   // 10bit 経路なら 10bit 出力を選べる
-    encoder_->prepare(VideoInfo.end_range_framesNo - VideoInfo.start_range_framesNo);
+    // 書き出すコマ数は範囲の両端を含む（開始〜終了）。以前は 1 少なく、完了時に「599 / 599」と出ていた（実際は 600）
+    encoder_->prepare(VideoInfo.end_range_framesNo - VideoInfo.start_range_framesNo + 1);
     emit encodeSettingsOpened();
 }
 
@@ -2261,7 +2326,7 @@ void PlayerController::start_encode()
         emit frameChanged();
 
         const double seconds = timer.nsecsElapsed() / 1e9;
-        encoder_->encodeEnded(QString::number(seconds, 'f', 3) + " 秒");
+        encoder_->encodeEnded(QString::number(seconds, 'f', 3) + " 秒", engine_->lastEncodeFrames());
     }, Qt::SingleShotConnection);
 
     // 進捗の更新（イベントを回しながら待つ。GUI スレッドを止めている: README 3-5）
@@ -2279,6 +2344,30 @@ void PlayerController::start_encode()
     //   キャンセル後に再生が止まるとエンコーダが残り、次の開始で使い回されて不正アクセスになった）。
     //   完了の通知（encode_finished）は閉じたときに 1 回。もう閉じていれば何もしない
     engine_->stopEncode();
+
+    // 閉じる確認で「はい」だった: ファイルを閉じ終えたので窓を閉じる（このループを抜けてから。Queued）
+    if (quitAfterEncode_)
+        QMetaObject::invokeMethod(this, [this] { emit quitRequested(); }, Qt::QueuedConnection);
+}
+
+// 書き出し中に閉じる操作が来たら閉じずに確認を出す。書き出しのループは GUI スレッドでイベントを回しながら待つので、
+//   そのまま閉じると窓だけ消えて、見えないまま最後まで書き出してから終わっていた（docs/ENCODE_CORE.md 3）
+bool PlayerController::allowWindowClose()
+{
+    if (encode_state != STATE_ENCODING) return true;
+    if (!quitAfterEncode_) emit closeConfirmRequested();   // 「はい」の後（中断を待っている間）はもう聞かない
+    return false;
+}
+
+void PlayerController::cancelEncodeAndQuit()
+{
+    if (encode_state != STATE_ENCODING) {   // 確認を出している間に書き出しが終わっていた
+        emit quitRequested();
+        return;
+    }
+    quitAfterEncode_ = true;
+    if (encoder_) encoder_->cancel();   // いつものキャンセルと同じ（start_encode のループを抜け、ファイルを閉じる）
+    wasCanceled = true;
 }
 
 void PlayerController::encode_error_handler(const QString& error)

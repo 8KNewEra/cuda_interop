@@ -1681,7 +1681,9 @@ void save_encode::audio_loop()
     MmcssScope mmcss(L"Audio", AVRT_PRIORITY_NORMAL);
 #endif
 
-    while (audioRunning)
+    // ★ 終わりの合図（audioRunning = false）が来ても、待ち行列が空になるまでは抜けない。
+    //   以前は while (audioRunning) で、合図の時点で残っていた音声（止める直前の数コマ分）を捨てていた（docs/ENCODE_CORE.md 8）
+    for (;;)
     {
         AudioJob job;
 
@@ -1711,6 +1713,38 @@ void save_encode::audio_loop()
 void save_encode::audio_flush(){
     if (!audio_enc_ctx || !audio_fifo || failed_) return;
     const int fs = audio_frame_size_;
+
+    // サンプリングレートの変換器（swr）に残っている分を取り出して FIFO へ（44.1 → 48kHz などで数 ms 分残っている）
+    if (swr_enc) {
+        const int ch  = audio_enc_ctx->ch_layout.nb_channels;
+        const int max = int(swr_get_out_samples(swr_enc, 0));
+        if (max > 0) {
+            uint8_t** converted = nullptr;
+            if (av_samples_alloc_array_and_samples(&converted, nullptr, ch, max, audio_enc_ctx->sample_fmt, 0) >= 0) {
+                const int out = swr_convert(swr_enc, converted, max, nullptr, 0);
+                if (out > 0 && av_audio_fifo_write(audio_fifo, (void**)converted, out) < out)
+                    fail(QStringLiteral("メモリ不足（音声）"));
+                av_freep(&converted[0]);
+                av_freep(&converted);
+            }
+        }
+        if (failed_) return;
+        // 取り出した分で 1 フレーム以上たまったら、いつもの長さで吐き出す
+        while (av_audio_fifo_size(audio_fifo) >= fs) {
+            AVFrame* frame = alloc_audio_frame(fs);
+            if (!frame) return;
+            if (av_audio_fifo_read(audio_fifo, (void**)frame->data, fs) < fs) {
+                av_frame_free(&frame);
+                fail(QStringLiteral("音声の読み出しエラー"));
+                return;
+            }
+            frame->pts = audio_pts;
+            audio_pts += (int)(((double)fs)*(VideoInfo.fps/encodeSettings.save_fps));
+            send_audio(frame);
+            av_frame_free(&frame);
+        }
+    }
+
     const int remain = av_audio_fifo_size(audio_fifo);
 
     if (remain > 0) {

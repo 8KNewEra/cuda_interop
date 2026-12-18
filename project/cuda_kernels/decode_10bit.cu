@@ -1,5 +1,5 @@
 // ==============================================================
-// 10bit 経路: デコード結果 → RGBA16（OpenGL テクスチャ GL_RGBA16 へ surface 経由で直接書く）
+// 10bit 経路: デコード結果 → RGBA16（全解像度の画像へ surface 経由で直接書く）
 //
 //   10bit 以上の素材のときだけ使う（8bit 素材は decode_8bit.cu の RGBA8 経路）。
 //   切り替えは VideoEngine::upload が素材ごとに自動で行う。
@@ -10,8 +10,7 @@
 //         画素ごとの p010_tiles_to_rgba16_surf_kernel は先頭・pitch が 16 の倍数でないときの予備
 //   後半: CPU デコード（cpudecode / avidecode）の 10bit プレーン（YUV420P / YUV422P / GBRP）
 //
-//   変換式は decode_8bit.cu の 10bit 入力用カーネルと同じ（BT.709 limited range）。
-//   違いは出力の精度だけ（8bit に丸めず 16bit で書く）。
+//   色の行列とレンジは引数の YuvCoef（yuv_matrix.h。10bit で作ったもの。素材ごとに決める。docs/DECODE_CORE.md 5.4）。
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
 //   書き込みは SplitSurf::write（画素の座標で渡す。1 辺 16384 を超える画像は面に分かれる: split_image.h）。
@@ -22,6 +21,7 @@
 #include "tiles_10bit.h"   // P010Tiles
 #include "decode_rows.cuh"
 #include "split_image.h"
+#include "yuv_matrix.h"
 
 // 0..1 → RGBA16 の 1 チャンネル（四捨五入）
 __device__ __forceinline__ unsigned short to_u16(float v)
@@ -36,15 +36,15 @@ __device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y,
     out.write(px, x, y);
 }
 
-// 10bit の Y / U / V（limited range）→ RGB（BT.709）。decode_8bit.cu の 10bit 用と同じ式
-__device__ __forceinline__ void yuv10_to_rgb(int Y10, int U10, int V10, float& R, float& G, float& B)
+// 10bit の Y / U / V → RGB（0..1）。BT.709 limited は以前の式・値そのまま
+__device__ __forceinline__ void yuv10_to_rgb(int Y10, int U10, int V10, const YuvCoef& c, float& R, float& G, float& B)
 {
-    float Yf = (Y10 - 64.0f)  / (940.0f - 64.0f);
-    float Uf = (U10 - 512.0f) / (960.0f - 64.0f);
-    float Vf = (V10 - 512.0f) / (960.0f - 64.0f);
-    R = Yf + 1.5748f * Vf;
-    G = Yf - 0.1873f * Uf - 0.4681f * Vf;
-    B = Yf + 1.8556f * Uf;
+    float Yf = (Y10 - c.yOff) / c.yDiv;
+    float Uf = (U10 - c.cOff) / c.cDiv;
+    float Vf = (V10 - c.cOff) / c.cDiv;
+    R = Yf + c.rv * Vf;
+    G = Yf - c.gu * Uf - c.gv * Vf;
+    B = Yf + c.bu * Uf;
 }
 
 // ##############################################################
@@ -54,7 +54,8 @@ extern "C"
 __global__ void p010_tiles_to_rgba16_surf_kernel(
     SplitSurf out,
     P010Tiles t,
-    int outW, int outH)
+    int outW, int outH,
+    YuvCoef c)
 {
     int ox = blockIdx.x * blockDim.x + threadIdx.x;
     int oy = blockIdx.y * blockDim.y + threadIdx.y;
@@ -73,7 +74,7 @@ __global__ void p010_tiles_to_rgba16_surf_kernel(
     const int uv_x = sx & ~1;
 
     float R, G, B;
-    yuv10_to_rgb(y_row[sx] >> 6, uv_row[uv_x] >> 6, uv_row[uv_x + 1] >> 6, R, G, B);
+    yuv10_to_rgb(y_row[sx] >> 6, uv_row[uv_x] >> 6, uv_row[uv_x + 1] >> 6, c, R, G, B);
     write_rgba16(out, ox, oy, R, G, B);
 }
 
@@ -84,10 +85,11 @@ __global__ void p010_tiles_to_rgba16_surf_kernel(
 namespace {
 struct WriteRgba16 {
     SplitSurf out;
+    YuvCoef   c;
     __device__ void operator()(int Y, int U, int V, int x, int y) const
     {
         float R, G, B;
-        yuv10_to_rgb(Y, U, V, R, G, B);
+        yuv10_to_rgb(Y, U, V, c, R, G, B);
         write_rgba16(out, x, y, R, G, B);
     }
 };
@@ -97,16 +99,17 @@ extern "C"
 __global__ void decode_rows_p010_to_rgba16_kernel(
     SplitSurf out,
     P010Tiles t,
-    int outW, int outH)
+    int outW, int outH,
+    YuvCoef c)
 {
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16{ out });
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16{ out, c });
 }
 
 // ##############################################################
 // CPU デコードの 10bit プレーン
 // ##############################################################
 
-// decode_8bit.cu の load10 と同じ（BE は上位詰め、LE は下位 10bit）
+// BE は上位詰め、LE は下位 10bit
 __device__ __forceinline__ int load10_16(const unsigned short* p, int is_be)
 {
     unsigned short v = *p;
@@ -121,7 +124,8 @@ __global__ void yuv420p10_to_rgba16_surf_kernel(
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
     int width, int height,
-    int is_be)
+    int is_be,
+    YuvCoef c)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -132,7 +136,7 @@ __global__ void yuv420p10_to_rgba16_surf_kernel(
     const unsigned short* v_row = (const unsigned short*)(v_plane + (y >> 1) * v_pitch);
 
     float R, G, B;
-    yuv10_to_rgb(load10_16(&y_row[x], is_be), load10_16(&u_row[x >> 1], is_be), load10_16(&v_row[x >> 1], is_be), R, G, B);
+    yuv10_to_rgb(load10_16(&y_row[x], is_be), load10_16(&u_row[x >> 1], is_be), load10_16(&v_row[x >> 1], is_be), c, R, G, B);
     write_rgba16(out, x, y, R, G, B);
 }
 
@@ -144,7 +148,8 @@ __global__ void yuv422p10_to_rgba16_surf_kernel(
     const uint8_t* u_plane, size_t u_pitch,
     const uint8_t* v_plane, size_t v_pitch,
     int width, int height,
-    int is_be)
+    int is_be,
+    YuvCoef c)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -155,7 +160,7 @@ __global__ void yuv422p10_to_rgba16_surf_kernel(
     const unsigned short* v_row = (const unsigned short*)(v_plane + y * v_pitch);
 
     float R, G, B;
-    yuv10_to_rgb(load10_16(&y_row[x], is_be), load10_16(&u_row[x >> 1], is_be), load10_16(&v_row[x >> 1], is_be), R, G, B);
+    yuv10_to_rgb(load10_16(&y_row[x], is_be), load10_16(&u_row[x >> 1], is_be), load10_16(&v_row[x >> 1], is_be), c, R, G, B);
     write_rgba16(out, x, y, R, G, B);
 }
 

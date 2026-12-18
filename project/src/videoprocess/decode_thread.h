@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QMutex>
 #include <QVariantList>
+#include <QHash>
+#include <QByteArray>
 
 #include <atomic>
 #include <cmath>
@@ -97,7 +99,8 @@ protected:
 
     //デコード周り
     virtual bool initialized_ffmpeg()=0;
-    virtual void get_decode_image()=0;
+    // 再生の 1 コマ。既定は 1 本の動画（NVDEC はタイル分割のとき自分のものへ分ける）
+    virtual void get_decode_image();
     // 表示の計測: 送る直前に Frame へ刻み・デコード開始・送出の時刻を写す（通常の再生の送出だけ）
     void stamp_frame_times() {
         Frame.t_tick_ns         = cur_tick_ns_;
@@ -105,13 +108,69 @@ protected:
         Frame.t_emit_ns         = mono_now_ns();
     }
     int64_t cur_tick_ns_ = 0, cur_decode_begin_ns_ = 0;   // processFrame がデコードを始めたときの値
-    virtual void high_res_seek_frame(int targetFrameNo,bool heavy_UI_flag)=0;
+    // 高精度シーク: 目標を範囲に収め、重い間は UI を止めて seek_to へ
+    void high_res_seek_frame(int targetFrameNo, bool heavy_UI_flag);
+    // 目標のコマまでデコードして送る。既定は 1 本の動画（NVDEC はタイル分割のとき自分のものへ分ける）
+    virtual void seek_to(int targetFrameNo);
+
+    // ---- 再生・シークの共通部分（全デコーダ）----
+    // シークの目標を範囲に収める。範囲の外は、再生中なら反対の端へ回り込み、止まっているならその端で止まる
+    int  clamp_seek_target(int targetFrameNo) const;
+    // 次の 1 コマの前に: スライダーが動いた・逆再生ならシークし、順再生で範囲の終わりを越えるなら先頭へ。
+    //   false = 範囲の端で high_res_seek_frame が 1 コマ送ったので、このコマは何もしない
+    bool prepare_next_frame();
+    // 映像・音声のデコーダを flush する（NVDEC は読み足して保留しているパケットも捨てる）
+    virtual void flush_decoders();
+
+    // ---- 1 本の動画の再生・シーク（CPU の 2 つと NVDEC の 1 本で共通。docs/DECODE_CORE.md 3.1）----
+    //   経路で違うのは下の 4 つだけ。既定は FFmpeg のソフトウェアデコード（cpudecode / avidecode）、NVDEC が上書きする
+    enum class Step {
+        Frame,     // 受け取れた（リングの今の枠 vd[0].hw_frames[ringNo]）
+        FileEnd,   // ファイルの終わりで、デコーダにも残っていない
+        Stopped,   // 閉じる途中・続けられない失敗（fail_decode 済み）
+    };
+    Step decode_one_frame(bool withAudio);   // 1 コマ受け取れるまで読む。withAudio = 再生中（音声のパケットもデコードする）
+    void play_single();                      // 順再生の 1 コマ
+    void seek_single(int targetFrameNo);     // 目標の手前のキーフレームから目標のコマまで
+    virtual bool send_video_packet();        // 今の packet を送り、1 コマ受け取れたら true
+    virtual bool drain_one();                // 終わり: デコーダに残りを出させて 1 コマ受け取れたら true
+    virtual void publish_frame() = 0;        // リングの今の枠のコマを送る（枠が空なら前のコマを送り直す）
+    // シークが目標へ届かないまま終わりに着いた: 取れている最後のコマを送る（1 枚も無ければ fail_no_frame）
+    virtual void publish_seek_fallback(int targetFrameNo);
     double getFrameRate(AVFormatContext* fmt_ctx, int video_stream_index);
+    // 色の行列とレンジを VideoInfo に入れる（docs/DECODE_CORE.md 5.4）。fullW / fullH はタイルを並べた全体の大きさ
+    void   set_color_info(const AVCodecParameters* par, int fullW, int fullH);
     // インデックスから 1 フレームぶんの pts を実測する。0 = 判定不能。
     int    detect_pts_per_frame(int stream_index);
     // 宣言値と実測値を突き合わせ、食い違っていれば実測値へ寄せる。
     void   fix_frame_grid(int stream_index, double time_base_d);
+
+    // ---- 終端（docs/DECODE_CORE.md 3.1）----
+    // 最後のコマ番号を決める。失敗したら理由を Error_String に入れて false
     bool get_last_frame_pts();
+    // 最後のキーフレームから終端までをデコードしたときの 1 秒あたりの画素数（デコードで確かめるかの見積もり用）
+    virtual double tail_decode_pixels_per_sec() const { return 3.0e8; }   // CPU デコード（控えめな値。要実測）
+    struct TailScan {
+        int64_t last_pts = AV_NOPTS_VALUE;   // 映像のパケットの pts の最大
+        int  packets = 0;                    // 映像のパケットの数
+        bool no_pts  = false;                // pts の無いパケットがあった
+        bool corrupt = false;                // 壊れた印の付いたパケットがあった
+        int  read_ret = 0;                   // 最後の av_read_frame の戻り値（AVERROR_EOF 以外 = 読み込みエラー）
+    };
+    TailScan scan_tail_packets();                       // 今の位置から EOF までパケットを読む（デコードしない）
+    const char* tail_suspect(const TailScan& s) const;  // デコードで確かめるべき素材なら理由（ログ用）、普通なら nullptr
+    int64_t decode_tail_last_pts(int64_t seek_pts);    // seek_pts からデコードして最後に出たコマの pts（無ければ NOPTS）
+
+    // 再生がファイルの終わりに着いた: decode_end を出して範囲の先頭へ戻る（ここで 1 コマ送る）。
+    //   範囲の終わりより前なら（終端の見積もりが実際より後ろだった）警告を出す（ファイルごとに 1 回）
+    //   正常なファイルは最後のコマが範囲の終わりの番号そのものになる（どちらも同じ pts_to_frame で決める）ので、1 コマ足りなくても警告する
+    bool   ended_before_range() const { return Frame.FrameNo < VideoInfo.end_range_framesNo; }
+    void   finish_at_end();
+    bool   early_end_warned_ = false;
+    // 開いた後、ファイルの終わりまで読んでもデコードできるコマが 1 つも無い（fail_decode）
+    void   fail_no_frame();
+    // 開くときの失敗: 理由を Error_String に入れて false を返す（startProcessing がダイアログに出す）
+    bool   fail_open(const QString& msg);
     void get_decode_audio();
 
     // デコードできたコマの pts から、表示用のフレーム番号と時刻を決める。
@@ -168,14 +227,19 @@ protected:
     // 失敗の扱い（docs/DECODE_CORE.md 3.5）
     //   fail_decode : 再生を続けられない失敗（ファイルを読めない・転送が続けて失敗 等）。decode_error を 1 回だけ出し、
     //                 以降の processFrame は何もしない（GUI がファイルを閉じてダイアログを出す）
-    //   warn_ffmpeg : 続けられる失敗のログ（壊れたパケット・シークの失敗 等）。最初の 10 回と、以降 100 回ごと
+    //   warn_ffmpeg : 続けられる失敗のログ（壊れたパケット・シークの失敗 等）。同じもの（どこで・どのエラー）はファイルごとに 1 回
     //   read_packet : av_read_frame の代わり。EOF 以外の失敗はやり直し、I/O の失敗が続けば fail_decode して EOF を返す
     void fail_decode(const QString& msg);
     void warn_ffmpeg(const char* what, int ret);
     int  read_packet();
+    //   receive_decoded : avcodec_receive_frame の代わり。デコードのエラー（壊れたパケットのぶん）は飛ばして次を受け取る。
+    //                     true = 受け取れた / false = 今は無い（EAGAIN）か終わり（EOF）。false のとき f は触らない（前のコマが残る）
+    bool receive_decoded(AVCodecContext* ctx, AVFrame* f);
+    AVFrame* recv_scratch_ = nullptr;   // receive_decoded の受け取り先（受け取れたら f へ移す）
     int  seek_file(int stream_index, int64_t ts, int flags);   // av_seek_frame。失敗は warn_ffmpeg（位置はそのまま）
     bool decode_failed_ = false;
-    int  ffmpeg_warns_ = 0;
+    QHash<QByteArray, int> ffmpeg_warns_;   // どこで・どのエラー → 回数（デコーダは開くたびに作るのでファイルごと）
+    int  ffmpeg_warns_skipped_ = 0;
     // 音声（エンコード入力用）のデコーダを開く。開けなければ音声なしで続ける（映像は再生できるので開く失敗にはしない）
     void open_audio_decoder();
 

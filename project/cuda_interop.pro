@@ -64,6 +64,7 @@ SOURCES += \
     $$PWD/src/main/gpuworklog.cpp \
     $$PWD/src/main/renderdebug.cpp \
     $$PWD/src/main/main.cpp \
+    $$PWD/src/main/ffmpeglog.cpp \
     $$PWD/src/main/driverprofile.cpp \
     $$PWD/src/qmlui/videoengine.cpp \
     $$PWD/src/qmlui/videoengine_ring.cpp \
@@ -117,6 +118,7 @@ HEADERS += \
     $$PWD/src/main/gpuworklog.h \
     $$PWD/src/main/renderdebug.h \
     $$PWD/src/main/apicheck.h \
+    $$PWD/src/main/ffmpeglog.h \
     $$PWD/src/main/vrampolicy.h \
     $$PWD/src/main/driverprofile.h \
     $$PWD/src/qmlui/videoengine.h \

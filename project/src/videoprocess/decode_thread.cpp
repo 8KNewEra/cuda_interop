@@ -1,9 +1,11 @@
 #include "src/videoprocess/decode_thread.h"
+#include <algorithm>
 #include "src/videoprocess/audio_decode.h"
 #include "qfileinfo.h"
 #include <QDebug>
 #include <QThread>
 #include <QElapsedTimer>
+#include <cstring>
 #include <cmath>
 
 extern "C" {
@@ -13,7 +15,9 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/pixdesc.h>
 }
+#include "cuda_kernels/yuv_matrix.h"
 
 #include <cmath>
 
@@ -30,6 +34,9 @@ decode_thread::decode_thread(QString FilePath,QObject *parent)
 }
 
 decode_thread::~decode_thread() {
+    av_frame_free(&recv_scratch_);
+    if (ffmpeg_warns_skipped_ > 0)
+        qDebug().noquote() << QString("[decode] 同じ失敗のため省略: %1 回").arg(ffmpeg_warns_skipped_);
     // ★ 音声スレッドを先に畳む（自前の AVFormatContext しか触らないので
     //   こちらの解放順とは独立）。
     stop_audio_decode();
@@ -153,16 +160,199 @@ void decode_thread::fail_decode(const QString& msg)
     if (decode_failed_) return;
     decode_failed_ = true;
     Error_String = msg;
-    qWarning().noquote() << "[decode] 続けられない失敗:" << msg;
+    qWarning().noquote() << "[decode] エラーで停止:" << msg;
     emit decode_error(msg);
 }
 
-// 続けられる失敗のログ。毎フレーム出るとログが流れるので、最初の 10 回と以降 100 回ごと
+// 続けられる失敗のログ。壊れた素材では壊れたパケットごと・ループ再生では終端に着くたびに出てログが流れるので、
+//   同じもの（どこで・どのエラー）はファイルごとに 1 回。省いた回数はデコーダを閉じるときに出す（FFmpeg のログと同じ考え。src/main/ffmpeglog.h）
 void decode_thread::warn_ffmpeg(const char* what, int ret)
 {
-    const int n = ++ffmpeg_warns_;
-    if (n <= 10 || n % 100 == 0)
-        qWarning().noquote() << QString("[decode] %1 に失敗（%2）累計 %3 回").arg(QString::fromUtf8(what), ffmpegErrStr(ret)).arg(n);
+    if (ffmpeg_warns_[QByteArray(what) + '|' + QByteArray::number(ret)]++ > 0) { ffmpeg_warns_skipped_++; return; }
+    qWarning().noquote() << QString("[decode] %1 に失敗（%2）").arg(QString::fromUtf8(what), ffmpegErrStr(ret));
+}
+
+int decode_thread::clamp_seek_target(int targetFrameNo) const
+{
+    if (targetFrameNo < VideoInfo.start_range_framesNo) {
+        // 再生中（逆再生で先頭を越えた）は終わりへ回り込む。止まっているとき（3・10・30 秒戻し）は先頭で待つ
+        return video_play_flag ? VideoInfo.end_range_framesNo : VideoInfo.start_range_framesNo;
+    }
+    if (targetFrameNo > VideoInfo.end_range_framesNo) {
+        // 再生中（順再生で終わりを越えた）は先頭へ回り込む。止まっているとき（3・10・30 秒送り）は終わりで待つ
+        return video_play_flag ? VideoInfo.start_range_framesNo : VideoInfo.end_range_framesNo;
+    }
+    if (Frame.FrameNo < 0) return VideoInfo.end_range_framesNo;
+    return targetFrameNo;
+}
+
+bool decode_thread::prepare_next_frame()
+{
+    if (slider_No != Frame.FrameNo || video_reverse_flag) {
+        if (video_reverse_flag) {
+            slider_No--;
+            if (Frame.FrameNo - 1 < VideoInfo.start_range_framesNo) {
+                high_res_seek_frame(Frame.FrameNo - 1, false);
+                return false;
+            }
+        }
+        flush_decoders();
+        seek_file(vd[0].stream_index, frame_to_pts(slider_No), AVSEEK_FLAG_BACKWARD);
+        Frame.FrameNo = slider_No;
+        seek_flag = true;
+    } else if (Frame.FrameNo + 1 > VideoInfo.end_range_framesNo) {   // 順再生で範囲の終わり: 先頭へ
+        high_res_seek_frame(Frame.FrameNo + 1, false);
+        return false;
+    }
+    return true;
+}
+
+void decode_thread::flush_decoders()
+{
+    if (audio_ctx) avcodec_flush_buffers(audio_ctx);
+    for (auto& dec : vd) avcodec_flush_buffers(dec.codec_ctx);
+}
+
+// ==============================================================
+// 1 本の動画の再生・シーク（CPU の 2 つと NVDEC の 1 本で共通）
+//   以前は cpudecode・avidecode・nvgpudecode（1 本）がそれぞれ同じ流れを持ち、終端まわりの直しを 3 回ずつ入れていた（2026-12-17 にまとめた）
+// ==============================================================
+decode_thread::Step decode_thread::decode_one_frame(bool withAudio)
+{
+    while (!thread_stop_flag) {
+        if (read_packet() < 0) {   // 終わり（読めない失敗も。そのときは read_packet が fail_decode 済み）
+            av_packet_unref(packet);
+            if (decode_failed_) return Step::Stopped;
+            return drain_one() ? Step::Frame : Step::FileEnd;
+        }
+        bool got = false;
+        if (packet->stream_index == vd[0].stream_index) got = send_video_packet();
+        else if (withAudio && packet->stream_index == audio_stream_index) get_decode_audio();
+        // ★ 映像以外のパケットも毎回解放する（シークはキーフレームから目標まで読み続けるので、取りこぼすとその区間ぶん漏れる）
+        av_packet_unref(packet);
+        if (got) return Step::Frame;
+    }
+    return Step::Stopped;
+}
+
+void decode_thread::get_decode_image()
+{
+    if (vd.empty()) return;
+    play_single();
+}
+
+void decode_thread::play_single()
+{
+    if (!prepare_next_frame()) return;
+    switch (decode_one_frame(true)) {
+    case Step::Frame:
+        publish_frame();
+        break;
+    case Step::FileEnd:
+        // ファイルの終わり。範囲の終わりより前でも読み直さない（読み切った後なので新しいコマは出ず、
+        //   キーフレームでない所からのデコードになって NVDEC では壊れた絵が出る。DECODE_CORE.md 3.1）
+        finish_at_end();   // ここで 1 コマ送る
+        break;
+    case Step::Stopped:
+        break;
+    }
+}
+
+void decode_thread::high_res_seek_frame(int targetFrameNo, bool heavy_UI_flag)
+{
+    if (vd.empty()) return;
+    targetFrameNo = clamp_seek_target(targetFrameNo);
+    if (heavy_UI_flag) emit heavy_process_signal(false);   // 重い処理の間は UI を止める
+    seek_to(targetFrameNo);
+    if (heavy_UI_flag) emit heavy_process_signal(true);
+}
+
+void decode_thread::seek_to(int targetFrameNo)
+{
+    seek_single(targetFrameNo);
+}
+
+void decode_thread::seek_single(int targetFrameNo)
+{
+    flush_decoders();
+    seek_file(vd[0].stream_index, frame_to_pts(targetFrameNo), AVSEEK_FLAG_BACKWARD);
+
+    int FrameNo = std::max(0, targetFrameNo - 1);   // 1 つ手前のコマ（コマ戻し用。最初は目標の 1 つ前）
+    for (;;) {
+        const Step step = decode_one_frame(false);
+        if (step == Step::Stopped) return;
+        if (step == Step::FileEnd) {
+            // 目標はファイルの終わりより後ろ（終わりが壊れている等）。キーフレームから終わりまで読み切って取れた最後のコマを出す
+            publish_seek_fallback(targetFrameNo);
+            return;
+        }
+        back1FrameNo = FrameNo;
+        if (VideoInfo.pts_per_frame > 0.0) FrameNo = pts_to_frame(vd[0].hw_frames[ringNo]->best_effort_timestamp);
+        if (targetFrameNo <= FrameNo) {
+            publish_frame();
+            return;
+        }
+    }
+}
+
+// 送る: EAGAIN（出力がつかえている）ならパケットを捨てずに 1 コマ受け取ってから送り直す。
+//   送る → 1 コマ受け取る の繰り返しでは CPU デコードでは起きない（2026-12-17 に実測）が、NVDEC と同じにしておく
+bool decode_thread::send_video_packet()
+{
+    AVCodecContext* ctx = vd[0].codec_ctx;
+    AVFrame* slot = vd[0].hw_frames[ringNo];
+    int r = avcodec_send_packet(ctx, packet);
+    bool got = false;
+    if (r == AVERROR(EAGAIN)) {
+        got = receive_decoded(ctx, slot);
+        r = avcodec_send_packet(ctx, packet);
+    }
+    if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
+    if (got) return true;
+    return r == 0 && receive_decoded(ctx, slot);
+}
+
+bool decode_thread::drain_one()
+{
+    avcodec_send_packet(vd[0].codec_ctx, nullptr);   // 2 回目以降は AVERROR_EOF が返るだけ
+    return receive_decoded(vd[0].codec_ctx, vd[0].hw_frames[ringNo]);
+}
+
+void decode_thread::publish_seek_fallback(int)
+{
+    // まだ 1 枚も送っておらず、ここでも取れていない = デコードできるコマが無い（開いたまま待ち続けない）
+    if (Frame.d_plane[0] == nullptr && !(vd[0].hw_frames[ringNo] && vd[0].hw_frames[ringNo]->data[0])) {
+        fail_no_frame();
+        return;
+    }
+    publish_frame();
+}
+
+// デコードしたコマを 1 枚受け取る（avcodec_receive_frame の代わり）。
+//   フレーム並列（FF_THREAD_FRAME）では、壊れたパケットのデコードのエラーが後の receive で返る。
+//   終端の吐き出しで 0 以外を「空」とみなして止めると、その後ろに残っている正常なコマを捨てる
+//   （2026-12-15。B フレームのある H.264 で終端の 10 サンプルを壊した素材: 588・592 が出ずに 587 で止まった。
+//    FFmpeg の CLI はエラーを出して受け取りを続けるので 592 まで出る）。エラーは飛ばして受け取り直す。
+//   エラーは壊れたパケットごとに 1 回なので、回数で打ち切る（念のため）
+// ★ 受け取れなかったときは f を触らない。avcodec_receive_frame は出せるコマが無くても最初に出力先を空にするので、
+//   リングの枠へ直接受け取ると、終端の「もう無い？」の 1 回で取れていた最後のコマが消える
+//   （2026-12-17。CPU デコードで終端ボタンを押すと、終わりまでデコードして取れた 592 が消え、前のコマのまま動かなかった）。
+//   別の枠へ受け取り、取れたときだけ移す（NVDEC の receive_into_slot と同じ考え）
+bool decode_thread::receive_decoded(AVCodecContext* ctx, AVFrame* f)
+{
+    if (!recv_scratch_ && !(recv_scratch_ = av_frame_alloc())) return false;
+    constexpr int kMaxErrors = 256;
+    for (int i = 0; i < kMaxErrors; i++) {
+        const int r = avcodec_receive_frame(ctx, recv_scratch_);
+        if (r == 0) {
+            av_frame_unref(f);
+            av_frame_move_ref(f, recv_scratch_);
+            return true;
+        }
+        if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return false;
+        warn_ffmpeg("avcodec_receive_frame", r);
+    }
+    return false;
 }
 
 // ファイルから 1 パケット（av_read_frame の代わり）。EOF はそのまま返す。
@@ -184,7 +374,7 @@ int decode_thread::read_packet()
     }
     // 閉じる途中（thread_stop_flag）の失敗はダイアログを出さない
     if (!thread_stop_flag && fmt_ctx->pb && fmt_ctx->pb->error < 0 && fmt_ctx->pb->error != AVERROR_EOF)
-        fail_decode(QStringLiteral("ファイルを読めません（%1）").arg(ffmpegErrStr(fmt_ctx->pb->error)));
+        fail_decode(QStringLiteral("ファイルを読み込めません（%1）").arg(ffmpegErrStr(fmt_ctx->pb->error)));
     return AVERROR_EOF;
 }
 
@@ -248,6 +438,44 @@ void decode_thread::open_audio_decoder()
     if (ret < 0)        return give_up(QStringLiteral("音声の変換を準備できません（%1）").arg(ffmpegErrStr(ret)));
 
     VideoInfo.audio = true;
+}
+
+// ==============================================================
+// 色の行列とレンジ（docs/DECODE_CORE.md 5.4）
+//   行列はストリームの color_space。無い（unspecified など）ときは大きさで決める:
+//   幅 1280 以上か高さ 576 超なら BT.709、それ以外は BT.601（mpv などと同じ決め方。タイル分割は全体の大きさで見る）。
+//   レンジは color_range が JPEG（full）か、画素形式が yuvj* なら full、それ以外は limited
+// ==============================================================
+void decode_thread::set_color_info(const AVCodecParameters* par, int fullW, int fullH)
+{
+    int  m = -1;
+    switch (par->color_space) {
+    case AVCOL_SPC_BT709:      m = YUVMAT_BT709;      break;
+    case AVCOL_SPC_BT470BG:
+    case AVCOL_SPC_SMPTE170M:  m = YUVMAT_BT601;      break;
+    case AVCOL_SPC_BT2020_NCL:
+    case AVCOL_SPC_BT2020_CL:  m = YUVMAT_BT2020;     break;
+    case AVCOL_SPC_SMPTE240M:  m = YUVMAT_SMPTE240M;  break;
+    case AVCOL_SPC_FCC:        m = YUVMAT_FCC;        break;
+    default: break;
+    }
+    const bool guessed = m < 0;
+    if (guessed) {
+        if (par->color_space != AVCOL_SPC_UNSPECIFIED && par->color_space != AVCOL_SPC_RGB)
+            qWarning() << "[decode] 未対応の色行列。解像度から推定:" << av_color_space_name(par->color_space);
+        m = (fullW >= 1280 || fullH > 576) ? YUVMAT_BT709 : YUVMAT_BT601;
+    }
+
+    const AVPixelFormat pf = static_cast<AVPixelFormat>(par->format);
+    const bool yuvj = pf == AV_PIX_FMT_YUVJ420P || pf == AV_PIX_FMT_YUVJ422P || pf == AV_PIX_FMT_YUVJ444P
+                   || pf == AV_PIX_FMT_YUVJ440P || pf == AV_PIX_FMT_YUVJ411P;
+    const bool full = par->color_range == AVCOL_RANGE_JPEG || yuvj;
+
+    VideoInfo.yuv_matrix     = m;
+    VideoInfo.yuv_full_range = full;
+    VideoInfo.color_guessed  = guessed;
+    qDebug().noquote() << "[decode] 色:" << yuvMatrixName(m) << (guessed ? "(推定)" : "")
+                       << (full ? "full" : "limited") << QString("%1x%2").arg(fullW).arg(fullH);
 }
 
 // ==============================================================
@@ -378,78 +606,142 @@ void decode_thread::advance_frame_no(int64_t ts)
     Frame.second = fmod(time, 60.0);
 }
 
-//ファイル末尾のフレーム番号を調べる（スライダーの終端になる）
-bool decode_thread::get_last_frame_pts() {
-    avcodec_flush_buffers(vd[0].codec_ctx);
+// ==============================================================
+// 最後のコマ番号（スライダーの終端。docs/DECODE_CORE.md 3.1）
+//   1. 最後のキーフレームへシークし、EOF までのパケットを読む（デコードしない）。pts の最大とパケットの数を取る
+//   2. 次のどちらかなら、同じ所からデコードして実際に出た最後のコマで決める:
+//        ・怪しい素材（tail_suspect）
+//        ・デコードの見積もり（パケット数 × 1 コマの画素数 ÷ tail_decode_pixels_per_sec）が kTailDecodeBudgetSec 以内
+//      それ以外（16K の CPU デコード・キーフレームの少ない長い素材など）はパケットの pts の最大を使う
+// ==============================================================
+namespace { constexpr double kTailDecodeBudgetSec = 1.0; }
 
-    int64_t duration_pts = fmt_ctx->streams[vd[0].stream_index]->duration;
-    if (duration_pts <= 0) {
-        // durationが不明な場合はファイル末尾にシーク
-        duration_pts = INT64_MAX;
-    }
-
-    // 後方シーク（できるだけ終端に近づく）
-    if (av_seek_frame(fmt_ctx, vd[0].stream_index, duration_pts, AVSEEK_FLAG_BACKWARD) < 0) {
-        Error_String = "seek failed";
-        return false;
-    }
-
-    avcodec_flush_buffers(vd[0].codec_ctx);
-
-    int64_t last_pts = AV_NOPTS_VALUE;
-    bool frame_received = false;
-
-    while (true) {
-        int ret = av_read_frame(fmt_ctx, packet);
-        if (ret < 0) {
-            // EOFに到達：デコーダに残りを流す
-            avcodec_send_packet(vd[0].codec_ctx, nullptr);
-            while (avcodec_receive_frame(vd[0].codec_ctx, vd[0].hw_frames[0]) == 0) {
-                last_pts = vd[0].hw_frames[0]->best_effort_timestamp;
-                VideoInfo.width = vd[0].hw_frames[0]->width;
-                VideoInfo.height = vd[0].hw_frames[0]->height;
-                frame_received = true;
-            }
-            break;
+decode_thread::TailScan decode_thread::scan_tail_packets()
+{
+    TailScan s;
+    while ((s.read_ret = av_read_frame(fmt_ctx, packet)) >= 0) {
+        // 編集リストで捨てる指定のパケット（AV_PKT_FLAG_DISCARD）は表示されないので数えない
+        if (packet->stream_index == vd[0].stream_index && !(packet->flags & AV_PKT_FLAG_DISCARD)) {
+            s.packets++;
+            if (packet->pts == AV_NOPTS_VALUE) s.no_pts = true;
+            if (packet->flags & AV_PKT_FLAG_CORRUPT) s.corrupt = true;
+            const int64_t t = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+            if (t != AV_NOPTS_VALUE && (s.last_pts == AV_NOPTS_VALUE || t > s.last_pts)) s.last_pts = t;
         }
-
-        if (packet->stream_index == vd[0].stream_index) {
-            if (avcodec_send_packet(vd[0].codec_ctx, packet) == 0) {
-                while (avcodec_receive_frame(vd[0].codec_ctx, vd[0].hw_frames[0]) == 0) {
-                    last_pts = vd[0].hw_frames[0]->best_effort_timestamp;
-                    VideoInfo.width = vd[0].hw_frames[0]->width;
-                    VideoInfo.height = vd[0].hw_frames[0]->height;
-                    frame_received = true;
-                }
-            }
-        }
-        // ★ 毎周解放する。ここは最後のキーフレームから EOF まで読むので、
-        //   取りこぼすとファイルを開くたびにその区間ぶん漏れる。
+        // ★ 毎周解放する（最後のキーフレームから EOF まで読むので、取りこぼすと開くたびに漏れる）
         av_packet_unref(packet);
     }
-
     av_packet_unref(packet);
+    return s;
+}
 
-    if (frame_received) {
-        AVRational tb = fmt_ctx->streams[vd[0].stream_index]->time_base;
-        double time = last_pts * av_q2d(tb);
-        qDebug() << "Last PTS:" << last_pts << " (" << time << "sec)";
-        VideoInfo.max_framesNo =
-            (VideoInfo.pts_per_frame > 0.0) ? pts_to_frame(last_pts) : 0;
-        VideoInfo.start_range_framesNo = 0;
-        VideoInfo.end_range_framesNo = VideoInfo.max_framesNo;
-        Frame.FrameNo = VideoInfo.max_framesNo;
+// パケットの pts を信じられない素材: pts の無いパケット・終わり以外の読み込みエラー・壊れたパケットの印・
+//   入れ物の無い形式（生ストリーム・IVF・OBU）
+const char* decode_thread::tail_suspect(const TailScan& s) const
+{
+    const char* fmtName = fmt_ctx->iformat ? fmt_ctx->iformat->name : "";
+    const bool rawStream = (fmt_ctx->iformat && (fmt_ctx->iformat->flags & AVFMT_NOTIMESTAMPS))
+                        || std::strcmp(fmtName, "ivf") == 0 || std::strcmp(fmtName, "obu") == 0;
+    return s.no_pts                    ? "no_pts"
+         : s.read_ret != AVERROR_EOF   ? "read_error"
+         : s.corrupt                   ? "corrupt"
+         : rawStream                   ? "raw_stream"
+                                       : nullptr;
+}
 
-        //最大時間を計算 時:分:秒
-        VideoInfo.max_hour = time / 3600;
-        VideoInfo.max_minute = (int(time) % 3600) / 60;
-        VideoInfo.max_second = fmod(time, 60.0);
-    } else {
-        Error_String = "No frame found at end.";
-        return false;
+int64_t decode_thread::decode_tail_last_pts(int64_t seek_pts)
+{
+    avcodec_flush_buffers(vd[0].codec_ctx);
+    if (av_seek_frame(fmt_ctx, vd[0].stream_index, seek_pts, AVSEEK_FLAG_BACKWARD) < 0) return AV_NOPTS_VALUE;
+    avcodec_flush_buffers(vd[0].codec_ctx);
+
+    int64_t last = AV_NOPTS_VALUE;
+    AVFrame* f = vd[0].hw_frames[0];
+    while (!thread_stop_flag) {
+        const int ret = av_read_frame(fmt_ctx, packet);
+        if (ret < 0) {
+            avcodec_send_packet(vd[0].codec_ctx, nullptr);   // 終端: デコーダに残りを出させる
+            while (receive_decoded(vd[0].codec_ctx, f)) last = f->best_effort_timestamp;
+            break;
+        }
+        if (packet->stream_index == vd[0].stream_index && avcodec_send_packet(vd[0].codec_ctx, packet) == 0) {
+            while (receive_decoded(vd[0].codec_ctx, f)) last = f->best_effort_timestamp;
+        }
+        av_packet_unref(packet);   // ★ 毎周解放する（scan_tail_packets と同じ）
     }
+    av_packet_unref(packet);
+    av_frame_unref(f);
+    avcodec_flush_buffers(vd[0].codec_ctx);
+    return last;
+}
 
+bool decode_thread::get_last_frame_pts()
+{
+    const AVStream* st = fmt_ctx->streams[vd[0].stream_index];
+    VideoInfo.width  = st->codecpar->width;
+    VideoInfo.height = st->codecpar->height;
+    const int64_t end_pts = st->duration > 0 ? st->duration : INT64_MAX;   // 尺が分からなければファイルの末尾へ
+
+    // 1. パケットを読む
+    avcodec_flush_buffers(vd[0].codec_ctx);
+    if (av_seek_frame(fmt_ctx, vd[0].stream_index, end_pts, AVSEEK_FLAG_BACKWARD) < 0)
+        return fail_open(QStringLiteral("ファイルの終わりへシークできません"));
+    const TailScan scan = scan_tail_packets();
+
+    // 2. デコードして確かめるか
+    const char*  suspect = tail_suspect(scan);
+    const double estSec  = double(scan.packets) * st->codecpar->width * st->codecpar->height / tail_decode_pixels_per_sec();
+    int64_t last_pts = scan.last_pts;
+    qint64  decodeMs = -1;
+    if (suspect || estSec <= kTailDecodeBudgetSec) {
+        QElapsedTimer t;
+        t.start();
+        last_pts = decode_tail_last_pts(end_pts);
+        decodeMs = t.elapsed();
+    }
+    // デコードしても 1 コマも出ない（パケットの pts で決めたときは必ず値がある）: 開かない
+    if (last_pts == AV_NOPTS_VALUE)
+        return fail_open(QStringLiteral("デコードできるフレームがありません"));
+
+    const double sec = last_pts * av_q2d(st->time_base);
+    qDebug().noquote() << QString("[decode] 終端 last_pts=%1 (%2 s) packets=%3 est=%4 s %5%6")
+                              .arg(last_pts).arg(sec, 0, 'f', 3).arg(scan.packets).arg(estSec, 0, 'f', 2)
+                              .arg(decodeMs >= 0 ? QString("decoded=%1 ms").arg(decodeMs) : QStringLiteral("decoded=no"))
+                              .arg(suspect ? QString(" suspect=%1").arg(QString::fromLatin1(suspect)) : QString());
+
+    VideoInfo.max_framesNo         = (VideoInfo.pts_per_frame > 0.0) ? pts_to_frame(last_pts) : 0;
+    VideoInfo.start_range_framesNo = 0;
+    VideoInfo.end_range_framesNo   = VideoInfo.max_framesNo;
+    Frame.FrameNo                  = VideoInfo.max_framesNo;
+    VideoInfo.max_hour   = sec / 3600;
+    VideoInfo.max_minute = (int(sec) % 3600) / 60;
+    VideoInfo.max_second = fmod(sec, 60.0);
     return true;
+}
+
+void decode_thread::finish_at_end()
+{
+    // ループ再生では終端に着くたびに来るので、警告はファイルごと（デコーダは開くたびに作る）に 1 回
+    if (ended_before_range() && !early_end_warned_) {
+        early_end_warned_ = true;
+        qWarning().noquote() << QString("[decode] 範囲の終わりより前でファイル終了 FrameNo=%1 end_range=%2 max=%3")
+                                    .arg(Frame.FrameNo).arg(VideoInfo.end_range_framesNo).arg(VideoInfo.max_framesNo);
+    }
+    emit decode_end();
+    high_res_seek_frame(VideoInfo.start_range_framesNo, false);
+}
+
+void decode_thread::fail_no_frame()
+{
+    // 開いた直後の最初のコマを待つ所（DECODE_CORE.md 3.8）が永久に待たないように
+    fail_decode(QStringLiteral("デコードできるフレームがありません"));
+}
+
+bool decode_thread::fail_open(const QString& msg)
+{
+    Error_String = msg;
+    qWarning().noquote() << "[decode] 開けません:" << msg;
+    return false;
 }
 
 // 再生用の音声スレッド（設計理由は audio_decode.h の先頭）
