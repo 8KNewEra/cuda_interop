@@ -1,7 +1,7 @@
 # デコード（再生）のコア
 
 ファイルを開いてから、1 フレームが全解像度の入力（RGBA8 / RGBA16。D3D11 のテクスチャを CUDA に取り込んだ array）に書かれるまで。
-経路（AVI / CPU / NVDEC 1 タイル / NVDEC マルチタイル / マルチ GPU / 圧縮マルチ GPU）と 8bit / 10bit の組み合わせをすべて扱う。
+経路（連番・1 枚の画像 / CPU / NVDEC 1 タイル / NVDEC マルチタイル / マルチ GPU / 圧縮マルチ GPU）と 8bit / 10bit の組み合わせをすべて扱う。
 1〜7 節が全経路の共通の仕組み、8 節がマルチ GPU デコード（割り振り・転送・圧縮・同期・性能 HUD・実測）の詳細。
 全解像度の入力から先（画像処理・表示ツール・ヒストグラム）は `IMG_PROCESS_CORE.md`、いつ画面に出すか（表示のペース・組の輪）は `RENDER_CORE.md`、画面は `QML_UI_CORE.md`、書き出しは `ENCODE_CORE.md`。
 
@@ -40,26 +40,33 @@ classDiagram
         transfer_compressed()
     }
     class cpudecode {
+        setup_planes()
         publish_frame()
     }
-    class avidecode {
+    class seqdecode {
+        try_open_gpu()
+        send_video_packet()
         publish_frame()
     }
-    class YuvPlaneRing
+    class SeqPrefetch {
+        take(コマ番号)
+        workerSplit()
+    }
+    class UploadRing
     class XferCodec
     class audio_decode
     class VideoEngine {
         upload(VideoFrame)
         nvdecTilesToSurface()
-        yuvToSurface()
+        cpuFrameToSurface()
     }
     class CUDA_ImageProcess
 
     decode_thread <|-- nvgpudecode
     decode_thread <|-- cpudecode
-    decode_thread <|-- avidecode
-    cpudecode *-- YuvPlaneRing
-    avidecode *-- YuvPlaneRing
+    cpudecode <|-- seqdecode : 連番・1 枚の画像
+    cpudecode *-- UploadRing
+    seqdecode *-- SeqPrefetch : 作業スレッド（gpuimg / FFmpeg）
     nvgpudecode o-- XferCodec : 別GPUごと（圧縮時）
     decode_thread *-- audio_decode : 再生の音声
     PlayerController --> decode_thread : 生成（QThread へ移す）
@@ -74,19 +81,34 @@ classDiagram
 
 ## 2. ファイル
 
+`src/videoprocess/` は、直下に土台（`decode_thread`）と音声、その下にデコーダごとのフォルダ（2026-12-24 に分けた）:
+
+| フォルダ | 中身 |
+|---|---|
+| （直下） | 土台 `decode_thread`（再生の流れ・シーク・終端。純粋仮想を下の 3 つが実装する）、`audio_decode` |
+| `cpu/` | `cpudecode` と、その部品（`upload_ring`・`pinned_frames`・`pixfmt_layout`） |
+| `nvgpu/` | `nvgpudecode` と、タイルの割り振り（`decode_gpu_map`） |
+| `seq/` | `seqdecode`（`cpudecode` を継承）と、その部品（`seq_prefetch`・`image_files`・`cpu_cores`） |
+| `encode/` | `save_encode`（`ENCODE_CORE.md`） |
+| `common/` | `xfer_codec`（`nvgpu` と `encode` の両方が使う） |
+
 | ファイル | 役割 |
 |---|---|
-| `src/qmlui/playercontroller.cpp` | デコーダの選択（`start_decode_thread`）、`decode_view` で VideoEngine へ |
-| `src/qmlui/playercontroller_vram.cpp` | VRAM 不足の扱い（開いた後の空きの確認 3.8・画像処理の作業用が足りないときに切る） |
+| `src/qmlui/player/playercontroller_open.cpp` | ファイルを開く・閉じる、デコーダの選択（`probeSource`・`start_decode_thread`）、後始末 |
+| `src/qmlui/player/playercontroller_present.cpp` | 届いたコマ（`decode_view`）を VideoEngine へ |
+| `src/qmlui/player/playercontroller_vram.cpp` | VRAM 不足の扱い（開いた後の空きの確認 3.8・画像処理の作業用が足りないときに切る） |
 | `src/main/vrampolicy.h` | VRAM の残し方（全体の 1 割。表示の組・開くとき・画像処理で共通）と、その理由の実測 |
 | `src/videoprocess/decode_thread.*` | 基底。ループ（`processFrame`）、ハンドシェイク、先行、シーク、フレーム番号と pts、エンコード用の音声 |
-| `src/videoprocess/nvgpudecode.*` | NVDEC（`*_cuvid`）。1 タイル / マルチタイル、タイル間の pts 整列、マルチ GPU の転送 |
-| `src/videoprocess/cpudecode.*` | CPU デコード（MP4 で NVDEC に入らないもの） |
-| `src/videoprocess/avidecode.*` | AVI（CPU デコード） |
-| `src/videoprocess/yuv_plane_ring.h` | CPU デコード系の GPU 上のプレーン（3 面のリング） |
+| `src/videoprocess/nvgpu/nvgpudecode.*` | NVDEC（`*_cuvid`）。クラスは 1 つで、`nvgpudecode.cpp` = 開く・1 コマの流れ・引き渡し、`_tiles` = パケットの受け渡しとタイル間の pts 整列（4.3）、`_seek` = シーク、`_remote` = マルチ GPU の転送（8.5） |
+| `src/videoprocess/nvgpu/nvdec_probe.*` | NVDEC で扱えるかを GPU に聞く・最初の 1 コマを試す（3.1） |
+| `src/videoprocess/cpu/cpudecode.*` | CPU デコード（NVDEC に入らないもの。コーデック・画素形式を問わない） |
+| `src/videoprocess/cpu/pixfmt_layout.*` | 画素形式 → プレーンの読み方（`PlaneLayout`）。直接読めない形式の swscale の並べ替え先 |
+| `cuda_kernels/plane_layout.h` / `decode_cpu.cu` | CPU デコードのプレーン → RGBA8 / RGBA16（1 画素の変換はホストでも同じコード） |
+| `src/videoprocess/cpu/upload_ring.h` | CPU デコード系の GPU 上のプレーン（3 面のリング） |
+| `src/videoprocess/seq/`（`seqdecode.*`・`seq_prefetch.*`・`image_files.*`・`cpu_cores.*`） | 連番・1 枚の画像（4.6）。GPU デコードは gpuimg |
 | `src/videoprocess/audio_decode.*` | 再生の音声（別スレッド） |
-| `src/videoprocess/decode_gpu_map.h` / `xfer_codec.*` | マルチ GPU のタイル割り振り / 圧縮転送（8 節） |
-| `src/qmlui/videoengine.cpp` | `upload`（変換の選択）、`nvdecTilesToSurface`（NVDEC のタイル。8bit / 10bit）/ `yuvToSurface`（CPU デコード） |
+| `src/videoprocess/nvgpu/decode_gpu_map.h` / `src/videoprocess/common/xfer_codec.*` | マルチ GPU のタイル割り振り / 圧縮転送（8 節） |
+| `src/qmlui/engine/videoengine.cpp` | `upload`（変換の選択）、`nvdecTilesToSurface`（NVDEC のタイル。8bit / 10bit）/ `cpuFrameToSurface`（CPU デコード） |
 | `cuda_kernels/decode_8bit.cu` / `decode_10bit.cu` / `decode_rows.cuh` | 変換カーネル（5 節） |
 | `src/main/__global__.h` | `VideoFrame`（受け渡し）、`DecodeInfo`（`VideoInfo`。大きさ・ビット深度・タイル構成） |
 
@@ -100,11 +122,13 @@ classDiagram
 
 | 条件 | デコーダ |
 |---|---|
+| 画像（連番か 1 枚か は 4.6.3。最初の画像で下の判定をする） | `seqdecode`（4.6） |
+| HEIC / AVIF のうち、小さな画像に分けて持つもの（`AV_STREAM_GROUP_PARAMS_TILE_GRID`） | 開かない（タイル分割の動画と見分けて、理由を出す） |
 | 4:2:0 で、H.264（8bit・4096×4096 以下）/ HEVC・AV1・VP9（10bit まで・8192×8192 以下） | `nvgpudecode` |
+| 映像 1 本の H.264 / HEVC で上に入らないもの（4:4:4・4:2:2・12bit・H.264 の 10bit と 4096 超）のうち、`nvdecTryStream` が通ったもの | `nvgpudecode`（通らなければ下へ） |
 | それ以外で映像が 2 本以上（タイル分割） | 開かない（NVDEC で扱える形式だけ。理由と映像の形式を出す） |
-| それ以外で H.264 / HEVC / AV1 の `yuv420p` / `yuv420p10` | `cpudecode` |
-| それ以外で `avidecode` が読める画素形式（4.1 の表） | `avidecode`（FFmpeg の汎用の CPU デコード。名前は AVI の頃のまま） |
-| その他 | 開かない（「この画素形式にはまだ対応していません」と映像の形式を出す） |
+| それ以外で CPU デコードの経路が読める画素形式（`pixfmt_readable`。4.1） | `cpudecode`（コーデックは FFmpeg にデコーダがあれば何でも） |
+| その他 | 開かない（「未対応の画素形式です」と映像の形式を出す） |
 
 - **1 本の動画の再生・シークは `decode_thread` に 1 つ**（CPU の 2 つと NVDEC の 1 本で共通。2026-12-17 にまとめた）:
   順再生 `play_single`（`prepare_next_frame` → `decode_one_frame` → `publish_frame` / ファイルの終わりなら `finish_at_end`）、
@@ -113,9 +137,21 @@ classDiagram
   `publish_frame`（CPU は GPU の面へ上げる、NVDEC は `publish_decode_frame`）・`publish_seek_fallback` の 4 つだけ。
   前の 3 つは FFmpeg のソフトウェアデコードが既定で、NVDEC が上書きする。タイル分割は `nvgpudecode` の `get_multidecode_image` / `high_res_seek_frame_multi`。
   以前は cpudecode・avidecode・nvgpudecode（1 本）が同じ流れを持ち、終端まわりの直しを 3 か所に入れていた。
+- CPU デコードは以前、H.264 / HEVC / AV1 の 4:2:0 を `cpudecode`、それ以外を `avidecode`（画素形式 6 つだけ）に分けていた。
+  読み込みを画素形式の表で汎用にしたので違いが「AV1 は libdav1d」だけになり、2026-12-17 に `cpudecode` 1 つにまとめた。
 
-- NVDEC を 4:2:0・10bit までに絞るのは、変換が NV12 / P010 の前提のため（4:2:2・4:4:4・12bit は cuvid の出力の形が変わる）。
-  H.264 の 10bit は Blackwell より前の NVDEC が扱えないので CPU へ回す。
+- **世代で違う形式（2026-12-24）**: HEVC の 4:4:4・12bit は Turing から、H.264 / HEVC の 4:2:2 と H.264 の 10bit は Blackwell から NVDEC が扱える。
+  H.264・AV1 の 4:4:4 を扱える NVDEC は無い。世代の名前では決めず、`nvdecTryStream` が (1) `cuvidGetDecoderCaps` で表示用 GPU に聞き、
+  (2) 最初の 1 コマを実際にデコードして、出た面の形と大きさを確かめる（FFmpeg の `*_cuvid` は 8.0 から 4:4:4・4:2:2 を出せるが、
+  4:2:2 は入れずにビルドされていることがある）。通らなければ今までどおり CPU で開き、(2) で落ちたときは理由をログに出す（`[nvdec]`）。
+  - 試しに開くときの GPU の開き方も再生と同じ `nvdecCreateDevice`（primary_ctx → current_ctx → 既定）。最初は primary_ctx だけを試していて、
+    画面表示が先にコンテキストを作っているこのアプリではいつも失敗し、4:4:4 が全部 CPU に回っていた。
+  - インターレースは CPU（Blackwell の 4:2:2・10bit は MBAFF を扱えない）。奇数の大きさも CPU（cuvid が偶数に伸ばす）。
+  - 4:2:0・10bit までに入らないものは出力が NV12 / P010 でないので、面（YUV444P・YUV444P16・NV16・P216 など）を `SRC_CPU_PLANES` ＋
+    `PlaneLayout` で渡し、CPU デコードと同じカーネルで読む（`nvgpudecode::set_frame_planes`）。9bit 以上は 16bit の上詰めで出るので、
+    ずらして素材の値のまま読む（`layout_from_nvdec`。CPU で開いたときと同じ値になる）。
+  - 映像 1 本だけ・いつも表示用 GPU で開く（別 GPU からの転送とタイルの変換は NV12 / P010 の並びだけ）。
+  - `CUDA_VIEWER_NVDEC_EXT=0` で使わない（CPU で開いて絵を比べるとき）。
 - カバー画像（`AV_DISPOSITION_ATTACHED_PIC`）は映像の本数に数えない（デコーダ・音声の時刻合わせも同じ）。
 - 以前（〜2026-12-15）は拡張子で決めていた: `.mp4` / `.avi` / `.mkv` / `.mov` 以外は開けず、NVDEC に入らないものは `.mp4` だけ
   `cpudecode`・`.avi` だけ `avidecode` で、MKV・MOV の NVDEC に入らない動画は「非対応」になっていた。VP9 は NVDEC で扱えるのに選んでいなかった。
@@ -205,9 +241,10 @@ sequenceDiagram
 | `src_mode` | 送り手 | 中身 |
 |---|---|---|
 | `SRC_NV12_TILE` | nvgpudecode | タイルごとの `d_y / d_uv / pitch`（NV12 か P010）、`tile_count`・`tile_w`・`tile_h`、`decode_ready`（GPU の完了イベント）、圧縮転送の `tile_packed[] / packed_delta`、表示に回らないとして送らなかった前のコマ数 `decode_skipped`（3.6） |
-| `SRC_YUV_PLANE` | cpudecode / avidecode | `d_plane[3] / plane_pitch[3]`、`plane_format`（`YUVFMT_*`）、10bit BE の `plane_is_be` |
+| `SRC_CPU_PLANES` | cpudecode | `d_plane[3] / plane_pitch[3]`、読み方の `plane_layout`（`PlaneLayout`。成分ごとのプレーン・位置・ビット数、色差の間引き、エンディアン、浮動小数、行を返すか） |
 
-- ポインタの有効期間は、送り手のリングが一周するまで（NVDEC: `hw_frames` 8 段、CPU 系: `YuvPlaneRing` 3 面）。
+- ポインタの有効期間は、送り手のリングが一周するまで（NVDEC: `hw_frames` 8 段、CPU 系: `UploadRing` 3 面）。連番の GPU デコードはコマ置き場（4.6.6）。
+- `consumed`（あれば）: GUI が変換の後に記録する「読み終えた印」。NVDEC と連番の GPU デコードが、同じ場所へ次のコマを書く前に GPU の上で待つ。
 - 同時に使うのは「GUI の未受け取り ≦ 先行の上限 ＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）＋ デコード中 1」。
   NVDEC は 3 ＋ 2 ＋ 1 = 6 で 8 段に収まる（cuvid の `surfaces` = リング ＋ 20）。CPU 系は先行 2 のまま。
   リングや先行の上限を変えるときはこの式を守る（NVDEC のリングを増やすなら cuvid の `surfaces` も）。
@@ -227,7 +264,7 @@ sequenceDiagram
 | ファイルを読めない（`read_packet`。I/O の失敗が 50ms おき 3 回やり直しても続く） | `fail_decode` → `decode_error` → GUI がファイルを閉じてダイアログ |
 | 末尾の壊れたデータ等（I/O 以外の読み込みの失敗） | EOF と同じ（終端の処理） |
 | 壊れたパケット（`avcodec_send_packet`）・受け取りの失敗・シークの失敗・パケットの複製の失敗 | `warn_ffmpeg`（同じもの = どこで・どのエラー はファイルごとに 1 回ログ。省いた回数は閉じるときに `[decode] 同じ失敗のため省略: N 回`）で続ける |
-| CPU / AVI の GPU への転送（同期 `cudaMemcpy2D`）の失敗 | `fail_decode` |
+| CPU デコードの GPU への転送（同期 `cudaMemcpy2D`）の失敗 | `fail_decode` |
 | 別 GPU のタイルの転送先を確保できない | `fail_decode` |
 | 別 GPU のタイルの転送（CUDA API・nvCOMP の起動）の失敗 | そのコマは前のコマを再送（`publish_decode_frame` の先頭で取った `Frame` の写しへ戻す。番号は転送の後で進めるので進まない）。`kMaxXferFails`（30）回続いたら `fail_decode` |
 | 圧縮転送の GPU 上の失敗（`XferCodec::deviceError`。8.12） | ログだけ |
@@ -251,11 +288,11 @@ sequenceDiagram
   失敗しても取れる手が無い）と、終わりを知らせる `avcodec_send_packet(nullptr)`（すでに終わっていれば EOF が返るだけ）。
 - 回復できない GPU のエラー（illegal memory access など、CUDA のコンテキストが壊れるもの）は、以降の CUDA の呼び出しが全部失敗し、
   ファイルを開き直しても cuvid が `INVALID_DEVICE` などで失敗し続ける（プロセスを終えるまで戻らない）。QML 版は `GpuFault`
-  （`src/qmlui/gpufault.*`）が GPU ごとの印（終わったイベント）を 1 秒ごとに問い合わせて見つけ、再生を止め（書き出し中ならキャンセル）、
+  （`src/qmlui/diag/gpufault.*`）が GPU ごとの印（終わったイベント）を 1 秒ごとに問い合わせて見つけ、再生を止め（書き出し中ならキャンセル）、
   「再起動してください」を 1 回出す。以降は開く・再生・書き出しを断る（同じ知らせを出す）。後始末はしない（壊れたコンテキストでは
   片付けの途中で待ち続けるおそれがある）。どこで起きたかは各所の `[CUDA]` のログで見る。印は GPU のプライマリコンテキストが
   動き出してから作る（先に作ると FFmpeg の `primary_ctx` が "incompatible flags" で失敗して経路が変わる）。
-- 再生のループ（1 タイル・CPU・AVI）は、終端 → 読み直し → 終端 を 2 回で打ち切り、範囲の終わりと同じ扱いにする
+- 再生のループ（1 タイル・CPU）は、終端 → 読み直し → 終端 を 2 回で打ち切り、範囲の終わりと同じ扱いにする
   （processFrame のミューテックスの中で回り続けると GUI まで固まるため。シークの側は従来から同じ打ち切り）。
 
 ### 3.6 表示のペース（vblank に合わせて出す。QML 版の PlayerController）
@@ -316,7 +353,7 @@ sequenceDiagram
     `[stall] … 一番多い先頭: nvcuda64!…`）。NVIDIA の「CUDA - システムメモリ フォールバック ポリシー」を「優先しない」にしても同じだった。
   - 実測（32K 10bit・4×4 タイル、34.4 GB の GPU）: 4-4-4-4 は表示用 GPU の空き 1.8 GB（5%）で固まり、
     1-5-5-5 は空き約 6.2 GB（18%）で再生できた。足りないときは表示用 GPU の重みを下げるか、VRAM の多い GPU を使う
-    （確保を減らす工夫はしない。README の判断）。
+    （確保を減らす工夫はしない。`PLAN_32K.md` 3-3 の判断）。
   - 開いた後に測るのは、見積もりの式を持たずに、実際に確保した後の値（他のプロセスの分も含む）で決めるため。
 - 準備中は操作させない（`setControlsEnabled(false)`。高精度シークの終わりの合図でも戻さない）。
 - 以前は準備ができた時点で拍と再生を始めていた。最初のコマが届くまでの約 0.9 秒・組がそろうまでの約 0.2 秒の遅いコマで、
@@ -328,11 +365,9 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     F[ファイル] --> Q{NVDEC で扱える?}
-    Q -- いいえ --> X{拡張子}
-    X -- mp4 --> C[cpudecode<br/>CPU でデコード → cudaMemcpy2D]
-    X -- avi --> A[avidecode<br/>CPU でデコード → cudaMemcpy2D]
-    C --> YP[SRC_YUV_PLANE<br/>YuvPlaneRing 3 面]
-    A --> YP
+    Q -- いいえ --> C[cpudecode<br/>CPU でデコード → 直接読めなければ swscale で並べ替え → cudaMemcpy2D]
+    C --> YP[SRC_CPU_PLANES<br/>UploadRing 3 面 ＋ PlaneLayout]
+    YP --> PL[decode_cpu.cu<br/>RGBA8 / RGBA16]
     Q -- はい --> N{映像ストリーム数}
     N -- 1 --> S[decode_thread::play_single<br/>CPU デコードと共通]
     N -- 2/4/8/16 --> M[get_multidecode_image<br/>タイル間の pts 整列]
@@ -347,30 +382,72 @@ flowchart TD
     Z --> NT
 ```
 
-### 4.1 汎用の CPU デコード（avidecode。AVI に限らない）
+### 4.1 CPU デコード（cpudecode。NVDEC に入らないもの）
 
-- FFmpeg の CPU デコーダ（`avcodec_find_decoder`、スレッド自動）。結果を `cudaMemcpy2D`（同期）で `YuvPlaneRing` の面へ。
-  コンテナ・コーデックは問わない（3.1 の表で NVDEC にも `cpudecode` にも入らないもの）。読めるかは画素形式で決まる（下の表）。
-- 対応する画素形式と `plane_format`:
+| ファイル | 役割 |
+|---|---|
+| `src/videoprocess/cpu/cpudecode.*` | デコーダ（開く・画素形式を決める `setup_planes`・GPU へ上げる `publish_frame`） |
+| `src/videoprocess/cpu/pixfmt_layout.*` | 画素形式 → 読み方の表（`layout_from_pixfmt`）・並べ替え先（`sws_target_for`）・開けるか（`pixfmt_readable`）。FFmpeg だけに依存（`tools/pixfmt` の確認がこれ単体で動く） |
+| `cuda_kernels/plane_layout.h` | 読み方の表の型（`PlaneLayout`）と 1 画素の変換。`.cu` とホストで共用（FFmpeg・Qt に依存しない） |
+| `src/videoprocess/cpu/upload_ring.h` | 上げる先の GPU のメモリ（`UploadRing`。3 面の輪） |
+| `src/videoprocess/cpu/pinned_frames.*` | デコーダのコマの置き場をページ固定メモリにする（`PinnedFramePool`。`get_buffer2` の差し替え） |
+| `cuda_kernels/decode_cpu.cu` | 変換のカーネル（`cpu_to_rgba8_kernel` / `cpu_to_rgba16_kernel`。起動口は `CUDA_ImageProcess::cpu_frame_to_surf`） |
 
-  | FFmpeg | `YUVFMT_*` | 経路 |
-  |---|---|---|
-  | `uyvy422` | `UYVY422_8`（packed、plane[0] だけ） | 8bit |
-  | `yuv420p` / `yuv422p` | `YUV420P_8` / `YUV422P_8` | 8bit |
-  | `yuv420p10` / `yuv422p10`（LE / BE） | `YUV420P_10` / `YUV422P_10` | 10bit |
-  | `gbrp10`（FFV1 など） | `GBRP_10`（plane = G, B, R） | 10bit |
+- **ページ固定メモリ**（2026-12-18）: デコーダの `get_buffer2` を差し替え、コマを `cudaHostAlloc` の池に置く（余分な memcpy なし）。
+  普通のメモリからの `cudaMemcpy2D` は 3.1〜3.3GB/s しか出ず、8K の連番で転送が 1 コマ 61ms（DPX 10bit・199MB）・127ms（EXR float・398MB）と
+  いちばん重かった（PC の実測。読み込み 47ms・DPX のデコード 70ms と直列）。
+  - パレット・hwaccel・ビットストリームの形式は FFmpeg の既定の確保。ページ固定の合計は上限（物理メモリの 1/4 と 6GB の小さい方）まで、
+    超えた分と確保できなかった分は普通のメモリ（遅いだけ）。1 コマ × （auto のスレッド数 ＋ リング 6 ＋ 3）が上限を超える素材は、
+    スレッドを上限に収まる数へ減らす（2 未満になるなら減らさない）。ログ `[cpudecode] ページ固定メモリ: 1 コマ … MB・上限 … GB・スレッド …`。
+  - 閉じるとき（`~cpudecode`）は flush でフレーム並列の作業スレッドが終わるのを待ってから差し替えを戻す。池は渡したコマが全部返ってから消える。
+  - 確かめたこと（ホスト。CUDA の確保は代役）: EXR・PNG 16bit 連番・DPX・ProRes 4444・奇数の大きさの H.264・DNxHR 444・pal8 で、
+    フレーム並列ありのデコード結果が既定の確保と md5 で一致、閉じた後のページ固定の合計が 0。
+- 名前（2026-12-17 に変えた）: 以前は `cpu_planes`・`yuv_plane_ring`（`YuvPlaneRing`）・`decode_planes.cu`・`yuvToSurface`・`SRC_YUV_PLANE`。
+  役割の違うものに同じ「plane」が付いて紛らわしく、YUV 以外も通るようになったので役割で付け直した。「plane」は型（`PlaneLayout`・`d_plane`）にだけ残す。
 
-- `gbrp10` は RGB の値がそのまま入る（リミテッドレンジの変換なし）。10bit 表示の検証用テスト素材はこれで作る（`QML_UI_CORE.md` 5.2）。
-
-### 4.2 CPU（cpudecode。H.264 / HEVC / AV1 の 4:2:0 で NVDEC に入らないもの）
-
-- H.264 / HEVC / AV1 のソフトウェアデコーダ（`selectDecoder`。どれもフレーム並列・スレッド数は自動）。
-  以前は H.264 だけ並列で、`thread_count` の既定が 1 なので libdav1d・HEVC は 1 スレッドだった（16K の AV1 で 1 コマ秒単位）。AV1 は `libdav1d` があればそれ
-  （FFmpeg の `av1` は GPU の hwaccel が無いとデコードできない）。
-- 出力は `yuv420p`（8bit）か `yuv420p10`（10bit。BE も）。`publish_frame` で 3 面を `cudaMemcpy2D`。
+- デコーダは FFmpeg が選ぶ（`avcodec_find_decoder`。AV1 だけは `libdav1d` があればそれ: FFmpeg の `av1` は GPU の hwaccel が無いとデコードできない）。
+  どのコーデックもフレーム並列・スレッド数は自動（以前は H.264 だけ並列で、libdav1d・HEVC は 1 スレッドだった。16K の AV1 で 1 コマ秒単位）。
+- **デコードしたコマはプレーンのまま GPU へ上げ、RGBA への変換は CUDA**（GUI スレッドの `VideoEngine::cpuFrameToSurface` → `decode_cpu.cu`）。
+  RGBA にしてから上げるより転送が少なく（4:2:2 10bit は 1 画素 4 バイト、RGBA16 なら 8 バイト）、CPU はデコードに専念でき、
+  色の計算（行列・レンジ）も NVDEC の経路と同じ所でできる。
+- **画素形式ごとのカーネルは書かない。** FFmpeg の画素形式の表（`av_pix_fmt_desc_get`）を「成分ごとに、どのプレーンの何バイト目から何ビット読むか」
+  （`PlaneLayout`。`pixfmt_layout.cpp` の `layout_from_pixfmt`）に落としてカーネルへ渡す。平面の YUV・半平面（NV12 / P010 など）・packed の YUV（UYVY / Y210 など）・
+  packed / 平面の RGB（BGR24 / RGB48 / GBRP など）・GRAY・浮動小数（EXR の gbrpf32 など）を 1 本で読む。
+  - 確かめ方: FFmpeg の全画素形式のうち表にできる 187 形式で、FFmpeg 自身の読み方（`av_read_image_line2`）と全画素・全成分が一致
+    （奇数の大きさ・下から上に並んだコマも）。以前の 6 形式（yuv420p / yuv422p / uyvy422 / yuv420p10 / yuv422p10 / gbrp10）は
+    以前のカーネルの式と 5 行列 × 2 レンジで全画素同じ値。新しい形式は swscale の RGB 変換と 8bit 換算で 1 段以内（丸め方の違い）。
+    1 画素の変換（`plane_layout.h`）はホストでも同じコードが動くので、この確かめはホストで行った（2026-12-17）。
+  - **カーネルの引数の配列を実行時の番号で引かない**（`L.c[ci]`・`src.p[c.plane]` と書かず、`pl_comp` / `pl_plane` で値として取り出し、
+    番号は定数の分岐で選ぶ）。nvcc 13（Windows）で、引数の先頭に `SplitSurf` がある本番のカーネルだけ U が輝度のプレーンの左端から
+    読まれ、yuv444p の色がずれた。同じ式を `SplitSurf` の無いカーネル（同じ並列の形）で動かすと正しく、GPU が受け取った表・プレーンの
+    中身も正しかったので、引数の配列の引き方のコンパイルの誤りと見ている（2026-12-17。ホストの確かめでは出ない）。
+- **直接読めない形式は swscale で並べ替えてから上げる**（`sws_target_for`。YUV と RGB の間の色の計算はさせない）:
+  パレット（pal8）・1bit（monob / monow）・ベイヤー・XYZ・ビッグエンディアンの 5〜6bit の RGB（rgb565be など）。
+  8bit 以下は `bgra`（YUV なら `yuv444p`）、9bit 以上は `gbrp16le`（YUV なら `yuv444p16le`）へ。8bit 以下を 16bit へ広げると
+  swscale が途中で YUV を通して 2 段ほどずれるため（pal8 → bgra は元の色のまま。ベイヤーもマスの値のまま）。
+  読めないのは `uyyvyy411`・`bgr4`・`rgb4`・`xv30be` の 4 形式だけ（どれも動画でほぼ使われない）。
+- 変換の式（`plane_layout.h`）:
+  - YUV: 8bit は RGBA8（NVDEC の NV12 と同じ `yuv8_to_rgba_8bit` の式）、9〜16bit は RGBA16（P010 と同じ式。係数は値のビット数で作る）。
+  - RGB: 8bit 以下は RGBA8（5・6bit は丸めて広げる）、9〜16bit は RGBA16（値 ÷ 最大値）。
+  - GRAY: 色差が中央の YUV として計算する（レンジは素材の情報どおり: PNG・TIFF はフル、動画のモノクロは limited）。浮動小数の GRAY は RGB と同じ。
+  - 浮動小数（リニア）: 0〜1 に収めて sRGB の明るさに直して RGBA16（露出・トーンの指定は無い。4.6.11）。
+  - **アルファ（2026-12-23）**: 画像（連番・1 枚）だけ読んで、変換のときに背景と重ねる（`PlaneLayout::a`・`alpha_bg`、`pl_blend8` / `pl_blend16`）。
+    動画は読まない（RGBA の動画はアルファに意味の無い値が入っていることがある。`cpudecode::uses_alpha`）。プレーン 4 枚の形式（CPU で読む RGBA の EXR など）も読まない。
+    整数の素材は色にアルファが掛かっていないもの（PNG）、浮動小数はもう掛かっているもの（EXR の決まり）として計算する。
+    背景は設定 `alpha_bg`（見ない・黒・白・市松模様）。市松模様は黒と重ねて A にアルファを残し、表示用の縮小（`display_view.cu`）で模様を足すだけなので、
+    書き出し・ヒストグラムには入らない（黒になる）。画像保存だけは PNG / TIFF なら透明のまま（`IMG_PROCESS_CORE.md` 11 節）。
+    止まっているときに背景を変えると `VideoEngine::rerender` が変換からやり直す。
+- パレット（pal8。AVI の無圧縮 8bit など）: 入れ物はパレットを最初の映像パケット（開くときに先読みされたもの）にだけ付ける。
+  開くときの終端の調べでシークすると捨てられるので、シークの前に先頭の映像パケットを読んでパレットを控え（`get_last_frame_pts` →
+  `keep_palette`）、デコーダがまだ受け取っていなければ送るパケットに付ける（`give_palette`）。控えないと全部黒になる（2026-12-17）。
+- 下から上に並んだコマ（`linesize` が負。無圧縮の AVI の RGB など）は、メモリの順のまま上げて読むときに行を返す（`PlaneLayout::flip_y`）。
+- 画素形式が入れ物に書いていない素材は、最初のコマで決める。入れ物の値とデコーダの出力が違う（`yuv420p` と `yuvj420p` など）ときも、
+  まだ 1 枚も送っていなければ決め直す。送った後に画素形式・大きさが変わる素材は扱わない（エラーで止める）。
+- ログ: `[cpudecode] 読み方: c0=p0/s1/o0/sh0/d8/b1 …`（成分ごとのプレーン・1 画素のバイト数・先頭からのバイト・ずらすビット・ビット数・語のバイト数）と
+  `[cpudecode] 画素形式 yuv422p10le → 直接読む（YUV・10bit・3 面・RGBA16）` / `… pal8 → swscale で bgra へ並べ替えて読む …`。
 - 1 タイルのみ（`width_scale = height_scale = 1`）。
 
-### 4.3 NVDEC 1 タイル（流れは decode_thread::play_single / seek_single）
+### 4.2 NVDEC 1 タイル（流れは decode_thread::play_single / seek_single）
 
 - `*_cuvid`（`h264_cuvid` / `hevc_cuvid` / `av1_cuvid` / `vp9_cuvid`）を FFmpeg 経由で使う。表示用 GPU のコンテキストに置く（`primary_ctx`）。
 - 出力は NV12（8bit）/ P010（10bit。値は 16bit の上位 10bit）。`hw_frames[ringNo]` の面を `Frame.d_y / d_uv` にそのまま載せる。
@@ -380,10 +457,13 @@ flowchart TD
 - パケットの投入は `send_video_packet`、終わりは `drain_one`（再生・シーク共通。流れは CPU デコードと同じ `decode_thread`）。EAGAIN（出力が満杯）なら 1 枚受け取ってから同じパケットを送り直す
   （受け取れたときも送り直す。以前は受け取れたらそのパケットを捨てていて、そのぶんコマが欠けた）。
 
-### 4.4 NVDEC マルチタイル・1 GPU（get_multidecode_image）
+### 4.3 NVDEC マルチタイル・1 GPU（get_multidecode_image）
 
 - タイルごとにデコーダ（`vd[i]`）。パケットはデコーダではなく `pending_[i]` に積み、`pump_stream` で 1 本入れたら必ず受け取る
   （cuvid の出力サーフェス 25 枚を食い潰さないため）。
+- 終端の近くへのシーク（`high_res_seek_frame_multi`）: 遅れの大きいタイルのために先にファイルの終わりまで読むので、ほかのタイルには読んだだけの
+  パケット（`pending_`）が残る。**渡し切ってから**終わりを知らせる（`send_eof`）。逆だとそのタイルだけ最後の数コマが出ず、左右がずれて前のコマへ戻る
+  （2026-12-24 に直した。`tiles2x1_mixed_delay_600f.mp4` の範囲の末尾へのシークで 599 → 58）。
 - cuvid は出力の遅れがストリームごとに違うので、`align_tiles_pts` で一番進んだタイルに揃える。揃わないコマは出さず前のコマを再送
   （`check_tile_pts_mismatch`、連続 8 回で諦めて通す）。
   ファイルの終わりで揃わない（遅れているタイルにもう読むパケットが無い）ときは、そのタイルのデコーダに残っている分を出させて揃え直し
@@ -394,7 +474,7 @@ flowchart TD
 - 各タイルから 1 枚ずつ取り出すのは `collect_tile_frames`（再生・シーク共通。まだ取れていないタイルにだけ投入し、
   読み足しの回数 `kLoopGuard` で打ち切る）。
 
-### 4.6 nvgpudecode の関数の分け方（2026-12-09 に整理）
+### 4.4 nvgpudecode の関数の分け方（ファイルの分け方は 2 節）
 
 | 段 | 関数 |
 |---|---|
@@ -413,6 +493,218 @@ flowchart TD
 - `decode_ready` は表示用 GPU の転送ストリームの最後で記録する（全タイルの完成）。GUI は従来どおりこれだけ待つ。
 - 詳細（割り振り・同期・HUD・実測）は 8 節。
 
+### 4.6 連番画像・1 枚の画像（seqdecode）
+
+番号の付いた画像の並び（連番）と、1 枚だけの画像を、動画と同じ流れ（`cpudecode` の継承）で開く。画像 1 枚 = 1 コマ。
+GPU で読める形式は gpuimg（自作の画像ライブラリ。`3rdparty/gpuimg`。中の作りは gpuimg の `docs/DECODE.md`）、ほかは FFmpeg の CPU デコード。
+
+#### 4.6.1 ファイルと流れ
+
+| ファイル | 役割 |
+|---|---|
+| `src/videoprocess/seq/image_files.*` | 画像ファイルを調べる。並びを見つける（`ImageSequence::detect`）・1 枚（`single`）・コマ番号とファイルの対応・フォルダの画像の一覧（ここまで Qt だけに依存）、ヘッダだけ読む（`readImageHeader`。GPU で読める画像の大きさと画素形式） |
+| `src/videoprocess/seq/seqdecode.*` | デコーダ。GPU か CPU かを決め（`try_open_gpu`）、メモリの割り振りをして（`plan_split` / `plan_shared`）、作業スレッドからコマを受け取る |
+| `src/videoprocess/seq/seq_prefetch.*` | 作業スレッド（`SeqPrefetch`）。先回りして「読む → デコードする」 |
+| `src/videoprocess/cpu/pinned_frames.*` | ページ固定メモリの上限（`budgetBytes` / `prefetchBudgetBytes`） |
+| `src/videoprocess/seq/cpu_cores.*` | 作業スレッドを P コア / E コアへ割り当てる |
+| `src/qmlui/player/playercontroller_open.cpp` | 連番か 1 枚か（`openPath`）・切り替え・前後の画像 |
+
+```mermaid
+sequenceDiagram
+    participant W as 作業スレッド（N 本）
+    participant S as SeqPrefetch
+    participant D as seqdecode（デコードのスレッド）
+    participant G as VideoEngine（GUI）
+    D->>S: take(コマ i)
+    S->>W: i から先の window コマを予約
+    W->>W: ファイルを読む → デコード → GPU のコマ置き場へ
+    W->>S: できた（置き場の番号）
+    S->>D: コマ i の置き場
+    D->>G: 置き場のポインタをそのまま送る（写さない）
+    G->>G: 変換（RGBA8 / RGBA16）→ 読み終えた印（consumed）を記録
+    D->>S: 3〜4 コマ後に置き場を返す
+    W->>W: 次に使うとき、印を GPU の上で待ってから書く
+```
+
+- `read_packet` は pts = コマ番号だけの空のパケット、`send_video_packet` がそのコマを `SeqPrefetch::take` で受け取る（1 パケット = 1 コマ。`drain_one` は無し）。
+  どのコマもそれだけでデコードできるので、シークはコマ番号へそのまま（`seek_file`）。終端は枚数（`get_last_frame_pts`）。
+- 最初の画像だけ FFmpeg で開き、時間の単位（1 / フレームレート）を得る。連番は `image2`（`pattern_type none`）、1 枚は中身から形式を決める（`png_pipe` など）。
+  `image2` に連番を読ませないのは、最初の抜けで終わるため。`concat` は 1 枚ごとに中身を調べて 2 回デコードする。
+- 変換は CPU デコードと同じカーネル（4.1）。GPU に出る並び（インターリーブ）を FFmpeg の画素形式（`rgba`・`rgb48le`・`rgbf16le` など。`gpuPixelFormat`）として
+  `setup_planes` に渡す。
+
+#### 4.6.2 対応する形式と経路
+
+動画情報の Decode Mode に出る（`Image Sequence (GPU: gpuimg)` / `Image Sequence (CPU)`・`Still Image (…)`）。
+
+| 形式 | GPU（gpuimg） | 展開 | CPU（FFmpeg）で開くもの |
+|---|---|---|---|
+| PNG | グレー・GA・RGB・RGBA、8 / 16bit | **CPU**（libdeflate）→ フィルタを戻すのは GPU | パレット、1 / 2 / 4bit、インターレース、動く PNG（動画として） |
+| TIFF / BigTIFF | グレー・GA・RGB・RGBA、8 / 16bit 整数・16 / 32bit 浮動小数、非圧縮 / LZW / Deflate / PackBits、予測 1〜3、帯 / タイル、II / MM | 帯・タイルが 64 個以上は GPU、少なければ **CPU** | 32bit 整数、パレット、CMYK、面ごと（planar）、JPEG / ZSTD 圧縮 |
+| EXR | R G B (A) / Y (A) ＋ ほかのレイヤー（4.6.12）、half / float、NONE / ZIPS / ZIP / PIZ / DWAA / DWAB、スキャンライン。複数パート・データが表示の範囲の一部だけのものも | GPU | RLE・PXR24・B44(A)、タイル、データが表示の範囲の外にはみ出すもの（どれも名前の無い R G B / Y だけ） |
+| JPEG | 8bit のグレー・YCbCr | GPU（nvJPEG。progressive は nvJPEG の中の CPU） | CMYK、RGB のまま、12bit |
+| DPX | RGB・RGBA・輝度、8 / 16bit、10 / 12bit の「埋める」並び、BE / LE | 展開なし（並べ直し） | 10 / 12bit の詰めた並び、YCbCr、RLE |
+| BMP・TGA・WebP・JPEG 2000・JPEG XL・QOI・Radiance HDR・PPM など | – | – | すべて |
+
+- 開けないもの: 名前の無い R G B / Y が無くて、GPU でも読めない EXR（Blender のマルチレイヤーで RLE・PXR24・はみ出しのもの。FFmpeg も読めない）、HEIC / AVIF のうち小さな画像に分けて
+  持つもの（iPhone の写真。FFmpeg には映像が何本もあるように見える。`probeSource` が見分けて知らせる）、カメラの raw、PSD は「すべてのファイル」から（未確認）。
+- 途中の画像の大きさ・形式が最初と違うときは、GPU の経路はその画像を飛ばし（前のコマのまま。最初の数枚だけログ）、CPU の経路は止める。
+- 大きさ: 1 辺 32768 まで（全解像度の画像の置き場。`split_image.h`）。FFmpeg は（幅 × 8 ＋ 1024）×（高さ ＋ 128）が 2^31 以上の画像を断る
+  （`av_image_check_size2`。約 2.6 億画素。16384×12288 は開けて、16384×16384・30720×17280 は開けない）ので、それより大きいものは GPU で読める形式だけ。
+- アルファは読んで背景と重ねる（4.1）。写真の向き（EXIF・TIFF の Orientation）は反映する（`IMG_PROCESS_CORE.md` 8.1）。色のプロファイル（ICC）・EXR の露出の指定は無い。
+
+#### 4.6.3 連番か 1 枚か（`PlayerController::openPath`・`ImageSequence::detect`）
+
+- 番号 = 拡張子の直前の数字（`a_0001.png`・`shot.0001.exr`）。同じフォルダで前後の名前が同じ画像を集める（大文字小文字は区別しない）。
+  選んだ番号が 0 埋め（先頭が 0 で 2 桁以上）なら同じ桁数だけ、そうでなければ 0 埋めの無い番号と同じ桁数のもの。
+- 2 枚以上あれば連番で開いて知らせを出す（`sequenceNotice`）。名前だけでは写真（`IMG_0001.jpg`）と書き出した連番を分けられないため。次のものは自動では 1 枚で開く:
+  - このアプリが保存した画像（`isScreenshotName`。`screenshot_…_No.120.png`）
+  - 番号がまばらな並び（`sparse`。1000 コマを超えて、画像のあるコマが 5% 未満。撮影の時刻が名前に付いた写真 `IMG_20261223_120301.jpg` など。
+    以前は数万コマの連番になり、ほとんどが「抜け」だった。2026-12-23）
+  - 「この 1 枚」を選んだ並び（`stillSeqs_`。フォルダと番号の前後の名前ごと。アプリを閉じるまで）
+- 操作パネルの「連番 / この 1 枚」でいつでも切り替えられる（`openAsSequence` / `openAsStill`）。デコード設定の反映で開き直すときは今の開き方のまま。
+- 抜けた番号は手前の画像で埋める（コマ番号 = 画像の番号 − 最初の番号）。スライダーの吹き出しに画像の番号を出す（`frameImageLabel`。`#0005 抜け→0004`）。
+- 1 枚の画像: 1 コマの連番（`single`・`still()`）。再生を始めない。1 回だけデコードし、シークやコマ送りは同じ置き場を送り直す。
+- 前後の画像（`openNeighbor`）: フォルダの画像を名前順に（`imagesIn`。数字は大きさで比べる）、いつも 1 枚で開く。開いている途中の操作は行き先の番号だけ進め、
+  開き終わってから 1 回で動く（連打しても開くのは重ならない）。開けない画像は一覧から外す。
+
+#### 4.6.4 開く前の調べもの
+
+- `avformat_find_stream_info` は画素形式を知るために 1 枚を丸ごと CPU でデコードする（8K の 16bit PNG で約 1.4 秒）。GPU で読める形式はヘッダだけ読む
+  （`readImageHeader`。0.1ms）。PNG は IDAT の手前まで、JPEG は先頭 1MB、ほかはファイルを割り当てて（`QFile::map`）触った所だけ読む。
+- 大きさは `fill_missing_size` が埋める（`avcodec_open2` に FFmpeg の上限を超える大きさを渡すと失敗するので、デコーダを開いた後）。
+- GPU で開けなかったとき（VRAM 不足・途中の失敗）は `prepare_cpu` が後から FFmpeg で調べて CPU で開く。FFmpeg の上限を超える大きさなら、理由を出して開かない。
+
+#### 4.6.5 作業スレッドと先読み（`SeqPrefetch`）
+
+`take(i)` のたびに、i から再生の向きへ window コマを予約する。範囲外の予約と結果は捨てる。再生範囲の端では反対の端へ回り込む（`setRange`。繰り返し再生）。
+
+| やり方 | 使う形式 | 1 本の作業スレッドがすること |
+|---|---|---|
+| CPU（`worker`） | FFmpeg で読むもの | 読む → FFmpeg でデコード（1 コマの中はスライス並列）。受け取った側が GPU へ上げる |
+| GPU（`workerGpu`） | TIFF・EXR・DPX・JPEG、1 枚の画像 | 置き場を 1 つ取る → 読む → gpuimg でデコード（作業領域は 1 本ごと） |
+| **GPU・2 段（`workerSplit`）** | PNG（CPU で展開する形式） | 読む → 展開（CPU。GPU のメモリは持たない）→ 番が来たら置き場と作業領域を借りて GPU の分 |
+
+**2 段にした理由（2026-12-23）**: PNG は展開（CPU）が 1 枚の時間のほとんどで、GPU の仕事は短い。1 段だと展開の間も置き場と作業領域を押さえるので、
+16K の 8bit RGBA（16384×12288、1 コマ 805MB）では 16GB の GPU で 2 本しか並べず、VRAM を約 11GB 使って 6.8fps だった。
+
+2 段で止まらないための決まり（変えるときに守ること）:
+- GPU に置いてよいのは、先読みの範囲のうち近い `gate` コマ（`near_`）だけ。`near_` から外れた結果はその場で捨てて置き場を返す。
+- 置き場の数 = `gate` ＋ 1（受け取り中）＋ 3（送って GUI が使っている分）。上の決まりと合わせて、`near_` のコマの置き場は必ず空く。
+- 展開し終えて番を待っている作業スレッドは、自分より近いコマが予約に残っていたら待つのをやめてそちらを先にする（後ろへ少しシークしたとき、全員が先のコマを
+  持って待つと、近いコマを展開する者がいなくなる）。範囲の外になったら捨てる。
+- 最初の 1 枚ができるまでは 2 本だけ動かす（ページ固定メモリの確保は 1 つずつしか進まず、全員で始めると 1 枚目が遅れる）。
+- ページ固定メモリを取れなかった作業スレッドは抜ける（`retire`。コマは予約へ戻す）。最後の 1 本でも取れなければ、知らせて止める。
+
+確かめ方: GPU と gpuimg を偽物に差し替えて、順・逆・飛び飛びのシーク・範囲の変更・メモリ不足を混ぜた 9900 コマで、違うコマ 0・止まり 0
+（ThreadSanitizer の指摘も 0。2026-12-23、ホスト）。
+
+#### 4.6.6 コマ置き場の使い回し（絵が割れないための決まり）
+
+置き場は GUI スレッドの変換が非同期に読むので、読み終える前に次のコマを書くと絵が割れる。守り方は 2 つの組み合わせ:
+
+1. **読み終えた印**（`VideoFrame::consumed` = `SeqPrefetch::slotReadEvent`）: GUI は変換を積んだ後に置き場ごとのイベントを記録し、次にその置き場へ書く
+   作業スレッドは自分のストリームでそれを待つ（`waitSlotRead`。GPU の上の待ちで、CPU は待たない）。
+2. **返すまでの枚数**（`keepSent_`。2 段は 3、ほかは 4）: GUI がまだ受け取っていないコマには印が付いていないので、その分（先行 2 枚まで。`max_decode_ahead`）と
+   今出ているコマ（一時停止中の描き直しで読む）は返さない。**3 が下限**。
+
+- 印を入れたのは 2026-12-23。それまでは枚数（4）だけで守っていて、2 段で 3 に減らしたときに「GUI の GPU 処理中 2 枚」と重なりうる状態になっていた
+  （作業スレッドのストリームは non-blocking なので、変換のストリームとの自動の順番付けが無い）。
+- CPU の経路（`UploadRing`）は、上げるのが同期の `cudaMemcpy2D`（既定のストリーム）で、印の無いコマの変換は blocking のストリームを使うので、この問題は無い。
+
+#### 4.6.7 メモリの割り振り（`try_open_gpu`）
+
+使ってよい VRAM = 空き − 全体の 1 割（`vrampolicy.h`）− 0.5GB − 画面側が後で取る分（全解像度の画像 3 枚分。8bit は RGBA8、ほかは RGBA16）。
+
+| | 2 段（`plan_split`） | 1 段（`plan_shared`） |
+|---|---|---|
+| 作業スレッド | CPU の数 − 4（自動）か指定の本数。ページ固定メモリ（物理メモリの 1/8、16GB まで。`prefetchBudgetBytes`）に 1 本 1 コマ ＋ ファイル | 1 本ごとに作業領域 ＋ 置き場。EXR・JPEG は自動なら 8 本、TIFF・DPX は CPU の数 − 4 |
+| 置き場 | `gate`（2GB 分。3〜8）＋ 1 ＋ 3 | 作業スレッド ＋ 2 ＋ 2 ＋ 4 |
+| 作業領域 | 1 行あたり数バイト（gpuimg は出力の上でフィルタを戻す）× 同時に 2〜4 枚 | EXR 全部のレイヤーを展開した大きさ ＋ ファイル（PIZ・DWA はチャンクごとに約 470KB。`gpuimg_probe_layer` の値 × 1.2）、TIFF 1 コマ ＋ ファイル、DPX ファイルの分 |
+
+- 入らなければ枚数・本数を減らし、1 本でも入らなければ CPU で開く。1 枚の画像は「1 コマ ＋（デコードの作業領域と画面側 2 枚の大きい方）」が入ればよい
+  （足して数えていたときは、使うのは約 9GB の 30720×25000 が 16GB の GPU で開けなかった）。
+- 32K の連番（48GB の GPU の見積もり）: 30720×17280 は 8 / 16bit とも、32768×32768 は 8bit RGB まで。未確認。
+
+#### 4.6.8 実測
+
+RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生のフレームレート（24fps の素材を 120〜240fps 指定で）。素材は `tools/test_data` で作れる。
+
+**8K（7680×4320）の連番**
+
+| 素材 | fps | 決めているもの |
+|---|---|---|
+| PNG 8bit ノイズ / 16bit ノイズ | 91 / 45 | CPU の展開 |
+| TIFF 8bit Deflate ＋ 予測（8KB の帯 / タイル） | 136 / 145 | GPU |
+| TIFF 8bit Deflate 帯 1 本 | 103 | CPU の展開 |
+| TIFF 16bit 非圧縮 / Deflate ＋ 予測の帯 / タイル | 71 / 74 / 70 | 読み込み・GPU |
+| TIFF 16bit 帯 1 本（Deflate / LZW） | 50 / 33 | CPU の展開 |
+| TIFF 16bit LZW ＋ 予測の帯 | 23 | GPU（1 ワープ 1 記号ずつの展開） |
+| EXR ZIP float | 約 84〜91 | GPU |
+| EXR PIZ half / float | 120 / 88 | GPU |
+| EXR DWAA half / DWAB half / DWAA float（写真に近い絵） | 約 100 / 97 / 94 | GPU |
+
+**16K（16384×12288、PNG 8bit RGBA、3648 枚。MMD の実データ）**
+
+| | 1 段（〜2026-12-23） | 2 段・作業領域 1 コマ | 2 段・出力の上で戻す（今） |
+|---|---|---|---|
+| 再生 | 6.8fps | 16.9fps | 17fps（CPU 90%。展開が上限） |
+| 作業スレッド | 2 本 | 20 本 | 20 本 |
+| GPU 全体のメモリ | 約 12GB | 約 9.6GB | 約 8.1GB |
+
+- 4 タイル（8192×6144 × 4）の HEVC 書き出しは 17fps、できた動画の再生は 24fps（NVDEC 約 91%。`ENCODE_CORE.md` 10 節）。
+- 1 枚の画像: PNG 8 / 16bit・TIFF・EXR・DPX・JPEG の 30720×17280、PNG の 32768×32768（GPU 全体で約 12.6GB）を開けた。32768×32768 の JPEG の保存も。
+- 本数と速さ（8K 16bit PNG ノイズ）: 1→2→4→8→16→22 本で 5→10→20→35→42→45fps。22〜24 本は CPU 95% で、出す前に上書きされるコマが増えるので、自動は CPU の数 − 4。
+- CPU（FFmpeg）の経路との比較（8K）: DPX 10bit 26〜32fps、EXR ZIP float 約 17fps、PNG 8bit ノイズ 24fps・16bit ノイズ 15fps。
+
+#### 4.6.9 設定・環境変数・ログ
+
+| 項目 | 場所 |
+|---|---|
+| 連番のフレームレート（既定 24） | デコード設定。`AppSettings::seq_fps`、ini `Decode/seq_fps`。「OK して開き直す」で今のコマのまま反映 |
+| 連番の作業スレッド（自動 / P コア p 本 ＋ E コア e 本） | デコード設定。`seq_threads_*`、ini `Decode/seq_threads_*`。P / E に分かれた CPU では 1〜p 本目を P コアの組、残りを E コアの組へ（`SetThreadSelectedCpuSets`） |
+| `CUDA_VIEWER_SEQ_GPU=0` | GPU（gpuimg）を使わない |
+| `CUDA_VIEWER_SEQ_SPLIT=0` | PNG を 1 段で読む（比べるとき） |
+| `CUDA_VIEWER_SEQ_GPU_WORKERS=N` | GPU の経路の作業スレッドの上限 |
+
+ログ: `[seq] GPU デコード（gpuimg）: PNG 8bit・rgba・作業スレッド 20・先読み 23 コマ・コマ置き場 7 個（1 コマ 805 MB。GPU の空き … GB）`、
+`[seq] 展開（CPU）と GPU の処理を分ける: …`、GPU で開かなかったときは `[seq] GPU デコード: しない（理由）`。
+
+#### 4.6.10 経緯（試して分かったこと）
+
+- **先読みの直し（2026-12-20）**: 受け取った直後の予約し直しで、受け取ったコマ自身をまた予約して 2 回デコードしていた。逆再生は受け取った直後に前向きへ戻り、先読みを捨てていた。
+- **置き場をそのまま送る（2026-12-20）**: 上げる先の面へ GPU の中で写していたときは、デコードで GPU が埋まると 1 枚 6〜7ms 待たされた。
+- **ページ固定メモリ（2026-12-18）**: 普通のメモリからの転送は約 3GB/s で、8K の DPX で 1 コマ 61ms かかった（4.1）。
+- **画面側の取り分を先に引く（2026-12-22）**: 引かないと、8K の 32bit 浮動小数の TIFF で使い切って画面側の確保が VRAM 不足になった。
+- 形式ごとの GPU の処理と、効いた・効かなかった工夫（PIZ のハフマンの分け方、DWA の区画の切れ目など）は gpuimg の `docs/DECODE.md`。
+- **レンジ**: 静止画でレンジの書いていないもの（TIFF・DPX・EXR など）はフル（`set_color_info`）。グレーの TIFF を limited と見るとコントラストがずれる。
+
+#### 4.6.11 まだのもの
+
+- EXR の露出の指定、深度の黒と白を手で決める、タイル・はみ出したデータの EXR の GPU デコード
+- HEIC・カメラの raw、ICC プロファイル、WebP・JPEG XL の向き（EXIF）
+- 帯の少ない TIFF の 2 段（PNG と同じ仕組みで、16K の TIFF を使うときに効く）
+- 連番に音声（WAV）を付ける、画像ごとに大きさの違う連番
+
+#### 4.6.12 EXR のレイヤー（`ImageLayer`・`seqdecode::choose_view`）
+
+- 一覧は `gpuimg_list_layers`（`imageLayers`）。Blender の `ViewLayer.Combined.R` の名前でも、パートに分けたものでも、「レイヤー 1 つ = 1 枚の絵」にそろう。
+  開いたときは代表のもの（名前の無い色 → Combined / beauty など → ほかの色 → 残り）。操作パネルの「レイヤー」（`LayerChip.qml`。2 つ以上のときだけ）で選ぶと、
+  今のコマのまま開き直す（`setImageLayer`）。前後の画像へ移っても同じ名前のレイヤーを出し、無ければ代表に戻る。ファイルを開き直すと忘れる（`layerWanted_`）。
+- 選んだ名前は `ImageSequence::layer` に入る。連番の全部のコマで同じ名前のものを読み、無いコマは飛ばす。
+- データが表示の範囲の一部だけのもの: 置き場を 0 で埋めてから、その位置へデコードする（`Worker::offset`）。範囲はコマごとに違ってよい。
+- 色でないレイヤーは値をそのまま出すと見えないので、`PlaneLayout::view`（値 × `view_mul` ＋ `view_add`。sRGB に直さない）で 0..1 にする。
+  決めるのは最初に出すコマで 1 回だけ（コマごとに変えると、連番がちらつく）。使った値は動画情報の Layer に出す。
+
+| 種類 | 値が収まっているとき | それ以外 |
+|---|---|---|
+| X Y Z（法線・位置・動き） | −1..1 → 0..1 | 絶対値の一番大きいものを m として −m..m → 0..1（0 が灰色） |
+| U V (A) ・1 成分（深度・Mist・番号） | 0..1 のまま | 一番小さい値 → 黒、一番大きい値 → 白 |
+
+  上下 0.5% は外れ値として除く。1e9 以上は「何も無い」印（Blender の深度は 1e10）なので数えない（表示は白）。
+- 画像保存・書き出しは見えているとおり（0..1 に直したもの）。深度や法線の元の値は残らない。
+- 32bit の整数のレイヤー（番号）は一覧に出さない。
+
 ## 5. GUI 側の変換（VideoEngine::upload）
 
 ### 5.1 8bit / 10bit の経路の選択
@@ -429,15 +721,11 @@ flowchart TD
 |---|---|---|
 | NVDEC NV12 / P010（1・2・4・8・16 タイル、マルチ GPU・圧縮も） | `decode_rows_nv12_to_rgba8`（`decode_8bit.cu`） | `decode_rows_p010_to_rgba16`（`decode_10bit.cu`） |
 | 　同、先頭・pitch が 16 の倍数でないとき（予備。本数によらない） | `nv12_tiles_to_rgba8_surf` | `p010_tiles_to_rgba16_surf` |
-| `YUV420P_8` | `yuv420p_to_RGBA_8bit_surf` | — |
-| `YUV420P_10` | — | `yuv420p10_to_rgba16_surf` |
-| `YUV422P_8` | `yuv422p_to_RGBA_8bit_surf` | — |
-| `YUV422P_10` | — | `yuv422p10_to_rgba16_surf` |
-| `UYVY422_8` | `uyvy422_to_RGBA_8bit_surf` | — |
-| `GBRP_10` | — | `gbrp10_to_rgba16_surf` |
+| CPU デコードのプレーン（画素形式は `PlaneLayout` で読む。4.1） | `cpu_to_rgba8_kernel`（`decode_cpu.cu`） | `cpu_to_rgba16_kernel` |
 
-- 10bit のプレーンは必ず 10bit 経路に入る（`wantsRgba16`）ので、10bit のプレーンを RGBA8 に落とすカーネル（`yuv420p_to_RGBA_10bit_surf` など 3 本）は
-  使われていなかった。2026-12-15 に消した。
+- 9bit 以上・浮動小数のプレーンは必ず 10bit 経路に入る（`wantsRgba16` → `PlaneLayout::wants16`）。
+- 以前の CPU デコードの 6 本（`yuv420p_to_RGBA_8bit_surf` / `yuv422p_…` / `uyvy422_…` / `yuv420p10_to_rgba16_surf` / `yuv422p10_…` / `gbrp10_…`）は
+  2026-12-17 に `cpu_to_rgba8/16_kernel` の 1 組にした（同じ値になることを確かめた。4.1）。
 - 色の行列とレンジは素材ごと（5.4）。HDR（PQ / HLG）は非対応（伝達特性・色域は変換せず SDR として扱う）。
 - NVDEC の本線は行ごとのカーネル（`decode_rows.cuh`）。1 ブロック = 1 タイルの Y 2 行 ＋ UV 1 行、1 スレッド 16 バイトずつ読み、
   タイルごとに読み方を切り替える（普段の NVDEC の並び / 圧縮転送の詰めた並び ＋ 差分戻し）。書き込みは共有メモリ経由でまとめる。
@@ -486,7 +774,8 @@ flowchart TD
 - BT.709 の係数は以前のカーネルに書いていた値（8bit: 1.1644 / 1.7927 / 0.2132 / 0.5329 / 2.1124、10bit: 1.5748 / 0.1873 / 0.4681 / 1.8556）
   をそのまま使い、式の形も変えていないので、**BT.709 limited の素材の NVDEC 経路は以前と 1 画素も変わらない**。
   ほかの行列は Kr / Kb から計算する。
-- CPU デコードの 8bit のカーネル（`yuv420p` / `yuv422p` / `uyvy422`）は NVDEC の 8bit と同じ式（`yuv8_to_rgba_8bit`。小数点以下は切り捨て）にした。
+- CPU デコードの 8bit の YUV は NVDEC の 8bit と同じ式（`yuv8_to_rgba_8bit`。小数点以下は切り捨て。今は `plane_layout.h` の `pl_pixel_rgba8`）。
+  9bit 以上の YUV の係数は値のビット数で作る（12bit なら `makeYuvCoef(…, 12)`。10bit は以前と同じ）。
   以前は整数の係数で四捨五入していたので、BT.709 の素材でも 1 段ずれる画素がある。
   `yuv422p` の 8bit は以前だけ full range 決め打ちだった（旧実装の名残）が、今はほかと同じく素材の情報で決める（無ければ limited）。
 - 以前（〜2026-12-15）は全経路 BT.709 limited 決め打ちで、BT.601 の SD 素材・BT.2020 の素材・full range の素材の色がずれていた
@@ -497,8 +786,8 @@ flowchart TD
 
 | パターン | デコーダ | 受け渡し | GPU 間転送 | 変換（8bit / 10bit） |
 |---|---|---|---|---|
-| NVDEC・cpudecode に入らないもの（AVI など） | avidecode（CPU） | `SRC_YUV_PLANE` | — | プレーン形式ごと（5.2） |
-| H.264 / HEVC / AV1 の 4:2:0（NVDEC 不可） | cpudecode（CPU） | `SRC_YUV_PLANE`（yuv420p / p10） | — | `yuv420p_to_RGBA_8bit` / `yuv420p10_to_rgba16` |
+| 1 本で 4:4:4・4:2:2・12bit（GPU が扱えるもの。3.1） | nvgpudecode single | `SRC_CPU_PLANES` ＋ `PlaneLayout` | — | `cpu_to_rgba8/16_kernel` |
+| NVDEC に入らないもの（RGB・H.264 の 4:4:4・MJPEG・ProRes・DNxHR・無圧縮 など） | cpudecode（CPU） | `SRC_CPU_PLANES` ＋ `PlaneLayout` | — | `cpu_to_rgba8/16_kernel` |
 | 1 GPU・1 タイル | nvgpudecode single | `SRC_NV12_TILE`（1） | — | `decode_rows_*` |
 | 1 GPU・マルチタイル | nvgpudecode multi | `SRC_NV12_TILE`（2/4/8） | — | `decode_rows_*` |
 | マルチ GPU・圧縮なし | nvgpudecode multi | `SRC_NV12_TILE`（別 GPU 分は `r_y / r_uv`） | 2 段コピー | `decode_rows_*` |
@@ -510,7 +799,7 @@ flowchart TD
 
 ### 8.1 使い方
 
-- ファイル → デコード設定…（`qml/DecodePanel.qml`）で GPU ごとの重み（0..10）を決める。重み 0 の GPU は使わない。
+- ファイル → デコード設定…（`qml/panels/DecodePanel.qml`）で GPU ごとの重み（0..10）を決める。重み 0 の GPU は使わない。
   タイルの動画を開いているときは「このファイル」に割り振りの見込みが出る。反映は次に開いたとき（「OK して開き直す」で今の位置から開き直す）。
 - 「転送の圧縮」は別 GPU から表示用 GPU へ送るタイルを nvCOMP で圧縮する（可逆）。既定は ANS・差分あり（圧縮率重視）。
   PCIe が太い構成（Gen4 x16 など）では Bitcomp・差分あり（速さ重視）の方が少し速い。
@@ -522,13 +811,13 @@ flowchart TD
 
 | ファイル | 役割 |
 |---|---|
-| `src/videoprocess/decode_gpu_map.h` | タイルの割り振り（`assignDecodeTiles`）、重み、コーデック対応 |
-| `src/videoprocess/nvgpudecode.*` | デコーダ作成（別 GPU のコンテキスト）、転送（`transfer_remote` / `transfer_compressed`）、NVDEC の基数、デコード待ちの内訳 |
-| `src/videoprocess/xfer_codec.*` | 圧縮転送（`XferCodec`。`compress` / `decompress`。デコードは 1 つ = 1 枚の別 GPU、エンコードは 1 つ = 1 タイル） |
+| `src/videoprocess/nvgpu/decode_gpu_map.h` | タイルの割り振り（`assignDecodeTiles`）、重み、コーデック対応 |
+| `src/videoprocess/nvgpu/nvgpudecode.*` | デコーダ作成（別 GPU のコンテキスト）、転送（`transfer_remote` / `transfer_compressed`）、NVDEC の基数、デコード待ちの内訳 |
+| `src/videoprocess/common/xfer_codec.*` | 圧縮転送（`XferCodec`。`compress` / `decompress`。デコードは 1 つ = 1 枚の別 GPU、エンコードは 1 つ = 1 タイル） |
 | `cuda_kernels/xfer_compress.cu` | 圧縮転送のカーネル（前処理・詰め・取り込み・差分戻し） |
 | `src/videoprocess/decode_thread.*` | `VideoDecorder` の転送用フィールド、HUD 用シグナル、デコードの先行 |
-| `src/qmlui/decodesettings.*` / `qml/DecodePanel.qml` | 設定画面 |
-| `src/qmlui/perfmeter.*` / `qml/PerfHud.qml` | 性能 HUD |
+| `src/qmlui/settings/decodesettings.*` / `qml/panels/DecodePanel.qml` | 設定画面 |
+| `src/qmlui/diag/perfmeter.*` / `qml/panels/PerfHud.qml` | 性能 HUD |
 | `cuda_kernels/decode_rows.cuh` | 行ごとの変換の共通部（タイル → RGBA。8.6） |
 | `3rdparty/nvcomp/` | NVIDIA nvCOMP 6.0（ヘッダ・lib・DLL。DLL はビルド後に exe の横へコピー） |
 
@@ -657,7 +946,7 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
   画素ごとの予備（8bit は `nv12_tiles_to_rgba8_surf_kernel`、10bit は `p010_tiles_to_rgba16_surf_kernel`。どちらも本数によらない
   同じ形）。予備は詰めたタイルを読めない（そのときは変換の失敗としてログ）。選ぶのは `VideoEngine::nvdecTilesToSurface`。
   以前の 1 ストリーム / x2 / x4 / x8 の結合カーネル（Widgets 版用）は 2026-12-10 に Widgets 版と一緒に削除した。
-- CPU デコード（`yuvToSurface`）・AVI は別の経路のまま（形式が違い、GPU 律速でもないため）。
+- CPU デコード（`cpuFrameToSurface`）は別の経路のまま（形式が違い、GPU 律速でもないため）。
 - 幅・高さが 16 の倍数でない素材（1366×768 など）も、行末は pitch の中まで読んで画面外を書かないので扱える（右端・下端を実機で確認済み）。
 
 ### 8.7 同期とバッファの関係（壊さないための条件）

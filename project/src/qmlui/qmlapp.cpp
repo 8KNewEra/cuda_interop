@@ -1,17 +1,17 @@
 #include "src/qmlui/qmlapp.h"
 #include "src/main/renderdebug.h"
-#include "src/qmlui/playercontroller.h"
-#include "src/qmlui/videoengine.h"
-#include "src/qmlui/videoitem.h"
-#include "src/qmlui/sparklineitem.h"
-#include "src/qmlui/vblankclock.h"
-#include "src/qmlui/windowchrome.h"
-#include "src/qmlui/encodecontroller.h"
-#include "src/qmlui/screenshotsettings.h"
-#include "src/qmlui/decodesettings.h"
-#include "src/qmlui/displayprobe.h"
-#include "src/qmlui/presenthost.h"
-#include "src/qmlui/guistallwatch.h"
+#include "src/qmlui/player/playercontroller.h"
+#include "src/qmlui/engine/videoengine.h"
+#include "src/qmlui/engine/videoitem.h"
+#include "src/qmlui/diag/sparklineitem.h"
+#include "src/qmlui/present/vblankclock.h"
+#include "src/qmlui/present/windowchrome.h"
+#include "src/qmlui/settings/encodecontroller.h"
+#include "src/qmlui/settings/screenshotsettings.h"
+#include "src/qmlui/settings/decodesettings.h"
+#include "src/qmlui/diag/displayprobe.h"
+#include "src/qmlui/present/presenthost.h"
+#include "src/qmlui/diag/guistallwatch.h"
 #include "src/main/__global__.h"
 
 #include <QApplication>
@@ -22,7 +22,11 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QQuickStyle>
+#include "src/main/openrequest.h"
+#include <QAbstractNativeEventFilter>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QUrl>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -49,7 +53,7 @@ void registerQmlTypes()
 {
     qmlRegisterType<VideoItem>("CudaViewer", 1, 0, "VideoItem");
     qmlRegisterType<HistogramItem>("CudaViewer", 1, 0, "HistogramItem");
-    qmlRegisterType<SparklineItem>("CudaViewer", 1, 0, "SparklineItem");   // qml/Sparkline.qml の中身
+    qmlRegisterType<SparklineItem>("CudaViewer", 1, 0, "SparklineItem");   // qml/controls/Sparkline.qml の中身
 }
 
 // QML から見える C++ の窓口（context property）
@@ -83,6 +87,26 @@ void attachVisibleWindow(QWindow* w, PlayerController& player, WindowChrome& chr
     DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark)); // Windows 10 fallback
 }
 
+// ほかの起動（エクスプローラーから開いたファイル）からの受け渡し（src/main/openrequest.h）。返事は 1 = 受けた
+class OpenRequestFilter : public QAbstractNativeEventFilter
+{
+public:
+    OpenRequestFilter(void* hwnd, PlayerController& player) : hwnd_(hwnd), player_(player) { QCoreApplication::instance()->installNativeEventFilter(this); }
+    ~OpenRequestFilter() override { QCoreApplication::instance()->removeNativeEventFilter(this); }
+    bool nativeEventFilter(const QByteArray& type, void* message, qintptr* result) override
+    {
+        std::wstring path;
+        if (type != "windows_generic_MSG" || !readOpenRequest(message, hwnd_, path)) return false;
+        const bool ok = player_.requestOpen(QString::fromStdWString(path));
+        if (ok) bringToFront(hwnd_);
+        *result = ok ? 1 : 0;
+        return true;
+    }
+private:
+    void* hwnd_;
+    PlayerController& player_;
+};
+
 int execAndStop(QApplication& app)
 {
     const int rc = app.exec();
@@ -92,7 +116,8 @@ int execAndStop(QApplication& app)
 }
 
 // ---- 自前の表示（PresentHost）。host.initialize が済んでいること ----
-int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome& chrome, PresentHost& host)
+int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome& chrome, PresentHost& host,
+                       const QString& startupFile)
 {
     QQuickWindow* qw = host.quickWindow();
     QQmlEngine qml;
@@ -121,6 +146,12 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     RENDER_LOG << "[main] 表示の色深度:" << host.displayBits() << "bit";
 
     host.show();
+    void* const hwnd = reinterpret_cast<void*>(host.winId());
+    OpenRequestFilter openRequests(hwnd, player);
+    // 起動時に渡されたファイル（exec に入ってから開く）。ほかの起動から渡される分と同じ道で、先に入れる（最後に渡されたものが残る）
+    if (!startupFile.isEmpty()) player.requestOpen(startupFile);
+    markOpenRequestWindow(hwnd);
+    openRequestStartupDone();   // 同時に起動したほかのプロセスは、この窓へ渡せる
     const int rc = execAndStop(app);
     host.shutdown();
     delete root;   // QML のエンジンより先に
@@ -148,7 +179,7 @@ void QmlApp::prepare()
     QQuickStyle::setStyle("Basic");
 }
 
-int QmlApp::run(QApplication& app)
+int QmlApp::run(QApplication& app, const QString& startupFile)
 {
     PlayerController player;
     if (!player.initialize()) {
@@ -177,5 +208,5 @@ int QmlApp::run(QApplication& app)
                                           "NVIDIA のドライバを最新にしてから、もう一度起動してください。\n\n詳細: %1").arg(err));
         return 1;
     }
-    return runWithPresentHost(app, player, chrome, host);
+    return runWithPresentHost(app, player, chrome, host, startupFile);
 }

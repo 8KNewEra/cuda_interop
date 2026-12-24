@@ -62,6 +62,24 @@ __device__ F3 filtered(const SplitTex& t, float x0, float x1, float y0, float y1
     return { r * inv, g * inv, b * inv };
 }
 
+// アルファだけを同じ読み方で（市松模様のとき）
+__device__ float filteredAlpha(const SplitTex& t, float x0, float x1, float y0, float y1, int maxTaps)
+{
+    const float fw = x1 - x0, fh = y1 - y0;
+    const int nx = min(maxTaps, max(1, int(ceilf(fw * 0.5f))));
+    const int ny = min(maxTaps, max(1, int(ceilf(fh * 0.5f))));
+    const float sx = fw / float(nx), sy = fh / float(ny);
+    float s = 0.0f;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            s += splitLinear(t, x0 + (float(i) + 0.5f) * sx, y0 + (float(j) + 0.5f) * sy).w;
+    return s / float(nx * ny);
+}
+
+template <typename P> __device__ __forceinline__ float fetchAlpha(const SplitTex& t, int x, int y);
+template <> __device__ __forceinline__ float fetchAlpha<uchar4>(const SplitTex& t, int x, int y)  { return splitFetch<uchar4>(t, x, y).w * (1.0f / 255.0f); }
+template <> __device__ __forceinline__ float fetchAlpha<ushort4>(const SplitTex& t, int x, int y) { return splitFetch<ushort4>(t, x, y).w * (1.0f / 65535.0f); }
+
 // ---- タイル境界の段差（zebra.frag の origAt / diff3 / seamScore と同じ）----
 template <typename P>
 __device__ __forceinline__ F3 origAt(const ViewArgs& a, int x, int y)
@@ -103,12 +121,19 @@ __device__ void viewBody(const ViewArgs& a)
     const float x0 = a.sx + float(ox) * stepX, x1 = x0 + stepX;
     const float y0 = a.sy + float(oy) * stepY, y1 = y0 + stepY;
     const float cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
+    // 同じ範囲を元画像の座標で（向きを直していなければ同じ）
+    float ua, va, ub, vb;
+    turnToSource(a.turn, float(a.srcW), float(a.srcH), x0, y0, ua, va);
+    turnToSource(a.turn, float(a.srcW), float(a.srcH), x1, y1, ub, vb);
+    const float u0 = fminf(ua, ub), u1 = fmaxf(ua, ub), v0 = fminf(va, vb), v1 = fmaxf(va, vb);
+    const float cu = 0.5f * (u0 + u1), cv = 0.5f * (v0 + v1);
+    const int   iu = clampi(int(floorf(cu)), 0, a.srcW - 1), iv = clampi(int(floorf(cv)), 0, a.srcH - 1);
 
     // 1) 比較表示: 境目の片側に補正前を出し、境目に線を引く（どちら側かは中心で決める）
     bool useOrig = false;
     if (a.compareOn) {
         const float d    = a.compareDir == 0 ? cx : cy;
-        const float cut  = a.comparePos * float(a.compareDir == 0 ? a.srcW : a.srcH);
+        const float cut  = a.comparePos * float(a.compareDir == 0 ? a.dispW : a.dispH);
         const float half = 0.5f * fmaxf(a.compareLineW, a.compareDir == 0 ? stepX : stepY);
         if (fabsf(d - cut) <= half) {
             put(a, ox, oy, 1.0f, 1.0f, 1.0f);
@@ -116,9 +141,20 @@ __device__ void viewBody(const ViewArgs& a)
         }
         useOrig = d < cut;
     }
-    F3 c = a.nearest ? fetch<P>(useOrig ? a.orig : a.proc, clampi(int(floorf(cx)), 0, a.srcW - 1), clampi(int(floorf(cy)), 0, a.srcH - 1))
-                     : filtered(useOrig ? a.origLinear : a.procLinear, x0, x1, y0, y1, a.maxTaps);
+    F3 c = a.nearest ? fetch<P>(useOrig ? a.orig : a.proc, iu, iv)
+                     : filtered(useOrig ? a.origLinear : a.procLinear, u0, u1, v0, v1, a.maxTaps);
     const float luma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+
+    // 1.5) 透明な所の市松模様。処理後の画像は A を持たないので、アルファは処理前から読む。チャンネル表示では足さない（値を見るため）
+    bool clear = false;
+    if (a.checkerOn && a.channel < 0) {
+        const float A = a.nearest ? fetchAlpha<P>(a.orig, iu, iv)
+                                  : filteredAlpha(a.origLinear, u0, u1, v0, v1, a.maxTaps);
+        const int k = (int(floorf(cx / stepX / a.checkerCell)) + int(floorf(cy / stepY / a.checkerCell))) & 1;
+        const float v = (k ? 0.60f : 0.80f) * (1.0f - A);
+        c = { c.r + v, c.g + v, c.b + v };
+        clear = A < 0.01f;
+    }
 
     // 2) チャンネル: R / G / B / 輝度のどれか 1 つを白黒で
     if      (a.channel == 0) c = { c.r, c.r, c.r };
@@ -128,15 +164,15 @@ __device__ void viewBody(const ViewArgs& a)
 
     // 3) ゼブラ: 輝度（チャンネル表示前の色）が上限以上 → 黒、下限以下 → 青の斜め縞。
     //    縞の向きは旧版（GL の y は下から数える: x + (H − y)）と同じ
-    if (a.zebraOn) {
-        const bool stripe = fmodf(cx + (float(a.srcH) - cy), a.zebraPeriod) < a.zebraPeriod * 0.5f;
+    if (a.zebraOn && !clear) {   // 完全に透明な所は黒つぶれと数えない
+        const bool stripe = fmodf(cx + (float(a.dispH) - cy), a.zebraPeriod) < a.zebraPeriod * 0.5f;
         if (stripe && a.zebraHighOn && luma >= a.zebraHigh)     c = { 0.0f, 0.0f, 0.0f };
         else if (stripe && a.zebraLowOn && luma <= a.zebraLow)  c = { 0.15f, 0.45f, 1.0f };
     }
 
     // 4) タイル境界: 境界をまたぐ差が両側の内側の差より不自然に大きい所を色で強調（補正前で判定）
     if (a.seamOn) {
-        const int px = int(floorf(cx)), py = int(floorf(cy));
+        const int px = int(floorf(cu)), py = int(floorf(cv));
         float score = 0.0f;
         if (a.tileCols > 1 && a.tileW > 0) {   // 縦の境界（列の切れ目）
             const int bx = int(floorf(float(px) / float(a.tileW) + 0.5f)) * a.tileW;   // 最寄りの切れ目

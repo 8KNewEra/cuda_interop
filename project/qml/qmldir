@@ -1,38 +1,48 @@
+# QML の部品の名前と置き場。下のフォルダのファイルは import ".." でこの一覧を読む（どのフォルダの部品も名前だけで使える）
 singleton Theme 1.0 Theme.qml
-Icon 1.0 Icon.qml
-IconButton 1.0 IconButton.qml
-ChipButton 1.0 ChipButton.qml
-ToggleSwitch 1.0 ToggleSwitch.qml
-InfoPanel 1.0 InfoPanel.qml
-HistogramPanel 1.0 HistogramPanel.qml
-ZoomNavigator 1.0 ZoomNavigator.qml
-FilterPanel 1.0 FilterPanel.qml
-RangeBar 1.0 RangeBar.qml
-ControlPanel 1.0 ControlPanel.qml
-Select 1.0 Select.qml
-ValueRow 1.0 ValueRow.qml
-EncodePanel 1.0 EncodePanel.qml
-NumberSpin 1.0 NumberSpin.qml
-AppMenu 1.0 AppMenu.qml
-AppMenuSeparator 1.0 AppMenuSeparator.qml
-ScreenshotPanel 1.0 ScreenshotPanel.qml
-PropertiesPanel 1.0 PropertiesPanel.qml
-Sparkline 1.0 Sparkline.qml
-PerfHud 1.0 PerfHud.qml
-DecodePanel 1.0 DecodePanel.qml
-AlertDialog 1.0 AlertDialog.qml
-KernelParams 1.0 KernelParams.qml
-KernelEditor 1.0 KernelEditor.qml
-Segmented 1.0 Segmented.qml
-MiniSlider 1.0 MiniSlider.qml
-PeakingParams 1.0 PeakingParams.qml
-ZebraParams 1.0 ZebraParams.qml
-ColorParams 1.0 ColorParams.qml
-ChannelParams 1.0 ChannelParams.qml
-ImageAdjustParams 1.0 ImageAdjustParams.qml
-CompareParams 1.0 CompareParams.qml
-ToneCurveParams 1.0 ToneCurveParams.qml
-TileSeamParams 1.0 TileSeamParams.qml
-ColorSwatches 1.0 ColorSwatches.qml
-EyedropperParams 1.0 EyedropperParams.qml
 MainView 1.0 MainView.qml
+
+# 汎用の部品
+Icon 1.0 controls/Icon.qml
+IconButton 1.0 controls/IconButton.qml
+ChipButton 1.0 controls/ChipButton.qml
+ToggleSwitch 1.0 controls/ToggleSwitch.qml
+Segmented 1.0 controls/Segmented.qml
+MiniSlider 1.0 controls/MiniSlider.qml
+NumberSpin 1.0 controls/NumberSpin.qml
+Select 1.0 controls/Select.qml
+ValueRow 1.0 controls/ValueRow.qml
+AppMenu 1.0 controls/AppMenu.qml
+AppMenuSeparator 1.0 controls/AppMenuSeparator.qml
+AlertDialog 1.0 controls/AlertDialog.qml
+Sparkline 1.0 controls/Sparkline.qml
+ColorSwatches 1.0 controls/ColorSwatches.qml
+
+# 画面の各パネル
+ControlPanel 1.0 panels/ControlPanel.qml
+RangeBar 1.0 panels/RangeBar.qml
+AlphaChip 1.0 panels/AlphaChip.qml
+LayerChip 1.0 panels/LayerChip.qml
+TurnChip 1.0 panels/TurnChip.qml
+InfoPanel 1.0 panels/InfoPanel.qml
+HistogramPanel 1.0 panels/HistogramPanel.qml
+PerfHud 1.0 panels/PerfHud.qml
+ZoomNavigator 1.0 panels/ZoomNavigator.qml
+FilterPanel 1.0 panels/FilterPanel.qml
+DecodePanel 1.0 panels/DecodePanel.qml
+EncodePanel 1.0 panels/EncodePanel.qml
+ScreenshotPanel 1.0 panels/ScreenshotPanel.qml
+PropertiesPanel 1.0 panels/PropertiesPanel.qml
+
+# 画像処理・表示ツールの項目
+ImageAdjustParams 1.0 params/ImageAdjustParams.qml
+ColorParams 1.0 params/ColorParams.qml
+ChannelParams 1.0 params/ChannelParams.qml
+ToneCurveParams 1.0 params/ToneCurveParams.qml
+KernelParams 1.0 params/KernelParams.qml
+KernelEditor 1.0 params/KernelEditor.qml
+PeakingParams 1.0 params/PeakingParams.qml
+ZebraParams 1.0 params/ZebraParams.qml
+CompareParams 1.0 params/CompareParams.qml
+EyedropperParams 1.0 params/EyedropperParams.qml
+TileSeamParams 1.0 params/TileSeamParams.qml

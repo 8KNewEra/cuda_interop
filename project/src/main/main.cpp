@@ -1,3 +1,5 @@
+#include "src/main/startupfile.h"
+#include "src/main/openrequest.h"
 #include "src/main/__global__.h"
 #include "src/qmlui/qmlapp.h"
 #include "src/main/driverprofile.h"
@@ -62,6 +64,9 @@ int main(int argc, char *argv[])
         return DriverProfile::applyFromCommandLine();
     }
 
+    const QString startupFile = takeStartupFile();   // ログ・設定より先（作業フォルダを移す）
+    // もう動いている窓があれば、そこで開いてもらって終わる（ログのファイルを作り直すより前に）
+    if (!startupFile.isEmpty() && sendOpenRequest(startupFile.toStdWString())) return 0;
     installFileLog();
     FfmpegLog::install();   // FFmpeg のログも Qt のログへ（同じ内容はファイルごとに 1 回）
     QmlApp::prepare();   // QApplication を作る前（vsync の方針・グラフィックス API・スタイル）
@@ -75,11 +80,12 @@ int main(int argc, char *argv[])
     // 性能にかかわる NVIDIA ドライバの設定（このアプリのプロファイル）を確かめ、違えば最適化を勧める。
     //   書き込んだら反映のため終了する（ドライバは起動時に設定を読む）
     if (DriverProfile::offerOptimization()) {
+        openRequestStartupDone();
         closeFileLog();
         return 0;
     }
 
-    const int rc = QmlApp::run(app);
+    const int rc = QmlApp::run(app, startupFile);
     closeFileLog();
     return rc;
 }

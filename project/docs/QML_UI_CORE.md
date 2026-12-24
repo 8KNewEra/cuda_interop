@@ -1,6 +1,6 @@
 # QML 版 UI のコア
 
-CUDA + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.10）の UI（Qt Quick）。
+CUDA + FFmpeg による GPU 専用の 8K / 16K タイル動画ビューア・エンコーダ（Qt 6.8 以降）の UI（Qt Quick）。
 表示は D3D11（Qt Quick を D3D11 で描き、自前の DXGI スワップチェーンで出す）。GL は使わない（Widgets 版は 2026-12-10 に削除した）。
 UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ごとの実装・表示の 10bit・機能を足す手順・注意点をまとめる。
 細部は各ファイル先頭のコメント（現状に合わせて更新済み）。
@@ -17,7 +17,7 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
 | `manual.html` | 利用者向けの操作マニュアル |
 | `engineer_manual.html` | 開発者向けの概要（構成・データの流れ・計測の見方を 1 枚で） |
 
-作業の約束・開発環境・今の状態と残りの作業は、リポジトリ直下の `README.md`。
+作業の約束・開発環境・今の状態と残りの作業は、`README_ALL.md`（最初に読む）。
 
 ---
 
@@ -28,7 +28,7 @@ UI のクラス構成・スレッド・QML と C++ の約束ごと・画面ご�
   `CUDA_VIEWER_DECODE_CAP=0`（リフレッシュより速い再生のデコードの上限を使わない）。`CUDA_VIEWER_DECODE_SKIP=0`（表示に回らないコマも表示用 GPU へ送る。診断用）。`CUDA_VIEWER_DISPLAY_PRIO=0`（変換の CUDA ストリームを最高の優先度にしない。比較の計測用）。vsync は環境変数ではなく NVIDIA ドライバの「垂直同期」設定に従う（`RENDER_CORE.md` 2）。
   以前の Qt の窓の経路と一緒に `CUDA_VIEWER_PRESENT`・`QSG_RENDER_LOOP`・`CUDA_VIEWER_HEARTBEAT`・`CUDA_VIEWER_GL_SERIALIZE`・`CUDA_VIEWER_SWAP_FINISH`・`CUDA_VIEWER_PRESWAP_FINISH`・`CUDA_VIEWER_UPLOAD_AFTER_RENDER`・`CUDA_VIEWER_SWAP_EXCLUSIVE`・`CUDA_VIEWER_RENDER_DELAY` は削除した。
   中身は `RENDER_CORE.md` 2・8・9 章。
-- ファイルを追加・削除したら **qmake を実行してから再ビルド**（`cuda_interop.pro`・`qml.qrc`・`qml/qmldir` の 3 か所に登録が要る）。
+- ファイルを追加・削除したら **qmake を実行してから再ビルド**（`cuda_interop.pro`・`qml.qrc`・`qml/qmldir` の 3 か所に登録が要る。QML のフォルダと `import ".."` は 2.4）。
 - Windows 専用のリンク: `nvml`、`pdh`（GPU の 3D / CUDA 使用率）、`dxgi` / `d3d11`（表示・表示の深さ。5 節）、`dwmapi`、`nvapi64`、`dbghelp` / `winmm`（GUI の止まりの診断）。
 - CUDA カーネル（`cuda_kernels/*.cu`）は qmake の extra compiler で nvcc に通す。nvcc は同梱の
   `3rdparty/NVIDIAGPUComputingToolkit/CUDA/v13.0/bin` を優先、対象は sm_75 / 86 / 89 / 90 / 120。対象ファイルは `.pro` の `CUDA_SOURCES`。
@@ -56,7 +56,7 @@ classDiagram
     }
     class VideoEngine {
         CUDA（GUI スレッドから積む）
-        upload / FBO_Rendering
+        upload / renderToBack
         ヒストグラム・スポイト・画像保存
     }
     class PresentHost
@@ -108,7 +108,7 @@ flowchart LR
     VC -->|拍（onVblankTick。Queued）| VE
     VE -->|vblankDrawIssued・drawIssued・backFreed・framePresented| PC
     subgraph DT[デコードスレッド]
-        D[decode_thread<br/>nvgpudecode / cpudecode / avidecode]
+        D[decode_thread<br/>nvgpudecode / cpudecode]
     end
     FT[fps_thread<br/>再生の刻み]
     IT[info_thread<br/>NVML / PDH]
@@ -138,57 +138,122 @@ flowchart LR
 
 ### 2.3 C++（`src/qmlui/`）
 
+役割ごとのフォルダに分けてある（2026-12-24）。
+
+**直下（起動など）**
+
 | ファイル | 役割 |
 |---|---|
-| playercontroller | QML の窓口。再生操作・範囲・ジャンプ・画像処理の設定・情報表示・エンコード / デコード設定の段取り |
+| mediaprobe | FFmpeg でファイルの詳細情報を読む（プロパティ画面。別スレッド） |
+| qmlapp | Qt Quick 版の起動（`QmlApp::prepare` / `run`）。Qt Quick の描画 API（D3D11）・vsync の方針、QML の読み込み、PresentHost の初期化（失敗したら理由を出して終了）と engine へのつなぎ（`connectEngineHooks`） |
+
+**`player/`（QML の窓口）**
+
+| ファイル | 役割 |
+|---|---|
+| playercontroller | QML の窓口（クラスは 1 つ。中身を下のファイルに分けている）。ここは構築・初期化・刻みと情報のスレッド |
+| playercontroller_open | 開く・閉じる・前後の画像・連番の切り替え・レイヤー・後始末・準備 |
+| playercontroller_present | コマの受け取り・表示のペース・UI の通知（`RENDER_CORE.md`） |
+| playercontroller_playback | 再生操作・シーク・範囲・ジャンプ・速度・音量 |
+| playercontroller_info | 動画情報・性能 HUD・GPU の使用率 |
+| playercontroller_settings | 表示の切り替え・画像処理の設定・スクリーンショット・デコード設定 |
+| playercontroller_encode | 書き出しの段取り |
+| playercontroller_vram | VRAM 不足の扱い（`DECODE_CORE.md` 3.8） |
+
+**`engine/`（変換と処理）**
+
+| ファイル | 役割 |
+|---|---|
 | videoengine | 1 フレームの処理（`IMG_PROCESS_CORE.md`）。変換（`DECODE_CORE.md` 5 節）、エンコードへの受け渡し |
+| videoengine_present | 拍と描画の順番・画面に出たコマの計測（`RENDER_CORE.md` 1・8） |
 | videoitem | `VideoItem`（映像表示・ズーム / パン）、`HistogramItem` |
+| displaytexture | 組のテクスチャ（D3D11 の RGBA16F を CUDA に取り込み、surface で書く） |
+| videoengine_display | 映す範囲・表示用の縮小と表示ツール・描き直し・ヒストグラム（`IMG_PROCESS_CORE.md` 8・9） |
+| videoengine_ring | VideoEngine の組の輪（表・処理済み・裏・空き）。どの組に書くか、どのコマを表に入れるか、組の数（表示用 GPU の空きメモリで 2〜4）（`RENDER_CORE.md` 6） |
+| videoengine_screenshot | 画像の保存（`IMG_PROCESS_CORE.md`） |
+
+**`present/`（画面に出す）**
+
+| ファイル | 役割 |
+|---|---|
+| windowchrome | フレームレスでもスナップ・影・角丸を残すための WM_NCCALCSIZE / WM_NCHITTEST 処理（Windows） |
+| presenthost | 表示の窓。いつ 1 枚描いて出すか（待機ハンドルの合図・UI の変更・engine の拍）。`QQuickRenderControl` で見えない `QQuickWindow` を描く（`RENDER_CORE.md` 1） |
+| vblankclock | ウィンドウのモニターの vblank の時刻と周期（`WaitForVBlank` の専用スレッド）。vblank ごとに GUI スレッドへ拍を届ける（`setTick`） |
+| dxgiswapchain | 自前の DXGI フリップ型スワップチェーン（D3D11 デバイス・待ち行列 1 枚・待機ハンドル・描く先の canvas・Present・表示の統計） |
+| d3d11framesync | 描画（D3D11）と engine の CUDA の順番（共有フェンス 2 本: wrote / drawn）と描画の GPU の時間（`RENDER_CORE.md` 1.4） |
+| presenttimeline | 表示の実績（どの present がどの vblank に出たか）。映像のコマが予定の vblank に出たかを、前のコマとの vblank の差と予定の sync の差で判定する（`RENDER_CORE.md` 1） |
+| quickinputforwarder | 見える窓の入力（マウス・ホイール・キー・フォーカス）を見えない `QQuickWindow` へ渡す |
+| vblankmeasure | vblank の周期と VRR（可変リフレッシュ）の測り方（`RENDER_CORE.md` 2.1） |
+
+**`settings/`（設定と書き出しの窓口）**
+
+| ファイル | 役割 |
+|---|---|
 | encodecontroller | エンコード設定の値・制約・GPU 割り当て。`normalize()` で制約の連鎖を一括解決（`ENCODE_CORE.md`） |
 | decodesettings | デコード設定（GPU ごとの重み・転送の圧縮。`DECODE_CORE.md` 8.1） |
 | screenshotsettings | 画像保存設定（PNG / TIFF / JPEG / BMP、圧縮・品質・深さ・ディザ） |
 | filterkernel | 畳み込み係数（サイズ 3/5/7/9、σ、正規化、直接編集） |
 | tonecurve | トーンカーブの点 ⇔ 文字列 ⇔ 256 段の表（単調 3 次補間、Fritsch–Carlson） |
-| mediaprobe | FFmpeg でファイルの詳細情報を読む（プロパティ画面。別スレッド） |
+
+**`diag/`（計測と診断）**
+
+| ファイル | 役割 |
+|---|---|
 | perfmeter | 性能 HUD の計測（段ごとの GPU / CPU 時間） |
-| sparklineitem | 推移グラフ `SparklineItem`（シーングラフの三角形で描く。`qml/Sparkline.qml` の中身） |
+| sparklineitem | 推移グラフ `SparklineItem`（シーングラフの三角形で描く。`qml/controls/Sparkline.qml` の中身） |
 | displayprobe | 画面に出るまでの深さ（モニター出力・画面合成・独立フリップ・NVIDIA Deep color。5 節） |
-| windowchrome | フレームレスでもスナップ・影・角丸を残すための WM_NCCALCSIZE / WM_NCHITTEST 処理（Windows） |
-| qmlapp | Qt Quick 版の起動（`QmlApp::prepare` / `run`）。Qt Quick の描画 API（D3D11）・vsync の方針、QML の読み込み、PresentHost の初期化（失敗したら理由を出して終了）と engine へのつなぎ（`connectEngineHooks`） |
-| presenthost | 表示の窓。いつ 1 枚描いて出すか（待機ハンドルの合図・UI の変更・engine の拍）。`QQuickRenderControl` で見えない `QQuickWindow` を描く（`RENDER_CORE.md` 1） |
-| vblankclock | ウィンドウのモニターの vblank の時刻と周期（`WaitForVBlank` の専用スレッド）。vblank ごとに GUI スレッドへ拍を届ける（`setTick`） |
-| dxgiswapchain | 自前の DXGI フリップ型スワップチェーン（D3D11 デバイス・待ち行列 1 枚・待機ハンドル・描く先の canvas・Present・表示の統計） |
-| d3d11framesync | 描画（D3D11）と engine の CUDA の順番（共有フェンス 2 本: wrote / drawn）と描画の GPU の時間（`RENDER_CORE.md` 1.4） |
-| displaytexture | 組のテクスチャ（D3D11 の RGBA16F を CUDA に取り込み、surface で書く） |
-| videoengine_display | 映す範囲・表示用の縮小と表示ツール・描き直し・ヒストグラム（`IMG_PROCESS_CORE.md` 8・9） |
 | guiactivity / guistallwatch | 診断: GUI スレッドの主な処理の印 / GUI スレッドが止まったときの呼び出し履歴（`RENDER_CORE.md` 9） |
-| videoengine_ring | VideoEngine の組の輪（表・処理済み・裏・空き）。どの組に書くか、どのコマを表に入れるか、組の数（表示用 GPU の空きメモリで 2〜4）（`RENDER_CORE.md` 6） |
 | recentsamples | 直近 N 個の測り値の百分位（表示の計測） |
 | presenttrace | 診断（`RENDER_DEBUG=1` で `render_present.csv`）。Present ごとに、締め切りの vblank に出たか・遅れたならどの段で越えたか（描き始め / GPU の描画 / 画面に入るまで）を実測で分ける |
-| presenttimeline | 表示の実績（どの present がどの vblank に出たか）。映像のコマが予定の vblank に出たかを、前のコマとの vblank の差と予定の sync の差で判定する（`RENDER_CORE.md` 1） |
-| quickinputforwarder | 見える窓の入力（マウス・ホイール・キー・フォーカス）を見えない `QQuickWindow` へ渡す |
+| gpumemlog | 全 GPU のメモリの使用量と空きを調べる（NVML。ログと、始める前の見積もりとの比べ） |
+| gpufault | GPU の処理が止まった・失敗したのを見つける（`DECODE_CORE.md` 3.5） |
 
 ほかに `src/main/main.cpp`（起動。ログのファイル出力、ドライバの設定の確認）、`src/main/fps_thread.*`、`src/info/info_thread.*`、
 `src/info/logfile_control.*`（ini の読み書き）、`src/main/__global__.h`（`g_AppSettings` などの共有設定）。
 
 ### 2.4 QML（`qml/`）
 
+役割ごとのフォルダに分けてある（2026-12-24）。フォルダの中のファイルは `import ".."` を書く。親の `qmldir` に全部の部品の名前と置き場があるので、
+どのフォルダの部品も名前だけで使える（`Icon { }`・`Theme.text`）。書き忘れても**ビルドは通り**、起動時に「… is not a type」「Theme is not defined」になる。
+
+**直下**
+
 | ファイル | 役割 |
 |---|---|
 | MainView.qml | 画面の中身（ルートは `Page`）。タイトルバー（メニュー・表示トグル・ウィンドウボタン）/ 映像と重ね表示 / 操作パネル、ダイアログ、ショートカット。最小化・最大化・全画面・閉じるは `hostWindow`（見える窓）へ頼む |
+| Theme | 色・フォント定数（シングルトン）。`seamColors` は C++ の `kSeamColors` と同じ順 |
+| qmldir | 部品の名前と置き場の一覧 |
+
+**`panels/`（画面の各パネル・ダイアログ）**
+
+| ファイル | 役割 |
+|---|---|
 | ControlPanel / RangeBar | 下部の操作パネル（再生・ジャンプ・速度・音量・範囲）、再生位置＋範囲スライダー（載せている間・ドラッグ中は指している位置の時刻とコマ番号を吹き出しで出す。下の時刻は今出ている絵の時刻） |
 | InfoPanel | 動画情報（左上）。基本情報 → 描画 fps → GPU ごとの使用率の推移 |
 | PerfHud | 性能 HUD（左下） |
 | HistogramPanel / ZoomNavigator | ヒストグラム、ズーム位置 |
 | FilterPanel | 右ドロワー。タブ「画像処理」「表示ツール」。各 *Params.qml を並べる |
+| EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
+| AlphaChip | 透明な画像の背景の選択（市松・黒・白・無視） |
+| LayerChip | EXR のレイヤーの選択（2 つ以上あるときだけ） |
+| TurnChip | 回転・反転（`player.turnView`。`IMG_PROCESS_CORE.md` 8.1） |
+
+**`params/`（画像処理・表示ツールの項目。FilterPanel に並ぶ）**
+
+| ファイル | 役割 |
+|---|---|
 | ImageAdjustParams / ColorParams / ToneCurveParams | 画像補正 / 色補正 / トーンカーブ |
 | KernelParams / KernelEditor | ガウシアン・平均化の設定と係数の表示・直接編集 |
 | PeakingParams | ソーベル（エッジのみ / ピーキング） |
 | CompareParams / ChannelParams / TileSeamParams / EyedropperParams / ZebraParams | 表示ツール |
-| EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
+
+**`controls/`（汎用の部品）**
+
+| ファイル | 役割 |
+|---|---|
 | AlertDialog | 警告・エラーの知らせ（`player.alertRequested`。4.9） |
 | Sparkline | 推移グラフ（動画情報・性能 HUD・エンコード設定で共用）。中身は C++ の `SparklineItem`（`CudaViewer`）。Canvas は使わない（8 節）。点は `values` に丸ごと渡すか、`append` で新しい点だけ足す（性能 HUD。最大は `peak`） |
 | MiniSlider / NumberSpin / ValueRow / Segmented / Select / ColorSwatches / ToggleSwitch / Icon / IconButton / ChipButton / AppMenu / AppMenuSeparator | 共通部品 |
-| Theme | 色・フォント定数（シングルトン）。`seamColors` は C++ の `kSeamColors` と同じ順 |
 
 ## 3. QML と C++ の約束ごと
 
@@ -263,7 +328,21 @@ flowchart LR
     丸めた後は両方とも消えた。
     表示用の縮小の読みの数（`IMG_PROCESS_CORE.md` 8）を疑って増やす・縮小版を変換で一緒に作る試作もしたが、この縦線とは関係なかった。
     なお、縮小の読みが 1 回だと 2〜4 倍の縮小で細かい模様がチラつく別の問題があり、こちらは読みの数の既定を上げて直した（同 8 節）。
-- ファイルのドロップで開ける（`isSupportedFile` で判定）。
+- ファイルのドロップで開ける（`isSupportedFile` で判定）。見える窓に来たドロップは QuickInputForwarder が見えない QQuickWindow へ渡し、
+  いつも「コピー」と答える（「移動」と答えると、渡した側が元のファイルを消すことがある）。
+- 起動時に渡されたファイル（エクスプローラーの「プログラムから開く」・exe へのドロップ・コマンドライン）は、窓が出てから `openFile` で開く
+  （`main.cpp` の `takeStartupFile` → `QmlApp::run`）。このときだけ作業フォルダを exe のフォルダへ移す: `setting.ini` とログは作業フォルダに置くので、
+  そのままだと開いたファイルのフォルダに作られる。
+  - **動いている窓があればそこで開く**（`src/main/openrequest.h`。2026-12-23）: 窓ごとに VRAM を数 GB 使うので、開くたびに窓を増やさない。
+    起動した直後（ログ・GPU の準備より前）に、印の付いた窓を手前から順に探して WM_COPYDATA でパスを渡し、受けた窓があればそのまま終わる。
+    書き出し中（設定を開いている間も）・GPU のエラーの後の窓は断るので（`requestOpen`）、次の窓か新しい窓で開く。
+    いくつも選んで開くと同時に起動するので、最初のプロセスの窓ができるまでほかは mutex で待つ（最後に渡されたものが残る）。
+    ファイルなしで起動したときは、いつも新しい窓。
+- 透明度のある画像では操作パネルに「背景」（`AlphaChip.qml`。`player.hasAlpha` / `alphaBackground`）を出す。計算は `DECODE_CORE.md` 4.1。
+- **1 枚の画像**（`player.stillImage`。2026-12-23）: 操作パネルは時間・スライダー・ジャンプ・再生ボタン・速度・音量を隠し、名前と大きさ・前後の画像への
+  移動（`openNeighbor`。← →）・「連番 / この 1 枚」（`canSwitchSequence` のときだけ）・画像保存を出す。動画情報は再生に関する行を隠す。書き出しは使えない。
+  開いている途中（`player.opening`）も同じ見た目のままにして、移動のたびに切り替わらないようにする。
+- 自動で連番になったときの知らせ（`seqNotice`。6 秒。マウスを載せている間は消えない）。境目の決め方は `DECODE_CORE.md` 4.6。
 
 ### 4.2 画像処理パネル（FilterPanel）
 
@@ -332,7 +411,13 @@ flowchart LR
 
 ### 4.6 デコード設定（DecodePanel / DecodeSettings。ファイル → デコード設定…）
 
-- GPU ごとの重み（0〜10）と転送の圧縮。反映は次に開いたとき（「OK して開き直す」で今の位置から開き直す）。
+- GPU ごとの重み（0〜10）と転送の圧縮、連番画像のフレームレート（`seqFps`。`DECODE_CORE.md` 4.6）、
+  連番の作業スレッド（`seqThreadsManual`。自動（`seqThreadsAuto` 本）か指定。指定のときは P コア・E コアの本数を NumberSpin で
+  （`seqThreadsP`・`seqThreadsE`。0〜その種類のコアのスレッド数 `seqThreadsMaxP`・`seqThreadsMaxE`）。P / E に分かれていない CPU（`cpuHybrid` = false）は「コア」の 1 つだけで、
+  E コアの欄は灰色で触れない。下に CPU の P / E のスレッド数（`cpuPCount`・`cpuECount`）を出す）。
+  反映は次に開いたとき（「OK して開き直す」で今の位置から開き直す。タイル分割の動画か連番を開いているときに出る）。
+  連番のフレームレートは、普通の動画を開いているときは選べない（`seqFpsEnabled`）。
+- スライダーの吹き出し（`RangeBar` の `imageLabel`）: 連番のときは画像の番号も出す（`player.frameImageLabel`）。
 - GPU が 1 基なら重みを変えられない（`weightsNote`）。表示用 GPU の重みは 1 以上（必ず 1 タイル以上を受け持つ）。
   今のファイルがタイル分割されていなくても変えられる（そのファイルは表示用 GPU だけでデコードし、重みは次に開くタイル分割の動画から使う）。
   使う GPU が 1 枚なら圧縮は「なし」表示。
@@ -380,7 +465,7 @@ flowchart LR
 
 ### 5.2 実機の結果（RTX 5000 Ada、2026-11。表示が GL だった頃）
 
-テスト動画（RGB 10bit、FFV1 / gbrp10le の AVI。CPU デコードの GBRP10 経路で RGB の値がそのまま入る）:
+テスト動画（RGB 10bit、FFV1 / gbrp10le の AVI。CPU デコードの RGB の経路で値がそのまま入る）:
 - `ramp10.avi`: 4096×4096、上半分 0..1023 の 1024 段（4px 幅）、下半分 256 段（16px 幅）。検証コマンドの段数を数える用
   `ffmpeg -f lavfi -i "nullsrc=s=4096x4096:d=1:r=30,format=gbrp10le,geq=r='if(lt(Y,H/2),floor(X/4),floor(X/16)*4)':g='(同)':b='(同)'" -c:v ffv1 -level 3 ramp10.avi`
 - `ramp10_narrow.avi`: 4096×2160、256..358 の範囲で上半分 103 段（40px 幅）、下半分 26 段（160px 幅）。目で見比べる用
@@ -402,7 +487,7 @@ flowchart LR
 ## 6. 操作・状態
 
 - 全画面（F11）でも、重ね表示（動画情報・ヒストグラム・性能 HUD）は表示トグルの状態どおりに出す（タイトルバーと操作パネルは隠す）。
-- ショートカット: Space（再生 / 一時停止）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
+- ショートカット: Space（再生 / 一時停止）、← →（1 枚の画像: 前後の画像）、R / Shift+R（右 / 左へ 90° 回転）、H / V（左右 / 上下反転）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
   context は既定の `Qt.WindowShortcut` にする（`Qt.ApplicationShortcut` は使わない）。QML の窓は見えない QQuickWindow（`QQuickRenderControl` で
   PresentHost に描く）で、Qt Quick Controls の判定は ApplicationShortcut を「その item の窓が見えているか」で決め、見える窓（`renderWindow`）に
   置き換えないので一度も効かない。WindowShortcut は見える窓に置き換えて、その窓がアクティブかで決める（2026-11-29）。
@@ -424,7 +509,7 @@ flowchart LR
    `qmlapp.cpp` で context property に登録する。
 2. QML: `XxxPanel.qml`（画面全体に重ねる。既存の ScreenshotPanel が小さい見本）。`MainView.qml` に置き、`Connections` で `win.xxxOpen` を開閉し、
    `modalOpen` の条件に足す。メニュー（`fileMenu`）に入口を足す。
-3. 登録: `qml.qrc`、`qml/qmldir`、`.pro`（C++ のファイル）に足して qmake。
+3. 登録: `qml/panels/` に置いて `import ".."` を書き、`qml.qrc`、`qml/qmldir`（`XxxPanel 1.0 panels/XxxPanel.qml`）、`.pro`（C++ のファイル）に足して qmake。
 4. 値を残すなら `logfile_control.cpp` に ini の読み書きを足す。
 
 ### 7.3 表示の値を 1 つ足す（動画情報・HUD）

@@ -13,24 +13,12 @@
 
 // CUDA カーネル（cuda_kernels/*.cu。extern "C" で名前をそのまま公開）
 extern "C"{
-    // ---- decode_8bit.cu: CPU デコードの 8bit の YUV プレーン → RGBA の surface（RGBA8） ----
-    __global__ void yuv420p_to_rgba_8bit_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y_plane, size_t y_pitch,
-        const uint8_t* u_plane, size_t u_pitch,
-        const uint8_t* v_plane, size_t v_pitch,
-        int width, int height, YuvCoef c);
-    __global__ void yuv422p_to_rgba_8bit_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y_plane, size_t y_pitch,
-        const uint8_t* u_plane, size_t u_pitch,
-        const uint8_t* v_plane, size_t v_pitch,
-        int width, int height, YuvCoef c);
-    __global__ void uyvy422_to_rgba_8bit_surf_kernel(
-        SplitSurf out,
-        const uint8_t* yuv, size_t yuv_pitch,
-        int width, int height, YuvCoef c);
-
+    // ---- decode_cpu.cu: CPU デコードのプレーン → RGBA8 / RGBA16 の surface ----
+    __global__ void cpu_to_rgba8_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c);
+    __global__ void turn_copy_kernel(const uint8_t* src, size_t srcPitch, uint8_t* dst, size_t dstPitch, int width, int height, int turn, int bpp);
+    __global__ void alpha_opaque_kernel(uint8_t* img, size_t pitch, int width, int height, int is16);
+    __global__ void alpha_copy_kernel(SplitSurf src, SplitSurf dst, int width, int height, int is16);
+    __global__ void cpu_to_rgba16_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c);
 
     // ---- histogram_8bit.cu: ヒストグラム ----
     __global__ void calc_histogram_shared_kernel(HistData* Histdata,SplitTex texObj, int width, int height);
@@ -40,27 +28,7 @@ extern "C"{
     __global__ void decode_rows_p010_to_rgba16_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c);
     __global__ void decode_rows_nv12_to_rgba8_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c);   // decode_8bit.cu
     __global__ void nv12_tiles_to_rgba8_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c);    // decode_8bit.cu
-    __global__ void yuv420p10_to_rgba16_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y_plane, size_t y_pitch,
-        const uint8_t* u_plane, size_t u_pitch,
-        const uint8_t* v_plane, size_t v_pitch,
-        int width, int height, int is_be, YuvCoef c);
-    __global__ void yuv422p10_to_rgba16_surf_kernel(
-        SplitSurf out,
-        const uint8_t* y_plane, size_t y_pitch,
-        const uint8_t* u_plane, size_t u_pitch,
-        const uint8_t* v_plane, size_t v_pitch,
-        int width, int height, int is_be, YuvCoef c);
-    __global__ void gbrp10_to_rgba16_surf_kernel(
-        SplitSurf out,
-        const uint8_t* r_plane, size_t r_pitch,
-        const uint8_t* g_plane, size_t g_pitch,
-        const uint8_t* b_plane, size_t b_pitch,
-        int width, int height);
-
-    // ---- encode_10bit.cu: RGBA16 の画像 → NV12 / P010（エンコード入力）/ RGBA8（画像保存） ----
-    __global__ void rgba16_to_rgba8_tex_kernel(SplitTex In, uint8_t* out, size_t pitch, int width, int height, int dither);
+    __global__ void rgba16_to_rgba8_tex_kernel(SplitTex In, uint8_t* out, size_t pitch, int width, int height, int dither, int keepAlpha);
     __global__ void encode_rows_rgba16_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int dither);
     __global__ void encode_rows_rgba16_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH);
     // ---- encode_8bit.cu: RGBA8 の画像 → NV12（エンコード入力。行ごとの本線）----
@@ -114,59 +82,52 @@ CUDA_ImageProcess::~CUDA_ImageProcess(){
 }
 
 // ==============================================================
-// CPU デコードの 8bit の YUV プレーン → RGBA の surface（RGBA8。decode_8bit.cu）
+// CPU デコードのプレーン → RGBA の surface（decode_cpu.cu）
 // ==============================================================
-
 static dim3 plane_grid(int width, int height, dim3 block)
 {
     return dim3((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
 }
 
-//YUV420P 8bit → RGBA(surface)
-bool CUDA_ImageProcess::yuv420p_to_RGBA_8bit_surf(SplitSurf out,
-                                                  uint8_t* d_y, size_t pitch_y,
-                                                  uint8_t* d_u, size_t pitch_u,
-                                                  uint8_t* d_v, size_t pitch_v,
-                                                  int width, int height, const YuvCoef& c, cudaStream_t stream)
+bool CUDA_ImageProcess::cpu_frame_to_surf(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
+                                       int width, int height, const YuvCoef& c, bool out16, cudaStream_t stream)
 {
-    YuvCoef cc = c;
-    void* args[] = {&out,
-                    &d_y, &pitch_y, &d_u, &pitch_u, &d_v, &pitch_v,
-                    &width, &height, &cc };
-    dim3 block(16,16);
-    cudaError_t err = cudaLaunchKernel((const void*)yuv420p_to_rgba_8bit_surf_kernel,
-                                       plane_grid(width, height, block), block, args, 0, stream);
-    return launch_check(err, "yuv420p_to_rgba_8bit_surf_kernel");
+    PlanePtrs   ss = src;
+    PlaneLayout ll = L;
+    YuvCoef     cc = c;
+    void* args[] = { &out, &ss, &ll, &width, &height, &cc };
+    dim3 block(32, 8);
+    const void* k = out16 ? (const void*)cpu_to_rgba16_kernel : (const void*)cpu_to_rgba8_kernel;
+    cudaError_t err = cudaLaunchKernel(k, plane_grid(width, height, block), block, args, 0, stream);
+    return launch_check(err, out16 ? "cpu_to_rgba16_kernel" : "cpu_to_rgba8_kernel");
 }
 
-//YUV422P 8bit → RGBA(surface)
-bool CUDA_ImageProcess::yuv422p_to_RGBA_8bit_surf(SplitSurf out,
-                                                  uint8_t* d_y, size_t pitch_y,
-                                                  uint8_t* d_u, size_t pitch_u,
-                                                  uint8_t* d_v, size_t pitch_v,
-                                                  int width, int height, const YuvCoef& c, cudaStream_t stream)
+bool CUDA_ImageProcess::alpha_opaque(uint8_t* img, size_t pitch, int width, int height, bool is16, cudaStream_t stream)
 {
-    YuvCoef cc = c;
-    void* args[] = {&out,
-                    &d_y, &pitch_y, &d_u, &pitch_u, &d_v, &pitch_v,
-                    &width, &height, &cc };
-    dim3 block(16,16);
-    cudaError_t err = cudaLaunchKernel((const void*)yuv422p_to_rgba_8bit_surf_kernel,
-                                       plane_grid(width, height, block), block, args, 0, stream);
-    return launch_check(err, "yuv422p_to_rgba_8bit_surf_kernel");
+    int wide = is16 ? 1 : 0;
+    void* args[] = { &img, &pitch, &width, &height, &wide };
+    dim3 block(32, 8);
+    cudaError_t err = cudaLaunchKernel((const void*)alpha_opaque_kernel, plane_grid(width, height, block), block, args, 0, stream);
+    return launch_check(err, "alpha_opaque_kernel");
 }
 
-//UYVY422 8bit(packed) → RGBA(surface)
-bool CUDA_ImageProcess::uyvy422_to_RGBA_8bit_surf(SplitSurf out,
-                                                  uint8_t* d_yuv, size_t pitch_yuv,
-                                                  int width, int height, const YuvCoef& c, cudaStream_t stream)
+bool CUDA_ImageProcess::turn_copy(const uint8_t* src, size_t srcPitch, uint8_t* dst, size_t dstPitch, int width, int height, int turn, int bpp, cudaStream_t stream)
 {
-    YuvCoef cc = c;
-    void* args[] = {&out, &d_yuv, &pitch_yuv, &width, &height, &cc };
-    dim3 block(16,16);
-    cudaError_t err = cudaLaunchKernel((const void*)uyvy422_to_rgba_8bit_surf_kernel,
-                                       plane_grid(width, height, block), block, args, 0, stream);
-    return launch_check(err, "uyvy422_to_rgba_8bit_surf_kernel");
+    void* args[] = { &src, &srcPitch, &dst, &dstPitch, &width, &height, &turn, &bpp };
+    dim3 block(32, 8);
+    const bool swap = (turn & kTurnSwap) != 0;
+    cudaError_t err = cudaLaunchKernel((const void*)turn_copy_kernel, plane_grid(swap ? height : width, swap ? width : height, block), block, args, 0, stream);
+    return launch_check(err, "turn_copy_kernel");
+}
+
+bool CUDA_ImageProcess::alpha_copy(const SplitSurf& src, const SplitSurf& dst, int width, int height, bool is16, cudaStream_t stream)
+{
+    SplitSurf s = src, d = dst;
+    int wide = is16 ? 1 : 0;
+    void* args[] = { &s, &d, &width, &height, &wide };
+    dim3 block(32, 8);
+    cudaError_t err = cudaLaunchKernel((const void*)alpha_copy_kernel, plane_grid(width, height, block), block, args, 0, stream);
+    return launch_check(err, "alpha_copy_kernel");
 }
 
 // ==============================================================
@@ -274,59 +235,6 @@ bool CUDA_ImageProcess::decode_rows_p010_to_rgba16(SplitSurf out, const P010Tile
     return launch_check(err, "decode_rows_p010_to_rgba16_kernel");
 }
 
-// CPU デコードの YUV420P 10bit → RGBA16
-bool CUDA_ImageProcess::yuv420p10_to_rgba16_surf(SplitSurf out,
-                                                 uint8_t* d_y, size_t pitch_y,
-                                                 uint8_t* d_u, size_t pitch_u,
-                                                 uint8_t* d_v, size_t pitch_v,
-                                                 int width, int height, int is_be, const YuvCoef& c, cudaStream_t stream)
-{
-    YuvCoef cc = c;
-    void* args[] = { &out, &d_y, &pitch_y, &d_u, &pitch_u, &d_v, &pitch_v, &width, &height, &is_be, &cc };
-
-    dim3 block(32,32);
-    dim3 grid((width+block.x-1)/block.x, (height+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)yuv420p10_to_rgba16_surf_kernel,
-                                       grid, block, args, 0, stream);
-    return launch_check(err, "yuv420p10_to_rgba16_surf_kernel");
-}
-
-// CPU デコードの YUV422P 10bit → RGBA16
-bool CUDA_ImageProcess::yuv422p10_to_rgba16_surf(SplitSurf out,
-                                                 uint8_t* d_y, size_t pitch_y,
-                                                 uint8_t* d_u, size_t pitch_u,
-                                                 uint8_t* d_v, size_t pitch_v,
-                                                 int width, int height, int is_be, const YuvCoef& c, cudaStream_t stream)
-{
-    YuvCoef cc = c;
-    void* args[] = { &out, &d_y, &pitch_y, &d_u, &pitch_u, &d_v, &pitch_v, &width, &height, &is_be, &cc };
-
-    dim3 block(32,32);
-    dim3 grid((width+block.x-1)/block.x, (height+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)yuv422p10_to_rgba16_surf_kernel,
-                                       grid, block, args, 0, stream);
-    return launch_check(err, "yuv422p10_to_rgba16_surf_kernel");
-}
-
-// CPU デコードの GBRP 10bit → RGBA16（r / g / b の順でプレーンを渡す）
-bool CUDA_ImageProcess::gbrp10_to_rgba16_surf(SplitSurf out,
-                                              uint8_t* d_r, size_t pitch_r,
-                                              uint8_t* d_g, size_t pitch_g,
-                                              uint8_t* d_b, size_t pitch_b,
-                                              int width, int height, cudaStream_t stream)
-{
-    void* args[] = { &out, &d_r, &pitch_r, &d_g, &pitch_g, &d_b, &pitch_b, &width, &height };
-
-    dim3 block(32,32);
-    dim3 grid((width+block.x-1)/block.x, (height+block.y-1)/block.y);
-
-    cudaError_t err = cudaLaunchKernel((const void*)gbrp10_to_rgba16_surf_kernel,
-                                       grid, block, args, 0, stream);
-    return launch_check(err, "gbrp10_to_rgba16_surf_kernel");
-}
-
 // ---- エンコード入力: 行ごと（encode_rows.cuh）。1 ブロック = 1 タイルの Y 2 行 + UV 1 行 ----
 //   圧縮転送のタイル（tiles.packed[q]）は XferCodec の詰めた並びへ直接書く
 static bool launch_encode_rows(const void* kernel, const char* name, void** args, const NV12Tiles& t, cudaStream_t stream)
@@ -363,10 +271,11 @@ bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles&
 
 // RGBA16 の画像 → RGBA8（画像保存用）
 bool CUDA_ImageProcess::rgba16_to_rgba8_tex(SplitTex in, uint8_t* out, size_t pitch,
-                                            int width, int height, bool dither, cudaStream_t stream)
+                                            int width, int height, bool dither, bool keepAlpha, cudaStream_t stream)
 {
     int d = dither ? 1 : 0;
-    void* args[] = { &in, &out, &pitch, &width, &height, &d };
+    int a = keepAlpha ? 1 : 0;
+    void* args[] = { &in, &out, &pitch, &width, &height, &d, &a };
 
     dim3 block(32,32);
     dim3 grid((width+block.x-1)/block.x, (height+block.y-1)/block.y);

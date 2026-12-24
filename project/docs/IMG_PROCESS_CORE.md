@@ -41,12 +41,14 @@ flowchart LR
 
 | ファイル | 役割 |
 |---|---|
-| `src/qmlui/videoengine.cpp` | `upload`（変換）、`FBO_Rendering`（1 コマの処理の流れ。名前は GL の頃のまま）、処理パスの呼び出し、スポイト、画像保存、エンコードへの受け渡し |
-| `src/qmlui/videoengine_display.cpp` | 映す範囲（`setView`）、表示用の縮小と表示ツール（`renderDisplay`）、一時停止中の描き直し（`redisplay`）、ヒストグラム |
-| `src/qmlui/videoengine_ring.cpp` | 組の輪（`RENDER_CORE.md` 6） |
+| `src/qmlui/engine/videoengine.cpp` | `upload`（変換）、`renderToBack`（1 コマの処理の流れ）、処理パスの呼び出し、スポイト、エンコードへの受け渡し |
+| `src/qmlui/engine/videoengine_screenshot.cpp` | 画像保存（11 節） |
+| `cuda_kernels/orientation.h` | 向き（回転・反転。8.1） |
+| `src/qmlui/engine/videoengine_display.cpp` | 映す範囲（`setView`）、表示用の縮小と表示ツール（`renderDisplay`）、一時停止中の描き直し（`redisplay`）、ヒストグラム |
+| `src/qmlui/engine/videoengine_ring.cpp` | 組の輪（`RENDER_CORE.md` 6） |
 | `src/imageprocess/framestore.*` | 全解像度の入力・処理後（CUDA の array・surface・texture object） |
 | `src/imageprocess/d3d11planes.*` | その array を D3D11 のテクスチャとして作り CUDA に取り込む（既定の置き場。3.2） |
-| `src/qmlui/displaytexture.*` | 組のテクスチャ（D3D11 の RGBA16F を CUDA に取り込み、surface で書く） |
+| `src/qmlui/engine/displaytexture.*` | 組のテクスチャ（D3D11 の RGBA16F を CUDA に取り込み、surface で書く） |
 | `src/imageprocess/cuda_imageprocess.*` | CUDA カーネルの起動口（変換・ヒストグラム・画像保存・処理パス `proc_*`・表示 `display_view`）。CUDA のカーネルはすべてここから起動する |
 | `src/imageprocess/cuda_imageprocess_filters.cpp` | 処理パスの並び・パスの間のバッファ・トーンカーブの表（5 節） |
 | `src/imageprocess/procparams.*` | 処理パスの値（設定・係数 → カーネルの引数。6 節） |
@@ -54,11 +56,11 @@ flowchart LR
 | `cuda_kernels/display_view.*` | 表示用の縮小と表示ツールのカーネルと引数（`dispgpu::ViewArgs`） |
 | `cuda_kernels/histogram_8bit.cu` / `histogram_10bit.cu` | ヒストグラムの集計（256 段 / 1024 段） |
 | `cuda_kernels/encode_10bit.cu` | `rgba16_to_rgba8_tex`（10bit 経路の画像保存を 8bit にする） |
-| `src/qmlui/filterkernel.*` | ガウシアン / 平均化の係数（サイズ・σ・正規化・直接編集） |
-| `src/qmlui/tonecurve.*` | トーンカーブの点 ⇔ 文字列 ⇔ 256 段の表（単調 3 次補間） |
-| `src/qmlui/playercontroller.*` | QML からの設定変更（`setFilterParam` ほか）→ `g_AppSettings` → `filter_change_flag` |
-| `src/qmlui/videoitem.*` | `VideoItem`（表の組を貼る）/ `HistogramItem`（表のコマの度数から線を描く） |
-| `src/qmlui/perfmeter.*` | 段ごとの時間（性能 HUD。13 節） |
+| `src/qmlui/settings/filterkernel.*` | ガウシアン / 平均化の係数（サイズ・σ・正規化・直接編集） |
+| `src/qmlui/settings/tonecurve.*` | トーンカーブの点 ⇔ 文字列 ⇔ 256 段の表（単調 3 次補間） |
+| `src/qmlui/player/playercontroller_settings.cpp` | QML からの設定変更（`setFilterParam` ほか）→ `g_AppSettings` → `filter_change_flag` |
+| `src/qmlui/engine/videoitem.*` | `VideoItem`（表の組を貼る）/ `HistogramItem`（表のコマの度数から線を描く） |
+| `src/qmlui/diag/perfmeter.*` | 段ごとの時間（性能 HUD。13 節） |
 | `src/main/__global__.h` | `AppSettings`（画像処理・表示ツールの設定はすべてここ。ini の `[Filter]`） |
 | `src/info/logfile_control.cpp` | ini の読み書き |
 
@@ -122,7 +124,7 @@ sequenceDiagram
     PC->>VE: upload(Frame)
     VE->>VE: 大きさ・経路が変わったら作り直す
     VE->>CU: decode_ready を待つ・前の描画（drawn）を待つ → 解凍 → 変換（YUV → RGBA）→ 全解像度の入力
-    VE->>VE: FBO_Rendering: 書く組を用意（acquireBack）
+    VE->>VE: renderToBack: 書く組を用意（acquireBack）
     VE->>CU: 処理パス → 全解像度の処理後
     opt 画像保存の要求
         VE->>CU: 処理後をコピー → 別スレッドで圧縮・保存
@@ -139,13 +141,13 @@ sequenceDiagram
     SG->>SG: 描く → drawn → Present → vblankDrawIssued → 次のコマの upload
 ```
 
-- 一時停止中に設定を変えたときは `rerender`（全解像度の入力はそのままで `FBO_Rendering` だけ）。デコーダは止まっている間も同じコマを
+- 一時停止中に設定を変えたときは `rerender`（全解像度の入力はそのままで `renderToBack` だけ）。デコーダは止まっている間も同じコマを
   再生の刻みごとに送り直してくる（ハンドシェイクを回すため）ので、描き直すのは前に描いたコマから変わったときだけ
   （`rerenderNeeded`: 別のコマ・処理の設定や係数・画像保存の要求・ヒストグラムの ON/OFF）。スポイトは描き直さずに読む。
   以前は送り直しのたびに描き直していて、一時停止中も表示用 GPU の使用率が再生中と変わらなかった（2026-12。CSV で 60 枚/秒の描き直しを確認）。映す範囲（ズーム・パン）だけが
   変わったときは `redisplay`（処理後もそのまま、表示だけ描き直す。8 節）。
 - 設定の反映: QML → `PlayerController::setFilterParam` などが `g_AppSettings` を書き換え、`engine_->filter_change_flag = true`。
-  次の `FBO_Rendering` の先頭で `ProcParams::update` が値を作り直す（係数は `kernel_change_flag`）。ON/OFF は毎コマ読む（`readSwitches`）。
+  次の `renderToBack` の先頭で `ProcParams::update` が値を作り直す（係数は `kernel_change_flag`）。ON/OFF は毎コマ読む（`readSwitches`）。
 
 ### 4.1 8bit / 10bit の経路
 
@@ -281,7 +283,7 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
   - 代わりに重い動画では表示用 GPU の時間が増える。16K60p 8 タイル 8bit・4 倍速 = 240fps・vsync オフ・マルチ GPU デコードの実測:
     表示用 GPU は sm 98%・mem 81%（`nvidia-smi dmon -s u`。読み 1 回でも 4 回でも同じ）で時間に余裕が無く、足した時間がそのまま fps に出る。
     読み 4 回は 1 回に比べ Display 0.47 → 0.74ms・Decode (wait) も伸びて 238 → 232fps 前後。
-  - これを取り戻す案（32K で要る。`README.md` の 3-2）: 全解像度を最後に書くカーネル（処理パスが全部 OFF なら変換のカーネル）で
+  - これを取り戻す案（32K で要る。`PLAN_32K.md` の 3-2）: 全解像度を最後に書くカーネル（処理パスが全部 OFF なら変換のカーネル）で
     縮小版を一緒に書き、表示はそれを読む。8 タイル 8bit の変換（`decode_rows`）だけで横 4 × 縦 2 の平均を試作した結果は、範囲いっぱい読んで
     Convert +0.21ms・Display −0.24ms で、読み 1 回と差し引き同じ（読み 4 回より約 0.3ms 安い）。Convert の増分は 8 画素の YUV → RGB の
     計算のやり直しで、全解像度を書くループで 4 画素ずつ受け持って値を足せば減らせる。4 倍未満の縮小には 1/2 の段も要る（試作は git の 020906c）。
@@ -294,6 +296,18 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
      境界に沿って前後 2 画素の平均でノイズを抑える）。タイル分割の動画（`width_scale × height_scale > 1`）で、大きさがタイル数で割り切れるときだけ。
 - **画面上の重ね表示（QML。映像には描かない）**: タイルの境界線とタイル番号（`MainView.qml` の `tileGrid`）、拡大時の画素グリッド（`pixGrid`）、
   スポイトの枠と値（`eye`）、比較の「補正前 / 補正後」のラベルとドラッグ（`cmpLabels`）。
+
+### 8.1 向き（回転・反転。`cuda_kernels/orientation.h`）
+
+- 全解像度の画像・画像処理・ヒストグラム・書き出しは、デコードしたままの向き。**画面に描くとき・画像を保存するとき・スポイト**だけが向きを直して読む。
+- 向きは 3 ビット（`TurnBits`）: 表示の位置の x と y を入れ替え（`kTurnSwap`）、元画像の幅 / 高さから引く（`kTurnFlipX` / `kTurnFlipY`）と元画像の位置になる。
+  90° ごとの回転と反転の 8 通りが表せる。
+- **画面側の座標（映す範囲・ズーム・比較の境目・スポイト・`VideoEngine::displaySize`）はすべて向きを直した後**。display_view.cu は出力の画素の範囲を
+  この座標で決め、画素を読む所だけ `turnToSource` で元画像の位置にする。比較の左右・縞・市松模様は見えている向き、タイル境界の段差は元画像の位置で調べる。
+- 最初の向きはファイルから: 動画の表示行列（`turnFromMatrix`）、JPEG・PNG の EXIF と TIFF の Orientation（`imageOrientation`）。連番は最初の 1 枚のもの。
+  `PlayerController::turnView` で変える。前後の画像へ移るとその画像の指定に戻り、同じファイルを開き直すとき（レイヤー・デコード設定・連番と 1 枚の切り替え）は保つ（`turnWanted_`）。
+- 変えた直後の描画は、まだ前の向きの絵（`Slot::turn`）を前の形のまま出す（新しい絵が来るまでの 1 回だけ。`VideoItem::updatePaintNode`）。
+- 画像保存は `turn_copy_kernel` で直した写しを作ってから圧縮する（その分のメモリが 1 枚増える）。
 
 ## 9. ヒストグラム
 
@@ -319,8 +333,8 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 
 ## 11. 画像保存
 
-- `player.screenshot()` → `screenshot_flag` → 次の `FBO_Rendering` の処理パスの後で `doScreenshot`（表示ツールは入らない）。
-- `src/qmlui/videoengine_screenshot.cpp`。写し先・作業領域は常駐させず、保存のたびに作って終わったら放す
+- `player.screenshot()` → `screenshot_flag` → 次の `renderToBack` の処理パスの後で `doScreenshot`（表示ツールは入らない）。
+- `src/qmlui/engine/videoengine_screenshot.cpp`。写し先・作業領域は常駐させず、保存のたびに作って終わったら放す
   （32K 10bit で写し先だけ 4.25 GB。表示用 GPU に常駐させると再生の余裕を食い、保存の作業領域が取れずに OOM になった）。
 - 保存する GPU: VRAM の空き（NVML）がいちばん多い GPU。候補は表示用 GPU と primary context がもう動いている GPU
   （動いていない GPU に作ると、後でその GPU をデコードに使うときに FFmpeg の primary_ctx が失敗する）。
@@ -335,11 +349,18 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 - 形式: PNG / TIFF / JPEG / BMP（`ScreenshotSettings`、ini `[Screenshot]`）。
   - 10bit 経路の PNG / TIFF は `screenshot_depth = "16"` なら RGBA16 のまま 16bit で保存（`gpuimg::Image::rgba16`）。
   - それ以外（JPEG / BMP、8bit を選んだ PNG / TIFF）は `rgba16_to_rgba8_tex` で 8bit に四捨五入（`screenshot_dither` でディザ）。
+- **透明度のある画像（2026-12-23）**: 背景が市松模様で PNG / TIFF なら透明のまま保存する。黒・白は重ねた見た目どおり、
+  「透明度を無視」と JPEG / BMP は不透明（JPEG / BMP の市松模様は黒）。
+  - 表示用の入力は黒と重ねてあり、半透明の所の元の色が残っていない（割り戻すと 8bit では A の小さい所ほど色がずれる）。
+    そこで `upload` の中で `shotWithAlpha` が、元の色のまま変換（`ALPHA_BG_KEEP`）→ 処理パス → 入力の A を処理後へ戻す
+    （`alpha_copy_kernel`）→ 写し、の後でいつもの変換をやり直す。止まっているときは `rerender` が `upload` へ回す。追加の VRAM は要らない。
+  - 処理が無ければ、8bit / 16bit の PNG は RGB も A も元の値のまま。浮動小数（EXR。アルファが掛かっている）は割って戻してから sRGB にする。
+  - 処理パスは透明な所に隠れている色も使うので、ぼかしなどでは縁に隠れた色が混ざることがある。
 - 保存先は `saveScreenshot_folder`（無ければホーム）。
 
 ## 12. エンコードへの受け渡し
 
-- エンコード中は `FBO_Rendering` が処理パスの後で `encodeFrame` を呼んで戻る（ヒストグラム・表示・スポイトは動かない）。
+- エンコード中は `renderToBack` が処理パスの後で `encodeFrame` を呼んで戻る（ヒストグラム・表示・スポイトは動かない）。
 - 処理の終わりの印（`encode_ready_event`）と全解像度の処理後の texture object を `save_encode::encode` へ渡す。エンコーダの変換が
   読み終える印（`convertDone`）を変換のストリームに待たせてから、次のコマの変換・処理を積む（同じ全解像度の画像に書くため）。
   続きは `ENCODE_CORE.md`。
@@ -370,7 +391,7 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
    `renderDisplay` で設定から値を作る（全解像度の処理後は変えないこと）。
 3. **QML との窓口**: `PlayerController` に ON/OFF の `Q_PROPERTY`（`filterChanged`）を足し、値は `setFilterParam` / `filterParams` のキーに足す。
    変更したら `engine_->filter_change_flag = true`。
-4. **UI**: `qml/` に `XxxParams.qml` を作り `FilterPanel` のタブに置く。`qml.qrc` と `qml/qmldir` に登録して qmake（`QML_UI_CORE.md` の 1 節）。
+4. **UI**: `qml/params/` に `XxxParams.qml` を作り（`import ".."` を書く）`FilterPanel` のタブに置く。`qml.qrc` と `qml/qmldir` に登録して qmake（`QML_UI_CORE.md` の 1 節）。
 5. **確認**: 8bit / 10bit の両方の素材、ヒストグラム・画像保存・エンコードに入るか（表示ツールなら入らないか）、
    拡大・縮小・パンの表示。
 6. **資料**: この資料の 5 / 6 / 8 節と `manual.html` の「画像処理」。

@@ -6,7 +6,7 @@
 //     それより広い（小さい窓）ときは間引く。全画素を読む面積平均は 16K で 3ms 余りかかった（読み出しの帯域）
 //     拡大は最近傍（1 画素が画面の 1.5px 以上）か線形補間
 //   その上に表示ツールをかける（順番は旧 zebra.frag と同じ）:
-//     比較表示 → チャンネル → ゼブラ → タイル境界の段差
+//     比較表示 → 透明な所の市松模様 → チャンネル → ゼブラ → タイル境界の段差
 //   出力は RGBA16F（上の行が 0 行目）。起動口は CUDA_ImageProcess::display_view（cuda_imageprocess.cpp）
 // ==============================================================
 #ifndef DISPLAY_VIEW_H
@@ -14,6 +14,7 @@
 
 #include <cuda_runtime.h>
 #include "split_image.h"   // SplitTex（1 辺 16384 を超える画像は面に分かれる）
+#include "orientation.h"   // 向き（回転・反転）
 
 namespace dispgpu {
 
@@ -26,13 +27,20 @@ struct ViewArgs
     SplitTex procLinear;
     SplitTex origLinear;
     int   srcW = 0, srcH = 0;
-    // 映す範囲（元画像の画素。左上原点。小数でよい）
+    // 向き（TurnBits）と、直した後の画像の大きさ。映す範囲・比較の境目・縞・市松模様は直した後の座標、画素を読む位置とタイルの境界は元画像
+    int   turn = 0;
+    int   dispW = 0, dispH = 0;
+    // 映す範囲（向きを直した画像の画素。左上原点。小数でよい）
     float sx = 0, sy = 0, sw = 0, sh = 0;
     // 出力（表示用の組のテクスチャ。RGBA16F = D3D11 の R16G16B16A16_FLOAT。outW × outH だけ書く）
     cudaSurfaceObject_t out = 0;
     int   outW = 0, outH = 0;
     int   nearest = 0;                  // 拡大を最近傍で（元の 1 画素が画面の 1.5px 以上）
     int   maxTaps = 4;                  // 出力 1 画素あたりの線形補間の読みの数の上限（縦横それぞれ。1〜kViewMaxTaps。既定 kViewDefaultTaps）
+
+    // 透明な所の市松模様（orig の A = アルファ。色は黒と重ねてあるので、模様 × (1 − A) を足す）
+    int   checkerOn = 0;
+    float checkerCell = 12.0f;          // 1 マスの大きさ（出力の画素。模様は画像の左上から並べる）
 
     // ---- 表示ツール（長さは元画像の画素）----
     int   compareOn = 0;

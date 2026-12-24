@@ -1,0 +1,7 @@
+# 作ったデータは入れない（スクリプトだけ）
+/*
+!/.gitignore
+!/README.md
+!/*.py
+!/*.bat
+!/requirements.txt

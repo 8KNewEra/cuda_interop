@@ -1,6 +1,6 @@
 #include "src/imageprocess/procparams.h"
 #include "src/main/__global__.h"
-#include "src/qmlui/tonecurve.h"
+#include "src/qmlui/settings/tonecurve.h"
 
 #include <algorithm>
 #include <array>

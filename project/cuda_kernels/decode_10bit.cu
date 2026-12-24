@@ -8,7 +8,7 @@
 //         1 本のカーネルで扱う（タイルは左上から行ごとの順。列数 cols で位置を決める）。
 //         本線は行ごとのカーネル（decode_rows_p010_to_rgba16_kernel、decode_rows.cuh。圧縮転送の詰めたタイルも読む）、
 //         画素ごとの p010_tiles_to_rgba16_surf_kernel は先頭・pitch が 16 の倍数でないときの予備
-//   後半: CPU デコード（cpudecode / avidecode）の 10bit プレーン（YUV420P / YUV422P / GBRP）
+//   CPU デコードのプレーンは decode_cpu.cu（画素形式によらない 1 本。YUV は同じ式）
 //
 //   色の行列とレンジは引数の YuvCoef（yuv_matrix.h。10bit で作ったもの。素材ごとに決める。docs/DECODE_CORE.md 5.4）。
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
@@ -103,84 +103,4 @@ __global__ void decode_rows_p010_to_rgba16_kernel(
     YuvCoef c)
 {
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16{ out, c });
-}
-
-// ##############################################################
-// CPU デコードの 10bit プレーン
-// ##############################################################
-
-// BE は上位詰め、LE は下位 10bit
-__device__ __forceinline__ int load10_16(const unsigned short* p, int is_be)
-{
-    unsigned short v = *p;
-    return is_be ? (int)(v >> 6) : (int)(v & 0x03FF);
-}
-
-// YUV420P 10bit
-extern "C"
-__global__ void yuv420p10_to_rgba16_surf_kernel(
-    SplitSurf out,
-    const uint8_t* y_plane, size_t y_pitch,
-    const uint8_t* u_plane, size_t u_pitch,
-    const uint8_t* v_plane, size_t v_pitch,
-    int width, int height,
-    int is_be,
-    YuvCoef c)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= width || y >= height) return;
-
-    const unsigned short* y_row = (const unsigned short*)(y_plane + y * y_pitch);
-    const unsigned short* u_row = (const unsigned short*)(u_plane + (y >> 1) * u_pitch);
-    const unsigned short* v_row = (const unsigned short*)(v_plane + (y >> 1) * v_pitch);
-
-    float R, G, B;
-    yuv10_to_rgb(load10_16(&y_row[x], is_be), load10_16(&u_row[x >> 1], is_be), load10_16(&v_row[x >> 1], is_be), c, R, G, B);
-    write_rgba16(out, x, y, R, G, B);
-}
-
-// YUV422P 10bit
-extern "C"
-__global__ void yuv422p10_to_rgba16_surf_kernel(
-    SplitSurf out,
-    const uint8_t* y_plane, size_t y_pitch,
-    const uint8_t* u_plane, size_t u_pitch,
-    const uint8_t* v_plane, size_t v_pitch,
-    int width, int height,
-    int is_be,
-    YuvCoef c)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= width || y >= height) return;
-
-    const unsigned short* y_row = (const unsigned short*)(y_plane + y * y_pitch);
-    const unsigned short* u_row = (const unsigned short*)(u_plane + y * u_pitch);
-    const unsigned short* v_row = (const unsigned short*)(v_plane + y * v_pitch);
-
-    float R, G, B;
-    yuv10_to_rgb(load10_16(&y_row[x], is_be), load10_16(&u_row[x >> 1], is_be), load10_16(&v_row[x >> 1], is_be), c, R, G, B);
-    write_rgba16(out, x, y, R, G, B);
-}
-
-// GBRP 10bit（呼び出し側が r / g / b の順でプレーンを渡す。AVFrame の data[] は G, B, R の順）
-extern "C"
-__global__ void gbrp10_to_rgba16_surf_kernel(
-    SplitSurf out,
-    const uint8_t* r_plane, size_t r_pitch,
-    const uint8_t* g_plane, size_t g_pitch,
-    const uint8_t* b_plane, size_t b_pitch,
-    int width, int height)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= width || y >= height) return;
-
-    const unsigned short* Rp = (const unsigned short*)(r_plane + y * r_pitch);
-    const unsigned short* Gp = (const unsigned short*)(g_plane + y * g_pitch);
-    const unsigned short* Bp = (const unsigned short*)(b_plane + y * b_pitch);
-
-    // 10bit（0..1023）→ 0..1
-    write_rgba16(out, x, y, (Rp[x] & 0x03FF) / 1023.0f, (Gp[x] & 0x03FF) / 1023.0f, (Bp[x] & 0x03FF) / 1023.0f);
 }

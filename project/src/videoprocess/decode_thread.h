@@ -123,7 +123,7 @@ protected:
     virtual void flush_decoders();
 
     // ---- 1 本の動画の再生・シーク（CPU の 2 つと NVDEC の 1 本で共通。docs/DECODE_CORE.md 3.1）----
-    //   経路で違うのは下の 4 つだけ。既定は FFmpeg のソフトウェアデコード（cpudecode / avidecode）、NVDEC が上書きする
+    //   経路で違うのは下の 4 つだけ。既定は FFmpeg のソフトウェアデコード（cpudecode）、NVDEC が上書きする
     enum class Step {
         Frame,     // 受け取れた（リングの今の枠 vd[0].hw_frames[ringNo]）
         FileEnd,   // ファイルの終わりで、デコーダにも残っていない
@@ -146,8 +146,10 @@ protected:
     void   fix_frame_grid(int stream_index, double time_base_d);
 
     // ---- 終端（docs/DECODE_CORE.md 3.1）----
-    // 最後のコマ番号を決める。失敗したら理由を Error_String に入れて false
-    bool get_last_frame_pts();
+    // 最後のコマ番号を決める。失敗したら理由を Error_String に入れて false（連番は seqdecode が上書き）
+    virtual bool get_last_frame_pts();
+    // 最後のコマの pts から終端の番号・時刻を VideoInfo に入れる（get_last_frame_pts の仕上げ）
+    void set_last_frame(int64_t last_pts, double time_base_d);
     // 最後のキーフレームから終端までをデコードしたときの 1 秒あたりの画素数（デコードで確かめるかの見積もり用）
     virtual double tail_decode_pixels_per_sec() const { return 3.0e8; }   // CPU デコード（控えめな値。要実測）
     struct TailScan {
@@ -231,12 +233,20 @@ protected:
     //   read_packet : av_read_frame の代わり。EOF 以外の失敗はやり直し、I/O の失敗が続けば fail_decode して EOF を返す
     void fail_decode(const QString& msg);
     void warn_ffmpeg(const char* what, int ret);
-    int  read_packet();
+    virtual int read_packet();   // 連番は seqdecode が上書き（画像ファイルを 1 枚ずつ読む）
     //   receive_decoded : avcodec_receive_frame の代わり。デコードのエラー（壊れたパケットのぶん）は飛ばして次を受け取る。
     //                     true = 受け取れた / false = 今は無い（EAGAIN）か終わり（EOF）。false のとき f は触らない（前のコマが残る）
     bool receive_decoded(AVCodecContext* ctx, AVFrame* f);
     AVFrame* recv_scratch_ = nullptr;   // receive_decoded の受け取り先（受け取れたら f へ移す）
-    int  seek_file(int stream_index, int64_t ts, int flags);   // av_seek_frame。失敗は warn_ffmpeg（位置はそのまま）
+    virtual int seek_file(int stream_index, int64_t ts, int flags);   // av_seek_frame。失敗は warn_ffmpeg（位置はそのまま）。連番は seqdecode
+    // パレット（AVI などの pal8）: 入れ物はパレットを最初の映像パケットにだけ付ける（開くときに先読みされたもの）。
+    //   開くときの終端の調べでシークすると捨てられ、デコーダはパレットを受け取らず全部黒になる。
+    //   シークの前に先頭のパケットを読んで控え（get_last_frame_pts → keep_palette）、デコーダがまだ受け取っていなければ
+    //   送るパケットに付ける（give_palette）
+    void keep_palette(const AVPacket* p);
+    void give_palette(AVPacket* p);
+    std::vector<uint8_t> palette_;
+    bool palette_given_ = false;
     bool decode_failed_ = false;
     QHash<QByteArray, int> ffmpeg_warns_;   // どこで・どのエラー → 回数（デコーダは開くたびに作るのでファイルごと）
     int  ffmpeg_warns_skipped_ = 0;
@@ -288,7 +298,7 @@ protected:
     // AVFrame リング（vd[].hw_frames の面数）
     //   ★ デコード結果のRGBA面はもう持たない。
     //     NVDEC経路は hw_frames を、CPUデコード系は各派生クラスが持つ
-    //     YuvPlaneRing を GUIスレッドへ直接渡す（ゼロコピー）。
+    //     UploadRing を GUIスレッドへ直接渡す（ゼロコピー）。
     //
     //   ★ 段数は「GUIの先行許容(kMaxFramesInFlight=2)」×
     //     「1表示フレームあたりのデコード数」より大きくなければならない。

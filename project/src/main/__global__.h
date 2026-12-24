@@ -8,6 +8,7 @@
 #include <map>
 #include <cuda_runtime.h>
 #include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
+#include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
 #include <atomic>
 #include <memory>
 #include <chrono>
@@ -64,6 +65,13 @@ struct AppSettings
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";
     bool    decode_xfer_delta = true;
+    // 連番画像のフレームレート（FFmpeg の書き方: "24"・"24000/1001"。docs/DECODE_CORE.md 4.6）
+    QString seq_fps = "24";
+    // 連番の作業スレッド（展開・デコード）の本数（docs/DECODE_CORE.md 4.6）。指定しなければ自動（seqdecode::autoThreads）。
+    //   指定のときは P コア・E コアそれぞれの本数（P / E に分かれていない CPU は seq_threads_p が全体の本数で、E は使わない）
+    bool seq_threads_manual = false;
+    int  seq_threads_p = 0;
+    int  seq_threads_e = 0;
     bool histgram_flag  = false;
 
     // Playback
@@ -123,6 +131,8 @@ struct AppSettings
     int  seam_threshold = 8;
     int  seam_grid_color = 0;           // 0 水色 / 1 マゼンタ / 2 赤 / 3 緑 / 4 黄 / 5 白
     int  seam_highlight_color = 1;
+    // 透明な所の背景（画像の素材）: 0 透明度を見ない / 1 黒 / 2 白 / 3 市松模様（画面だけ。保存・書き出しは黒）。plane_layout.h の AlphaBg
+    int  alpha_bg = 3;
     // スポイト（表示専用）：表示する値 0 = 補正後、1 = 補正前、2 = 両方
     bool eyedropperEnabled = false;
     int  eyedropper_mode = 2;
@@ -205,6 +215,8 @@ struct EncodeSettings {
     //   "none" / "ans" / "bitcomp" / "cascaded"、差分（前処理）あり / なし。表示用 GPU だけで書き出すときは使わない
     QString xfer_codec = "ans";
     bool    xfer_delta = true;
+    // 待ち行列を短くして始める（VRAM が足りないとき。始めるたびに EncodeController::start が決める。保存しない）
+    bool    compact_ring = false;
 };
 
 // 実際に 10bit（P010）で書き出すか。save_encode と設定画面で同じ判定を使う
@@ -241,24 +253,30 @@ inline int nvenc_max_bframes(const QString& codec)
 
 // NVENC が掴みうる入力サーフェス数。
 //   B-frame 使用時はリオーダで増える。傾きが読めないので過大に見積もる。
-inline int nvenc_surface_estimate(int b_frames)
+//   compact: VRAM が足りないときの短い待ち行列（EncodeController::start が決める。B フレームなしのときだけ短くなる）。
+//   画質は同じ。NVENC に先に渡しておく枚数が減るだけ（FFmpeg の既定の下限 4 と同じ）
+inline int nvenc_async_depth(int b_frames, bool compact)
 {
-    const int fIP   = b_frames + 1;
-    const int async = (b_frames > 0) ? 1 : 4;
-    return (b_frames == 0) ? (async + fIP + 3) : (3 * fIP + 12);
+    return (b_frames > 0) ? 1 : compact ? 2 : 4;
+}
+inline int nvenc_surface_estimate(int b_frames, bool compact)
+{
+    const int fIP = b_frames + 1;
+    if (b_frames > 0) return 3 * fIP + 12;
+    return compact ? 4 : nvenc_async_depth(b_frames, false) + fIP + 3;
 }
 
-inline int encode_ring_size(int b_frames)
+inline int encode_ring_size(int b_frames, bool compact)
 {
-    return nvenc_surface_estimate(b_frames) + 4;
+    return nvenc_surface_estimate(b_frames, compact) + (b_frames == 0 && compact ? 2 : 4);
 }
 
-// プール全体の VRAM（MB）。ring + 4 は FFmpeg の hwframe 側の予備。
+// プール全体の VRAM（MB）。面はリングの分だけ（最初に全部取り出して使い回す。以前は予備を 4 面足していたが、使われていなかった）
 //   bytes_per_sample: NV12 は 1、P010（10bit 出力）は 2
 inline int encode_pool_mb(int tile_w, int tile_h, int ring, int tiles, int bytes_per_sample = 1)
 {
     if (tile_w <= 0 || tile_h <= 0 || tiles <= 0) return 0;
-    return (int)((double)tile_w * tile_h * 1.5 * bytes_per_sample * (ring + 4) * tiles / (1024.0 * 1024.0));
+    return (int)((double)tile_w * tile_h * 1.5 * bytes_per_sample * ring * tiles / (1024.0 * 1024.0));
 }
 
 // 書き込みを許可するクラス
@@ -330,6 +348,8 @@ struct DecodeInfo {
     bool yuv_full_range = false;
     bool color_guessed  = false;
     QString decode_mode="";
+    // 色でない EXR のレイヤー（深度・法線など）: 画面の黒と白にした値（同じ = 使っていない。seqdecode が最初のコマで決める）
+    double layer_lo = 0, layer_hi = 0;
     // タイルごとのデコード GPU（CUDA デバイス番号。nvgpudecode が開くときに決める。CPU デコードは空）
     std::vector<int> tile_gpu;
     // GPU 番号 → NVDEC の基数（このコーデックで使える数。取れない GPU は入れない）。性能 HUD の上限の目安用
@@ -403,27 +423,15 @@ private:
 //   どちらもデコード結果を直接指すゼロコピー。中間バッファは持たない。
 //
 //   SRC_NV12_TILE : NVDEC が出した NV12 タイル（nvgpudecode）
-//   SRC_YUV_PLANE : CPUデコードをGPUへ上げた YUV プレーン（cpudecode/avidecode）
+//   SRC_CPU_PLANES : 読み方（plane_layout）を付けたプレーン。CPU デコードを GPU へ上げたもの（cpudecode。YUV・RGB・GRAY）と、
+//                    NVDEC の出力のうち NV12 / P010 でないもの（nvgpudecode。4:2:2・4:4:4・12bit）
 //
 //   いずれも GUIスレッドが surface object でGLテクスチャへ直接書く。
 // ==============================================================
 enum VideoFrameSrc {
     SRC_NONE      = 0,   // 未設定（デコーダが埋め忘れている）
     SRC_NV12_TILE = 1,
-    SRC_YUV_PLANE = 2
-};
-
-// SRC_YUV_PLANE のときの画素フォーマット
-//   AVPixelFormat を直接持たせると GUI 側が ffmpeg に依存するので、
-//   必要な種類だけを自前の enum に落としている。
-enum YuvPlaneFormat {
-    YUVFMT_NONE = 0,
-    YUVFMT_YUV420P_8,
-    YUVFMT_YUV420P_10,
-    YUVFMT_YUV422P_8,
-    YUVFMT_YUV422P_10,
-    YUVFMT_UYVY422_8,    // packed。plane[0] のみ使用
-    YUVFMT_GBRP_10       // plane[0]=G, plane[1]=B, plane[2]=R
+    SRC_CPU_PLANES = 2
 };
 
 // 圧縮転送で届いた別 GPU のタイルの解凍を、使う側（engine の upload）が変換の直前に行う（docs/DECODE_CORE.md 8.5.3）。
@@ -458,11 +466,11 @@ struct VideoFrame {
     // 詰めたタイルの解凍がまだ（使う側が変換の前に run する。空なら解凍済み）。decode_ready はそれ以外（取り込み）の完了
     std::shared_ptr<PendingExpand> pending_expand;
 
-    // --- SRC_YUV_PLANE のとき使用 ---
-    //   CPUデコード結果をGPUへ上げただけのプレーンを直接指す（RGBA化しない）
+    // --- SRC_CPU_PLANES のとき使用 ---
+    //   CPUデコード結果をGPUへ上げただけのプレーン（か NVDEC の出力の面）を直接指す（RGBA化しない）
     //   有効期間はデコード側のプレーンリングが一周するまで
-    int      plane_format = YUVFMT_NONE;
-    int      plane_is_be  = 0;          // 10bit BE のときのみ 1
+    //   読み方（成分ごとのプレーン・位置・ビット数）は画素形式の表から作った plane_layout（cuda_kernels/plane_layout.h）
+    PlaneLayout plane_layout;
     uint8_t* d_plane    [3] = {};
     size_t   plane_pitch[3] = {};
 

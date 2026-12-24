@@ -1,4 +1,4 @@
-# D3D11 化の仕上げ: 環境を変えた確認
+# D3D11 化の仕上げ: 環境を変えた確認（済み 2026-12-08。記録）
 
 D3D11 化（2-1〜2-3）の後、環境や操作の条件を変えても同じように動くかを確かめる表。
 32K（3 段）に入る前に一通り通しておき、32K で何か壊れたときに「今の作りのせいか」を切り分けられるようにする。
@@ -8,14 +8,14 @@ D3D11 化（2-1〜2-3）の後、環境や操作の条件を変えても同じ�
 
 | 記号 | 見るところ | 合格 |
 |---|---|---|
-| L | 起動ログ（`RENDER_DEBUG=1` で起動。下の `[present]`・`[VideoEngine]` の行は診断のログなので、無しでは出ない） | `[present] 自前の表示: DXGI フリップ（…）D3D11: <GPU 名>（engine の CUDA と同じ GPU）` と出る。`[VideoEngine] 表示用の GPU: CUDA のデバイス N（…メインのモニターの GPU）`。`失敗` / `★` の行が無い（ただし `[nvgpudecode] primary_ctx 失敗: -129` と続く FFmpeg の 2 行は、今は毎回出る既知のもの。下の注） |
+| L | 起動ログ（`RENDER_DEBUG=1` で起動。下の `[present]`・`[VideoEngine]` の行は診断のログなので、無しでは出ない） | `[present] 自前の表示: DXGI フリップ（…）D3D11: <GPU 名>（engine の CUDA と同じ GPU）` と出る。`[VideoEngine] 表示用の GPU: CUDA のデバイス N（…メインのモニターの GPU）`。`失敗` / `★` の行が無い（ただし `[nvdec] primary_ctx 失敗: -129` と続く FFmpeg の 2 行は、今は毎回出る既知のもの。下の注） |
 | V | 見た目 | 映像に細い縦線・横線・帯が無い（パネルの開け閉め・ウィンドウの大きさを変えても）。ウィンドウの縁に白い帯が無い。タイル境界の表示（表示ツール）が絵の継ぎ目に合う |
 | H | 性能 HUD | 描画 fps が目標どおり（再生できる重さのファイルで）。vsync オンなら Skipped がほぼ増えない・Jitter が小さい。Display の時間が 1ms 未満 |
 | P | 一時停止 | 一時停止すると GPU 使用率が下がる（再生中と同じにならない）。一時停止中に画像処理を変えると、すぐ表示に反映される |
 | D | 動画情報の Process/Render Depth | 下の「10bit」の表の期待どおり |
 | S | `[size]` のログ | 全画面の出入り・ウィンドウの大きさ変更の後に `★食い違い` が残らない（出入りの途中に一瞬出るのは可） |
 
-注: `[nvgpudecode] primary_ctx 失敗: "Error number -129 occurred"` と FFmpeg の `Primary context already active with incompatible flags.`
+注: `[nvdec] primary_ctx 失敗: "Error number -129 occurred"` と FFmpeg の `Primary context already active with incompatible flags.`
 `Using current CUDA context.` は、FFmpeg に CUDA のコンテキストを渡す 1 つ目のやり方が毎回断られて、2 つ目（今のコンテキストを使う）で
 つながったという意味で、デコードは同じコンテキストで正しく動いている。FFmpeg の `The "surfaces" option is deprecated` も動きには影響しない。
 

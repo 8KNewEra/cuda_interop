@@ -1,4 +1,5 @@
 #include "src/info/logfile_control.h"
+#include <algorithm>
 
 logfile_control::logfile_control(){
     load_inifile();
@@ -24,6 +25,10 @@ void logfile_control::load_inifile()
     g_AppSettings.perf_hud = settings.value("Info/perf_hud", g_AppSettings.perf_hud).toBool();
     g_AppSettings.decode_xfer_codec = settings.value("Decode/xfer_codec", g_AppSettings.decode_xfer_codec).toString();
     g_AppSettings.decode_xfer_delta = settings.value("Decode/xfer_delta", g_AppSettings.decode_xfer_delta).toBool();
+    g_AppSettings.seq_fps = settings.value("Decode/seq_fps", g_AppSettings.seq_fps).toString();
+    g_AppSettings.seq_threads_manual = settings.value("Decode/seq_threads_manual", g_AppSettings.seq_threads_manual).toBool();
+    g_AppSettings.seq_threads_p = qBound(0, settings.value("Decode/seq_threads_p", g_AppSettings.seq_threads_p).toInt(), 64);
+    g_AppSettings.seq_threads_e = qBound(0, settings.value("Decode/seq_threads_e", g_AppSettings.seq_threads_e).toInt(), 64);
     g_AppSettings.histgram_flag = settings.value("Info/histgram_flag", g_AppSettings.histgram_flag).toBool();
     g_AppSettings.video_speed_ratio = settings.value("Playback/video_speed_ratio", g_AppSettings.video_speed_ratio).toDouble();
     g_AppSettings.audio_volume = settings.value("Playback/audio_volume", g_AppSettings.audio_volume).toInt();
@@ -50,6 +55,7 @@ void logfile_control::load_inifile()
     g_AppSettings.seam_highlight = settings.value("Filter/seam_highlight", g_AppSettings.seam_highlight).toBool();
     g_AppSettings.seam_threshold = settings.value("Filter/seam_threshold", g_AppSettings.seam_threshold).toInt();
     g_AppSettings.seam_grid_color = settings.value("Filter/seam_grid_color", g_AppSettings.seam_grid_color).toInt();
+    g_AppSettings.alpha_bg = std::clamp(settings.value("Filter/alpha_bg", g_AppSettings.alpha_bg).toInt(), 0, 3);
     g_AppSettings.seam_highlight_color = settings.value("Filter/seam_highlight_color", g_AppSettings.seam_highlight_color).toInt();
     g_AppSettings.compareEnabled = settings.value("Filter/compareEnabled", g_AppSettings.compareEnabled).toBool();
     g_AppSettings.compare_dir = settings.value("Filter/compare_dir", g_AppSettings.compare_dir).toInt();
@@ -172,6 +178,11 @@ void logfile_control::save_inifile(){
     settings.setValue("Info/perf_hud", g_AppSettings.perf_hud);
     settings.setValue("Decode/xfer_codec", g_AppSettings.decode_xfer_codec);
     settings.setValue("Decode/xfer_delta", g_AppSettings.decode_xfer_delta);
+    settings.setValue("Decode/seq_fps", g_AppSettings.seq_fps);
+    settings.remove("Decode/seq_threads");   // 2026-12-21 の途中の版の項目（P / E に分けた）
+    settings.setValue("Decode/seq_threads_manual", g_AppSettings.seq_threads_manual);
+    settings.setValue("Decode/seq_threads_p", g_AppSettings.seq_threads_p);
+    settings.setValue("Decode/seq_threads_e", g_AppSettings.seq_threads_e);
     settings.setValue("Info/histgram_flag", g_AppSettings.histgram_flag);
     settings.setValue("Playback/video_speed_ratio", g_AppSettings.video_speed_ratio);
     settings.setValue("Playback/audio_volume", g_AppSettings.audio_volume);
@@ -198,6 +209,7 @@ void logfile_control::save_inifile(){
     settings.setValue("Filter/seam_highlight", g_AppSettings.seam_highlight);
     settings.setValue("Filter/seam_threshold", g_AppSettings.seam_threshold);
     settings.setValue("Filter/seam_grid_color", g_AppSettings.seam_grid_color);
+    settings.setValue("Filter/alpha_bg", g_AppSettings.alpha_bg);
     settings.setValue("Filter/seam_highlight_color", g_AppSettings.seam_highlight_color);
     settings.setValue("Filter/compareEnabled", g_AppSettings.compareEnabled);
     settings.setValue("Filter/compare_dir", g_AppSettings.compare_dir);

@@ -84,6 +84,14 @@ Page {
     //   （F11 / Esc / Space / Ctrl+Shift+P が効かなかった。2026-11-29）。WindowShortcut は見える窓に置き換えて、その窓が
     //   アクティブかで決める
     Shortcut { sequence: "Space"; enabled: win.canOperate && player.fileOpen; onActivated: player.togglePlay() }
+    // 1 枚の画像: 前後の画像へ（開いている途中の分は player がためておく）
+    Shortcut { sequence: "Left";  enabled: !win.modalOpen && player.stillImage && !player.encoding; onActivated: player.openNeighbor(-1) }
+    Shortcut { sequence: "Right"; enabled: !win.modalOpen && player.stillImage && !player.encoding; onActivated: player.openNeighbor(1) }
+    // 向き（TurnChip）
+    Shortcut { sequence: "R";       enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("right") }
+    Shortcut { sequence: "Shift+R"; enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("left") }
+    Shortcut { sequence: "H";       enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("mirrorH") }
+    Shortcut { sequence: "V";       enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("mirrorV") }
     Shortcut { sequence: "F11";   enabled: win.canOperate; onActivated: win.toggleFullscreenVideo() }
     Shortcut {
         sequence: "Esc"
@@ -230,7 +238,7 @@ Page {
                         Action { property string hint: "Ctrl+O"; text: "ファイルを開く…"; enabled: player.ready && !win.busy; onTriggered: player.openFileDialog() }
                         Action {
                             text: "ファイルを保存…"
-                            enabled: player.fileOpen && player.controlsEnabled && !player.encoding
+                            enabled: player.fileOpen && player.controlsEnabled && !player.encoding && !player.stillImage
                             onTriggered: player.openEncodeSettings()
                         }
                         Action { text: "ファイルを閉じる"; enabled: player.fileOpen; onTriggered: player.closeFile() }
@@ -257,7 +265,7 @@ Page {
                         spacing: 2
                         Repeater {
                             model: [
-                                { label: "動画情報",     key: "infoVisible", paths: ["M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z", "M12 11v6M12 7.5v.5"] },
+                                { label: player.stillImage ? "画像情報" : "動画情報", key: "infoVisible", paths: ["M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z", "M12 11v6M12 7.5v.5"] },
                                 { label: "ヒストグラム", key: "histVisible", paths: ["M4 20h16M7 20v-6M11 20V8M15 20v-9M19 20v-4"] },
                                 { label: "性能",         key: "perfVisible", paths: ["M4 18a8 8 0 1 1 16 0", "M12 18l4-5"] }
                             ]
@@ -297,7 +305,7 @@ Page {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideMiddle
-                    text: player.fileOpen ? (player.videoInfo.fileName || "") : "動画ファイルをドロップするか、［ファイル］メニューから開いてください"
+                    text: player.fileOpen || player.opening ? (player.videoInfo.fileName || "") : "動画・画像ファイルをドロップするか、［ファイル］メニューから開いてください"
                     color: Theme.muted; font.pixelSize: 13
                 }
 
@@ -317,7 +325,7 @@ Page {
                     primary: true
                     text: "ファイルを保存"
                     paths: ["M12 4v11", "M7 10l5 5 5-5", "M5 20h14"]
-                    enabled: player.fileOpen && player.controlsEnabled && !player.encoding
+                    enabled: player.fileOpen && player.controlsEnabled && !player.encoding && !player.stillImage
                     tip: "エンコード設定を開きます"
                     onClicked: player.openEncodeSettings()
                 }
@@ -374,12 +382,13 @@ Page {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: player.fileOpen ? "読み込み中…" : (player.ready ? "動画ファイルをここへドロップ" : "GPU を初期化しています…")
+                        text: player.fileOpen || player.opening ? "読み込み中…" : (player.ready ? "動画・画像ファイルをここへドロップ" : "GPU を初期化しています…")
                         color: "#8A919B"; font.pixelSize: 15; font.weight: Font.Medium
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: "mp4 / mkv / mov / avi"
+                        visible: !player.fileOpen && !player.opening
+                        text: "mp4 / mkv / mov / avi　·　png / jpg / tiff / exr / dpx"
                         color: Theme.faint; font.pixelSize: 12
                     }
                 }
@@ -387,7 +396,7 @@ Page {
                 DropArea {
                     anchors.fill: parent
                     onEntered: (drag) => { drag.accepted = win.canOperate && drag.hasUrls && player.isSupportedFile(drag.urls[0]) }
-                    onDropped: (drop) => { if (drop.hasUrls) player.openFile(drop.urls[0]) }
+                    onDropped: (drop) => { if (drop.hasUrls) { drop.accept(Qt.CopyAction); player.openFile(drop.urls[0]) } }
                 }
 
                 InfoPanel {
@@ -404,6 +413,7 @@ Page {
                     frameNo: player.frameNo
                     speed: player.speed
                     playing: player.renderActive
+                    still: player.stillImage
                 }
 
                 // 性能 HUD（左下。全画面中も出す。エンコード中は後ろが止まるので出さない）
@@ -485,7 +495,7 @@ Page {
                             opacity: 0.85
                         }
                     }
-                    Repeater {          // タイル番号（左上。デコード順＝左上から行ごと）
+                    Repeater {          // タイル番号（左上。デコード順＝元の向きの左上から行ごと）
                         model: tileGrid.visible ? tileGrid.cols * tileGrid.rows : 0
                         delegate: Rectangle {
                             required property int index
@@ -499,7 +509,7 @@ Page {
                                      && tileGrid.sy((Math.floor(index / tileGrid.cols) + 1) / tileGrid.rows) > tileGrid.vr.y
                             width: tileLbl.implicitWidth + 12; height: 20; radius: 4
                             color: Qt.rgba(0, 0, 0, 0.6)
-                            Text { id: tileLbl; anchors.centerIn: parent; text: "Tile " + parent.index; color: tileGrid.lineColor; font.family: Theme.mono; font.pixelSize: 11 }
+                            Text { id: tileLbl; anchors.centerIn: parent; text: "Tile " + (player.videoInfo.tileNumbers?.[parent.index] ?? parent.index); color: tileGrid.lineColor; font.family: Theme.mono; font.pixelSize: 11 }
                         }
                     }
                 }
@@ -700,6 +710,50 @@ Page {
                             visible: after ? cmpLabels.cut + 8 + (cmpLabels.horiz ? width : height) <= cmpLabels.hi
                                            : cmpLabels.cut - 8 - (cmpLabels.horiz ? width : height) >= cmpLabels.lo
                             Text { id: chipText; anchors.centerIn: parent; text: parent.after ? "補正後" : "補正前"; color: Theme.text2; font.family: Theme.font; font.pixelSize: 11 }
+                        }
+                    }
+                }
+
+                // 連番として開いた知らせ（自動の判定のときだけ。数秒で消える。マウスを載せている間は消えない）
+                Rectangle {
+                    id: seqNotice
+                    z: 5
+                    property bool shown: false
+                    property string message: ""
+                    visible: shown && player.sequenceOpen && !player.encoding
+                    anchors.top: parent.top
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.topMargin: 16
+                    width: noticeRow.implicitWidth + 28
+                    height: 50
+                    radius: 12
+                    color: Theme.panel2
+                    border.color: Theme.dashed
+                    Connections {
+                        target: player
+                        function onSequenceNotice(name, images) {
+                            seqNotice.message = "連番として開きました（" + name + "・" + images + " 枚）"
+                            seqNotice.shown = true
+                            noticeTimer.restart()
+                        }
+                        function onStateChanged() { if (!player.sequenceOpen) seqNotice.shown = false }
+                    }
+                    HoverHandler { id: noticeHover; onHoveredChanged: if (!hovered && seqNotice.shown) noticeTimer.restart() }
+                    Timer { id: noticeTimer; interval: 6000; onTriggered: if (!noticeHover.hovered) seqNotice.shown = false }
+                    Row {
+                        id: noticeRow
+                        anchors.centerIn: parent
+                        spacing: 14
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: seqNotice.message
+                            color: Theme.text; font.family: Theme.font; font.pixelSize: 13
+                        }
+                        ChipButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            enabled: win.canOperate
+                            text: "この 1 枚だけ開く"
+                            onClicked: player.openAsStill(true)
                         }
                     }
                 }

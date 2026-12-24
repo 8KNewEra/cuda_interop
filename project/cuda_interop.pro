@@ -5,7 +5,7 @@ message("OUT_PWD  = $$OUT_PWD")
 QT += core gui widgets          # widgets: QApplication・QMessageBox
 win32: LIBS += -lpdh      # GPU の 3D 使用率（info_thread）
 win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp・d3d11framesync.cpp・displaytexture.cpp）
-win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine.cpp の表示の計測。DwmGetCompositionTimingInfo）
+win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine_present.cpp の表示の計測。DwmGetCompositionTimingInfo）
 
 # ---- 外部ライブラリ（すべて 3rdparty/ に同梱）----
 #   3rdparty/NVIDIAGPUComputingToolkit/CUDA/v13.0 : CUDA Toolkit（nvcc・cudart・NPP・NVML）
@@ -19,7 +19,7 @@ THIRDPARTY_DIR = $$PWD/3rdparty
 !exists($$THIRDPARTY_DIR/ffmpeg/include/libavcodec/avcodec.h): warning("FFmpeg が見つかりません: $$THIRDPARTY_DIR/ffmpeg")
 !exists($$THIRDPARTY_DIR/gpuimg/include): warning("gpuimg が見つかりません: $$THIRDPARTY_DIR/gpuimg")
 
-# nvCOMP（NVIDIA nvCOMP SDK 6.0）。マルチ GPU デコードの圧縮転送（試験的。src/videoprocess/xfer_codec.*）
+# nvCOMP（NVIDIA nvCOMP SDK 6.0）。マルチ GPU デコードの圧縮転送（試験的。src/videoprocess/common/xfer_codec.*）
 #   実行時は bin/nvcomp64_6.dll（下の DEPLOY_DLLS で exe の横へコピー）。ライセンスは 3rdparty/nvcomp/LICENSE.txt
 INCLUDEPATH += $$THIRDPARTY_DIR/nvcomp/include
 win32: LIBS += -L$$THIRDPARTY_DIR/nvcomp/lib -lnvcomp
@@ -47,12 +47,25 @@ INCLUDEPATH += $$PWD/src
 INCLUDEPATH += $$PWD/src/videoprocess
 
 SOURCES += \
-    $$PWD/src/videoprocess/avidecode.cpp \
-    $$PWD/src/videoprocess/cpudecode.cpp \
-    $$PWD/src/videoprocess/nvgpudecode.cpp \
     $$PWD/src/videoprocess/decode_thread.cpp \
     $$PWD/src/videoprocess/audio_decode.cpp \
-    $$PWD/src/videoprocess/save_encode.cpp \
+    $$PWD/src/videoprocess/cpu/cpudecode.cpp \
+    $$PWD/src/videoprocess/cpu/pinned_frames.cpp \
+    $$PWD/src/videoprocess/cpu/pixfmt_layout.cpp \
+    $$PWD/src/videoprocess/nvgpu/nvgpudecode.cpp \
+    $$PWD/src/videoprocess/nvgpu/nvgpudecode_remote.cpp \
+    $$PWD/src/videoprocess/nvgpu/nvgpudecode_tiles.cpp \
+    $$PWD/src/videoprocess/nvgpu/nvgpudecode_seek.cpp \
+    $$PWD/src/videoprocess/nvgpu/nvdec_probe.cpp \
+    $$PWD/src/videoprocess/seq/seqdecode.cpp \
+    $$PWD/src/videoprocess/seq/seq_prefetch.cpp \
+    $$PWD/src/videoprocess/seq/image_files.cpp \
+    $$PWD/src/videoprocess/seq/cpu_cores.cpp \
+    $$PWD/src/videoprocess/encode/save_encode.cpp \
+    $$PWD/src/videoprocess/encode/save_encode_audio.cpp \
+    $$PWD/src/videoprocess/encode/save_encode_transfer.cpp \
+    $$PWD/src/videoprocess/encode/save_encode_worker.cpp \
+    $$PWD/src/videoprocess/common/xfer_codec.cpp \
     $$PWD/src/info/info_thread.cpp \
     $$PWD/src/info/logfile_control.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess.cpp \
@@ -66,47 +79,64 @@ SOURCES += \
     $$PWD/src/main/main.cpp \
     $$PWD/src/main/ffmpeglog.cpp \
     $$PWD/src/main/driverprofile.cpp \
-    $$PWD/src/qmlui/videoengine.cpp \
-    $$PWD/src/qmlui/videoengine_ring.cpp \
-    $$PWD/src/qmlui/videoengine_display.cpp \
-    $$PWD/src/qmlui/videoengine_screenshot.cpp \
-    $$PWD/src/qmlui/videoitem.cpp \
-    $$PWD/src/qmlui/displayprobe.cpp \
-    $$PWD/src/qmlui/perfmeter.cpp \
-    $$PWD/src/qmlui/decodesettings.cpp \
-    $$PWD/src/videoprocess/xfer_codec.cpp \
-    $$PWD/src/qmlui/playercontroller.cpp \
-    $$PWD/src/qmlui/playercontroller_vram.cpp \
-    $$PWD/src/qmlui/windowchrome.cpp \
-    $$PWD/src/qmlui/encodecontroller.cpp \
-    $$PWD/src/qmlui/screenshotsettings.cpp \
-    $$PWD/src/qmlui/filterkernel.cpp \
-    $$PWD/src/qmlui/tonecurve.cpp \
+    $$PWD/src/main/startupfile.cpp \
+    $$PWD/src/main/openrequest.cpp \
+    $$PWD/src/qmlui/player/playercontroller.cpp \
+    $$PWD/src/qmlui/player/playercontroller_open.cpp \
+    $$PWD/src/qmlui/player/playercontroller_present.cpp \
+    $$PWD/src/qmlui/player/playercontroller_playback.cpp \
+    $$PWD/src/qmlui/player/playercontroller_info.cpp \
+    $$PWD/src/qmlui/player/playercontroller_settings.cpp \
+    $$PWD/src/qmlui/player/playercontroller_encode.cpp \
+    $$PWD/src/qmlui/player/playercontroller_vram.cpp \
     $$PWD/src/qmlui/mediaprobe.cpp \
-    $$PWD/src/qmlui/sparklineitem.cpp \
-    $$PWD/src/qmlui/vblankclock.cpp \
-    $$PWD/src/qmlui/vblankmeasure.cpp \
-    $$PWD/src/qmlui/presenthost.cpp \
-    $$PWD/src/qmlui/dxgiswapchain.cpp \
-    $$PWD/src/qmlui/presenttimeline.cpp \
-    $$PWD/src/qmlui/presenttrace.cpp \
-    $$PWD/src/qmlui/d3d11framesync.cpp \
-    $$PWD/src/qmlui/displaytexture.cpp \
-    $$PWD/src/qmlui/guiactivity.cpp \
-    $$PWD/src/qmlui/guistallwatch.cpp \
-    $$PWD/src/qmlui/gpumemlog.cpp \
-    $$PWD/src/qmlui/gpufault.cpp \
-    $$PWD/src/qmlui/quickinputforwarder.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
+    $$PWD/src/qmlui/engine/videoengine.cpp \
+    $$PWD/src/qmlui/engine/videoengine_present.cpp \
+    $$PWD/src/qmlui/engine/videoengine_ring.cpp \
+    $$PWD/src/qmlui/engine/videoengine_display.cpp \
+    $$PWD/src/qmlui/engine/videoengine_screenshot.cpp \
+    $$PWD/src/qmlui/engine/videoitem.cpp \
+    $$PWD/src/qmlui/engine/displaytexture.cpp \
+    $$PWD/src/qmlui/present/windowchrome.cpp \
+    $$PWD/src/qmlui/present/vblankclock.cpp \
+    $$PWD/src/qmlui/present/vblankmeasure.cpp \
+    $$PWD/src/qmlui/present/presenthost.cpp \
+    $$PWD/src/qmlui/present/dxgiswapchain.cpp \
+    $$PWD/src/qmlui/present/presenttimeline.cpp \
+    $$PWD/src/qmlui/present/d3d11framesync.cpp \
+    $$PWD/src/qmlui/present/quickinputforwarder.cpp \
+    $$PWD/src/qmlui/settings/decodesettings.cpp \
+    $$PWD/src/qmlui/settings/encodecontroller.cpp \
+    $$PWD/src/qmlui/settings/screenshotsettings.cpp \
+    $$PWD/src/qmlui/settings/filterkernel.cpp \
+    $$PWD/src/qmlui/settings/tonecurve.cpp \
+    $$PWD/src/qmlui/diag/displayprobe.cpp \
+    $$PWD/src/qmlui/diag/perfmeter.cpp \
+    $$PWD/src/qmlui/diag/sparklineitem.cpp \
+    $$PWD/src/qmlui/diag/presenttrace.cpp \
+    $$PWD/src/qmlui/diag/guiactivity.cpp \
+    $$PWD/src/qmlui/diag/guistallwatch.cpp \
+    $$PWD/src/qmlui/diag/gpumemlog.cpp \
+    $$PWD/src/qmlui/diag/gpufault.cpp \
 
 HEADERS += \
-    $$PWD/src/videoprocess/avidecode.h \
-    $$PWD/src/videoprocess/cpudecode.h \
     $$PWD/src/videoprocess/decode_thread.h \
     $$PWD/src/videoprocess/audio_decode.h \
-    $$PWD/src/videoprocess/nvgpudecode.h \
-    $$PWD/src/videoprocess/yuv_plane_ring.h \
-    $$PWD/src/videoprocess/save_encode.h \
+    $$PWD/src/videoprocess/cpu/cpudecode.h \
+    $$PWD/src/videoprocess/cpu/upload_ring.h \
+    $$PWD/src/videoprocess/cpu/pinned_frames.h \
+    $$PWD/src/videoprocess/cpu/pixfmt_layout.h \
+    $$PWD/src/videoprocess/nvgpu/nvgpudecode.h \
+    $$PWD/src/videoprocess/nvgpu/nvdec_probe.h \
+    $$PWD/src/videoprocess/nvgpu/decode_gpu_map.h \
+    $$PWD/src/videoprocess/seq/seqdecode.h \
+    $$PWD/src/videoprocess/seq/seq_prefetch.h \
+    $$PWD/src/videoprocess/seq/image_files.h \
+    $$PWD/src/videoprocess/seq/cpu_cores.h \
+    $$PWD/src/videoprocess/encode/save_encode.h \
+    $$PWD/src/videoprocess/encode/save_encode_common.h \
+    $$PWD/src/videoprocess/common/xfer_codec.h \
     $$PWD/src/info/info_thread.h \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
@@ -121,36 +151,36 @@ HEADERS += \
     $$PWD/src/main/ffmpeglog.h \
     $$PWD/src/main/vrampolicy.h \
     $$PWD/src/main/driverprofile.h \
-    $$PWD/src/qmlui/videoengine.h \
-    $$PWD/src/qmlui/recentsamples.h \
-    $$PWD/src/qmlui/videoitem.h \
-    $$PWD/src/qmlui/displayprobe.h \
-    $$PWD/src/qmlui/perfmeter.h \
-    $$PWD/src/qmlui/decodesettings.h \
-    $$PWD/src/videoprocess/xfer_codec.h \
-    $$PWD/src/videoprocess/decode_gpu_map.h \
-    $$PWD/src/qmlui/playercontroller.h \
-    $$PWD/src/qmlui/windowchrome.h \
-    $$PWD/src/qmlui/encodecontroller.h \
-    $$PWD/src/qmlui/screenshotsettings.h \
-    $$PWD/src/qmlui/filterkernel.h \
-    $$PWD/src/qmlui/tonecurve.h \
+    $$PWD/src/main/startupfile.h \
+    $$PWD/src/main/openrequest.h \
+    $$PWD/src/qmlui/player/playercontroller.h \
     $$PWD/src/qmlui/mediaprobe.h \
-    $$PWD/src/qmlui/sparklineitem.h \
-    $$PWD/src/qmlui/vblankclock.h \
-    $$PWD/src/qmlui/vblankmeasure.h \
-    $$PWD/src/qmlui/presenthost.h \
-    $$PWD/src/qmlui/dxgiswapchain.h \
-    $$PWD/src/qmlui/presenttimeline.h \
-    $$PWD/src/qmlui/presenttrace.h \
-    $$PWD/src/qmlui/d3d11framesync.h \
-    $$PWD/src/qmlui/displaytexture.h \
-    $$PWD/src/qmlui/guiactivity.h \
-    $$PWD/src/qmlui/guistallwatch.h \
-    $$PWD/src/qmlui/gpumemlog.h \
-    $$PWD/src/qmlui/gpufault.h \
-    $$PWD/src/qmlui/quickinputforwarder.h \
-    $$PWD/src/qmlui/qmlapp.h
+    $$PWD/src/qmlui/qmlapp.h \
+    $$PWD/src/qmlui/engine/videoengine.h \
+    $$PWD/src/qmlui/engine/videoitem.h \
+    $$PWD/src/qmlui/engine/displaytexture.h \
+    $$PWD/src/qmlui/present/windowchrome.h \
+    $$PWD/src/qmlui/present/vblankclock.h \
+    $$PWD/src/qmlui/present/vblankmeasure.h \
+    $$PWD/src/qmlui/present/presenthost.h \
+    $$PWD/src/qmlui/present/dxgiswapchain.h \
+    $$PWD/src/qmlui/present/presenttimeline.h \
+    $$PWD/src/qmlui/present/d3d11framesync.h \
+    $$PWD/src/qmlui/present/quickinputforwarder.h \
+    $$PWD/src/qmlui/settings/decodesettings.h \
+    $$PWD/src/qmlui/settings/encodecontroller.h \
+    $$PWD/src/qmlui/settings/screenshotsettings.h \
+    $$PWD/src/qmlui/settings/filterkernel.h \
+    $$PWD/src/qmlui/settings/tonecurve.h \
+    $$PWD/src/qmlui/diag/recentsamples.h \
+    $$PWD/src/qmlui/diag/displayprobe.h \
+    $$PWD/src/qmlui/diag/perfmeter.h \
+    $$PWD/src/qmlui/diag/sparklineitem.h \
+    $$PWD/src/qmlui/diag/presenttrace.h \
+    $$PWD/src/qmlui/diag/guiactivity.h \
+    $$PWD/src/qmlui/diag/guistallwatch.h \
+    $$PWD/src/qmlui/diag/gpumemlog.h \
+    $$PWD/src/qmlui/diag/gpufault.h
 
 # UI の QML
 RESOURCES += \
@@ -188,15 +218,18 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #     ファイル名の 8bit / 10bit は処理経路（全解像度の画像の形式）を表す
 #       8bit 経路  = RGBA8（8bit 素材）
 #       10bit 経路 = RGBA16（10bit 以上の素材。VideoEngine が自動で切り替え）
-#       decode_8bit.cu     : デコード結果（NV12 / YUV / RGB。入力は 8bit / 10bit）→ RGBA8
+#       decode_8bit.cu     : NVDEC の NV12 → RGBA8
 #       encode_8bit.cu     : RGBA8 → NV12（エンコード入力）
 #       histogram_8bit.cu  : RGBA8 からヒストグラム
-#       decode_10bit.cu    : P010（NVDEC）/ 10bit プレーン（CPU デコード）→ RGBA16
+#       decode_10bit.cu    : NVDEC の P010 → RGBA16
+#       decode_cpu.cu      : CPU デコードのプレーン（画素形式は plane_layout.h の表で読む）→ RGBA8 / RGBA16
 #       encode_10bit.cu    : RGBA16 → NV12 / P010（エンコード入力）/ RGBA8（画像保存）
 #       histogram_10bit.cu : RGBA16 からヒストグラム（1024 段。集計先の構造体は histogram_10bit.h）
 #       tiles_10bit.h      : 10bit 経路のカーネルへ渡すタイルの構造体（cuda_imageprocess.cpp と共用）
 #       tile_layout.h      : タイルの本数の上限（16）と本数 → 列 × 行（デコード・変換・書き出し・UI で共用）
 #       split_image.h      : 1 辺 16384 を超える全解像度の画像を面（2×2 まで）に分けて読み書きする（SplitSurf / SplitTex）
+#       plane_layout.h     : CPU デコードのプレーンの読み方と 1 画素の変換（decode_cpu.cu とホストで共用）
+#       orientation.h      : 画像の向き（回転・反転）。表示の位置 → 元画像の位置（display_view.cu・画像保存・画面の座標・書き出しの印で共用）
 #       decode_rows.cuh    : NVDEC のタイル → RGBA の行ごとの共通部（decode_8bit / decode_10bit。デコードの本線）
 #       encode_rows.cuh    : RGBA → NV12 / P010 のタイルの行ごとの共通部（encode_8bit / encode_10bit。エンコードの本線）
 #       xfer_compress.cu   : マルチ GPU の圧縮転送（差分・詰め直し・圧縮チャンクの受け渡し。xfer_codec.cpp から）
@@ -216,6 +249,7 @@ CUDA_SOURCES = \
     $$PWD/cuda_kernels/encode_8bit.cu \
     $$PWD/cuda_kernels/histogram_8bit.cu \
     $$PWD/cuda_kernels/decode_10bit.cu \
+    $$PWD/cuda_kernels/decode_cpu.cu \
     $$PWD/cuda_kernels/encode_10bit.cu \
     $$PWD/cuda_kernels/histogram_10bit.cu \
     $$PWD/cuda_kernels/xfer_compress.cu \

@@ -28,6 +28,15 @@ Makefile
 *.opensdf
 *.sdf
 *.ipch
+*.mp4
+*.mkv
+*.mov
+*.png
+*.jpg
+*.exr
+*.dpx
+*.tiff
+*.bmp
 
 # ---- CUDA / OpenCV / FFmpeg / DirectStorage (外部ライブラリ) ----
 OpenCV_withCUDA/
@@ -39,6 +48,7 @@ RIFE/
 engines/
 gpuimg/
 3rdparty/
+Claude outputs/
 
 # ---- Logs / Temp ----
 *.log

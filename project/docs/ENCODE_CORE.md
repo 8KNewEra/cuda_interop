@@ -74,12 +74,12 @@ classDiagram
 
 | ファイル | 役割 |
 |---|---|
-| `src/qmlui/encodecontroller.*` / `qml/EncodePanel.qml` | 設定画面。タイル分割の可否、GPU の重みとタイルの割り振り、転送の圧縮 |
-| `src/qmlui/playercontroller.cpp` | `openEncodeSettings` / `start_encode`（範囲の先頭へシーク → 自己駆動のデコード → 進捗） |
-| `src/qmlui/videoengine.cpp` | `encode_mode`（`save_encode` の生成・破棄）、`encodeFrame`（全解像度の処理後の texture object と処理の終わりの印を渡す） |
-| `src/videoprocess/save_encode.*` | エンコーダ本体（初期化・変換・転送・ワーカー・音声・mux） |
+| `src/qmlui/settings/encodecontroller.*` / `qml/panels/EncodePanel.qml` | 設定画面。タイル分割の可否、GPU の重みとタイルの割り振り、転送の圧縮 |
+| `src/qmlui/player/playercontroller_encode.cpp` | `openEncodeSettings` / `start_encode`（範囲の先頭へシーク → 自己駆動のデコード → 進捗） |
+| `src/qmlui/engine/videoengine.cpp` | `encode_mode`（`save_encode` の生成・破棄）、`encodeFrame`（全解像度の処理後の texture object と処理の終わりの印を渡す） |
+| `src/videoprocess/encode/save_encode.*` | エンコーダ本体。クラスは 1 つで、`save_encode.cpp` = 生成・初期化・1 フレームの変換・解放、`_transfer` = 別 GPU への転送（6 節）、`_worker` = NVENC のスレッドと枠の空き待ち（7 節）、`_audio` = 音声（8 節）、`_common.h` = エラーの文言などの共有の部品 |
 | `cuda_kernels/encode_rows.cuh` / `encode_8bit.cu` / `encode_10bit.cu` | 変換カーネル（5 節） |
-| `src/videoprocess/xfer_codec.*` / `cuda_kernels/xfer_compress.cu` | 圧縮転送（デコードと共用） |
+| `src/videoprocess/common/xfer_codec.*` / `cuda_kernels/xfer_compress.cu` | 圧縮転送（デコードと共用） |
 | `src/main/__global__.h` | `EncodeSettings`、`encode_out_10bit`、`nvenc_surface_estimate` / `encode_ring_size`、`codec_max_bitrate` |
 | `src/info/logfile_control.cpp` | ini（`Encodesetting/*`）の読み書き |
 
@@ -122,10 +122,12 @@ sequenceDiagram
   始めない理由は `EncodeController::refuseStart` で設定画面の状態欄に出す。1 タイルの大きさ（`tileW` / `tileH`）とリングの段数（`encodeRing`）は
   VRAM の表示（`vramInfo`）と見積もり（`vramShortage`）で同じ関数を使う。
   VRAM も GPU ごとに見積もって空き（NVML。0.5 GB は残す）と比べ、足りない GPU があれば開始しない（`EncodeController::vramShortage`。
-  数えるのはタイルのプール ring + 4 面、NVENC の中の分 1 本あたり 10 面、エンコーダを置く GPU ごとの決まった分 1.6 GB、
+  数えるのはタイルのプール ring 面、NVENC の中の分 1 本あたり 10 面、エンコーダを置く GPU ごとの決まった分 1.6 GB、
   別 GPU へ送るタイルの XferCodec（表示用 GPU に ≒ 5 面・受け取る GPU に ≒ 2 面）か圧縮なしの中継 ring 面。
   NVENC・決まった分・5 面は 32K・16 タイル・av1_nvenc p1 の実測 4 つ（別 GPU 3 本・5 本、表示用 GPU 5 本 + 送る 11 本・1 本 + 送る 15 本）に合わせた。
   式の根拠は `vramShortage` のコメント）。
+  足りなければ、B フレームなしのときは待ち行列を短くして（`compact_ring`: async 4 → 2・surfaces 8 → 4・ring 12 → 6）もう一度見積もり、入ればそれで始める。
+  画質は変わらない。16384×12288 の 4 タイル（1 面 75.5MB）で 9.4 → 6.4GB（2026-12-23）。プールの予備 4 面は使われていなかったのでやめた。
   全体の 1 割を残す形は、余裕のある GPU まで断ったのでやめた（残しは 0.5 GB）。
   NVENC の分を数えなかったときは、表示用 GPU に 5 タイルで 34.23 / 34.4 GB まで埋まり、Windows がメモリを追い出して
   エンコード中に GUI が数秒ずつ止まり、終わった後の再生も遅いままだった（2026-12-09）。見積もりは `[encode] VRAM:`、準備の後の実際は `[mem] エンコードの準備の後:` に出るので、ずれたら式を直す。
@@ -190,6 +192,10 @@ sequenceDiagram
   - 他のアプリ（OBS・ブラウザ等）もこの 8 本を使うので、開始時にエンコーダを開けないことはある（ENOMEM →「VRAM 不足か同時使用数の上限」）。
 - タイルの並びは左上から行ごと（デコードと同じ）。1 ファイルに映像ストリームを並べるか、タイルごとに別ファイル（`separate_files`。
   `out.mp4` → `out.tile0.mp4` …、音声はタイル 0 だけ）。書き出したタイル分割のファイルはこのアプリの NVDEC 経路でそのまま開ける。
+
+- **向き（回転・反転）**: 絵は元の向きのまま書き、見えている向きを表示行列（`AV_PKT_DATA_DISPLAYMATRIX`。mp4 / mov / mkv とも書ける）で付ける。
+  再生する側が回す（ほとんどのプレーヤーとこのアプリ。見ないソフトでは横倒しに見える）。絵を回さないのは、幅と高さが入れ替わると
+  タイルの分け方と NVENC の幅の上限に影響するため。
 
 ## 5. 1 フレームの流れ（save_encode::encode_video）
 
@@ -320,3 +326,12 @@ GPU ごとの重みは ini の GPU グループ（`tile_weight`）。
 - 10bit（P010）も圧縮転送を通して 10bit の段が残ることを確認済み（ramp10 系のテスト素材）。
 - 奇数サイズ（1365×767 → 1364×766）で、右端の列・下端の行が除かれ、内側の色に漏れが無いことを確認済み。
 
+**1 台で 16K の連番を 4 タイルに（2026-12-23。RTX 4080 SUPER 16GB、16384×12288 の PNG 8bit RGBA → HEVC 8bit 2×2、8192×6144 × 4、1 本 100Mbps）**
+
+| プリセット | fps | NVENC | メモ |
+|---|---|---|---|
+| p1 | 17 | 69% | PNG の展開（CPU 93%）が上限。3648 枚で約 3 分 40 秒、GPU のメモリ 12.8GB |
+| p4 | – | 張り付く | エンコーダが上限になる |
+
+- できた動画の再生は 24fps（NVDEC 約 91%。1 台でこの大きさはほぼ上限。15360×8640 の 4 タイルなら計算上 37fps 前後。未確認）。
+- 同じコマの画面（約 1/16 に縮めた表示）を連番と比べて、差の平均 約 0.5 段・99.8% の画素が 2 段以内・タイルの継ぎ目に段差なし。

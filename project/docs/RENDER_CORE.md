@@ -19,24 +19,25 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
 
 ```
 デコーダ → PlayerController::decode_view → presentQueue_ → tryPresent（出す sync G を決める）
-  → VideoEngine::upload（変換）→ FBO_Rendering（処理。裏の組へ）→ commitBack（処理済みへ）
+  → VideoEngine::upload（変換）→ renderToBack（処理。裏の組へ）→ commitBack（処理済みへ）
   → vblank の拍 onVblankTick → kickPresent → PresentHost::renderFrame（sync: syncFront で表へ → 描画 → Present）
   → 待機ハンドルの合図 → onPresentShown → onFrameShown（計測・UI の通知）
 ```
 
 | ファイル | 役割 |
 |---|---|
-| `src/qmlui/presenthost.*` | 見える窓、いつ描いて Present するか（1 章） |
-| `src/qmlui/dxgiswapchain.*` / `d3d11framesync.*` / `displaytexture.*` / `quickinputforwarder.*` | スワップチェーン・描画と CUDA の順番（共有フェンス）・組のテクスチャ・入力の受け渡し |
+| `src/qmlui/present/presenthost.*` | 見える窓、いつ描いて Present するか（1 章） |
+| `src/qmlui/present/dxgiswapchain.*` / `d3d11framesync.*` / `quickinputforwarder.*` / `src/qmlui/engine/displaytexture.*` | スワップチェーン・描画と CUDA の順番（共有フェンス）・入力の受け渡し・組のテクスチャ |
 | `src/imageprocess/framestore.*` / `d3d11planes.*` | 全解像度の入力・処理後（D3D11 のテクスチャを CUDA に取り込んだ array） |
-| `src/qmlui/vblankclock.*` / `vblankmeasure.*` | ウィンドウのモニターの vblank の時刻と周期、拍（VRR の間は自分で刻む）／ 周期と VRR の測り方（2.1） |
-| `src/qmlui/videoengine.cpp` | upload・処理・拍・描画の前後・画面に出たコマの計測 |
-| `src/qmlui/videoengine_ring.cpp` | 組の輪（6 章） |
-| `src/qmlui/videoengine_display.cpp` | 表示用の縮小と表示ツール・ヒストグラム・描き直し（`IMG_PROCESS_CORE.md`） |
-| `src/qmlui/playercontroller.cpp` | 表示のペース・表示の間隔・デコードの上限・UI の通知（2〜5 章） |
-| `src/qmlui/presenttimeline.*` / `presenttrace.*` / `perfmeter.*` | 表示の統計・Present ごとの記録・性能 HUD の集計 |
-| `src/qmlui/guiactivity.*` / `guistallwatch.*` / `src/main/gpuworklog.*` / `src/main/renderdebug.*` | 診断（9 章） |
-| `src/qmlui/displayprobe.*` / `windowchrome.*` | 画面の色深度・画面合成の判定・vsync の設定 / タイトルバーを消した窓 |
+| `src/qmlui/present/vblankclock.*` / `vblankmeasure.*` | ウィンドウのモニターの vblank の時刻と周期、拍（VRR の間は自分で刻む）／ 周期と VRR の測り方（2.1） |
+| `src/qmlui/engine/videoengine.cpp` | upload・処理 |
+| `src/qmlui/engine/videoengine_present.cpp` | 拍・描画の前後・画面に出たコマの計測（1・8 章） |
+| `src/qmlui/engine/videoengine_ring.cpp` | 組の輪（6 章） |
+| `src/qmlui/engine/videoengine_display.cpp` | 表示用の縮小と表示ツール・ヒストグラム・描き直し（`IMG_PROCESS_CORE.md`） |
+| `src/qmlui/player/playercontroller_present.cpp` | 表示のペース・表示の間隔・デコードの上限・UI の通知（2〜5 章） |
+| `src/qmlui/present/presenttimeline.*` / `src/qmlui/diag/presenttrace.*` / `src/qmlui/diag/perfmeter.*` | 表示の統計・Present ごとの記録・性能 HUD の集計 |
+| `src/qmlui/diag/guiactivity.*` / `guistallwatch.*` / `src/main/gpuworklog.*` / `src/main/renderdebug.*` | 診断（9 章） |
+| `src/qmlui/diag/displayprobe.*` / `src/qmlui/present/windowchrome.*` | 画面の色深度・画面合成の判定・vsync の設定 / タイトルバーを消した窓 |
 
 ## 1. 表示の窓と拍
 
@@ -182,11 +183,11 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
     起点 = 最初のコマが届いた時刻 ＋ max(1 コマ, 25ms か 2 コマの短い方)（待ち行列にほぼ 1 コマ溜まり、キーフレームの遅れを吸収する）。
     V = 理想の時刻に一番近い実際の vblank（`VideoEngine::vblankGrid`）。前のコマの vblank より後（同じ vblank に 2 枚出さない）、
     今から間に合う一番早い vblank（upload の CPU 時間の移動平均の後の最初の vblank の次）以降。
-  - vblank の時刻と周期は、ウィンドウがあるモニターで測る（`VblankClock`、`src/qmlui/vblankclock.*`。専用スレッドが
+  - vblank の時刻と周期は、ウィンドウがあるモニターで測る（`VblankClock`、`src/qmlui/present/vblankclock.*`。専用スレッドが
     そのモニターの DXGI 出力で `WaitForVBlank` を回して時刻を記録する。ウィンドウを別のモニターへ移したら取り直す）。
     測れないときだけ DWM（`DwmGetCompositionTimingInfo`）に戻る。DWM は Windows 8.1 以降 hwnd を指定できず画面全体（メインのモニター）の
     値しか返さない（メイン 120Hz・ウィンドウ 60Hz のとき 120Hz の格子で出していた）。
-    - 周期（`VblankMeasure::Period`、`src/qmlui/vblankmeasure.*`）: 測り始めの 8 回はそれまでの間隔の中央値、その後は 1〜3 周期ぶんの
+    - 周期（`VblankMeasure::Period`、`src/qmlui/present/vblankmeasure.*`）: 測り始めの 8 回はそれまでの間隔の中央値、その後は 1〜3 周期ぶんの
       間隔を周期の数で割った移動平均。8 回測るまでは拍を出さない（`grid()` も false で DWM の値を使う）。
       最初の 1 回をそのまま使っていた頃は、全画面を出た直後の延びた間隔 11.8ms（240Hz）を掴み、本当の 4.17ms は「0 周期ぶん」で
       平均に入らず戻らなかった。一番短い間隔にすると揺れで縮んだ 4.04ms を掴んだ（2026-12-07）。中央値で 4.161〜4.172ms から始まる。
@@ -470,7 +471,7 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
   4 組なら 3 周期分の順番待ちを吸える（360Hz でも 8.3ms）。
 - 以前（2-1 の前）は組が全解像度の fbo・tempfbo（16K の RGBA16 で 1 組約 1.1GB）で、作るのに 1 組 260〜510ms かかり、別のスレッド
   （`SlotMaker`）で作っていた。表示の大きさにしてからは GUI スレッドでその場で作る。
-- **書く組**（`acquireBack`。`FBO_Rendering` の始め）: 裏 → 空き（描画が読み終えるのは書く直前に GPU で待つ。1.4）→ 組の数に足りなければ作る →
+- **書く組**（`acquireBack`。`renderToBack` の始め）: 裏 → 空き（描画が読み終えるのは書く直前に GPU で待つ。1.4）→ 組の数に足りなければ作る →
   どれも無ければ処理済みのうち一番古いコマを出さずに上書きする（CSV の `overwritten`）。書き終えたら処理済みへ（`commitBack`。
   wrote の値、出してよい sync の回数・時刻を付ける）。表示のペースは `backFree()`（書く組がある）を見る。
 - 組に書くのは表示用の縮小と表示ツール（`renderDisplay`）だけ。ヒストグラムの集計・画像保存・エンコード・スポイトは全解像度の処理後を読む
@@ -562,12 +563,12 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
 
 - upload したフレームが画面に出るとは限らない。裏に描いたコマが表に入る前に次の `upload` が来ると、前のコマは出ないまま上書きされる
   （すぐ出す経路。表示のペースは裏が空くまで待つ）。受け取り間隔だけ見ても分からないので、画面に出た側で測る。
-- 流れ: `FBO_Rendering` の最後で描いたフレームを `rendered_` に控える（通し番号・FrameNo・upload の時刻・出してよい時刻）
+- 流れ: `renderToBack` の最後で描いたフレームを `rendered_` に控える（通し番号・FrameNo・upload の時刻・出してよい時刻）
   → sync の `syncFront` が表に入れるとき `front_.shown` に写す（sync の時刻も）→ PresentHost が描いて Present → 待機ハンドルの合図（前の絵が画面に入った）
   → `onPresentShown` → `recordShownFrame`（時刻と `front_.shown` を控える）→ `onFrameShown`（Queued）。
   表のコマが前に出たものと違えば「出た」として、表示間隔・upload→表示・番号の差・その間の上書き枚数を `PerfMeter::addPresent` へ。
   同じフレームの描き直し（UI だけの更新・ズーム・出す時刻待ちの描き直し）は数えない。
-- 上書きは `FBO_Rendering` で数える（`pending_` のまま次を描いた）。
+- 上書きは `renderToBack` で数える（`pending_` のまま次を描いた）。
 - 数えるのは安定して順方向に再生している間だけ（`setSteadyPlayback`。PlayerController の `render_active_ && !reverse_flag`）。
   それ以外の間は起点を捨てるので、一時停止・シークの明けの長い間隔は入らない（受け取り間隔も同じく `resetTiming`）。
 - 時刻は待機ハンドルの合図の時刻（≒ 画面に入った時刻）。実際に出た vblank は表示の統計（`PresentTimeline`。DXGI の `GetFrameStatistics`）で確かめる。
@@ -666,7 +667,7 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
   （リフレッシュより速い再生。`step` = 前に出たコマから何コマ進んだか（範囲の終わりから始めへの折り返しを含む）と合わせて見る）、`vb_src` = vblank の出どころ
   （2 = VRR の間の自分で刻む拍（`VblankClock`）、1 = ウィンドウがあるモニターを測った値（`VblankClock`）、0 = DWM（画面全体）、-1 = なし）。`swap_phase` / `vblank_step` / `refresh_ms` もこの値で計算する。
   最後に GUI スレッドが止まった所の切り分け用: `up_wait_ms`（upload の先頭で 2 つ前のコマの GPU 処理を待った時間）、
-  `up_map_ms`（以前の入力テクスチャの CUDA の map。今は全解像度の画像を取り込んだままなので常に 0）、`up_fbo_ms`（`FBO_Rendering`。ヒストグラムを積む時間を含む）、
+  `up_map_ms`（以前の入力テクスチャの CUDA の map。今は全解像度の画像を取り込んだままなので常に 0）、`up_fbo_ms`（`renderToBack`。ヒストグラムを積む時間を含む）、
   `up_total_ms`（upload 全体）、`kick_max_ms` / `kick_sum_ms`（前のコマが出てからの拍の sync で GUI スレッドが止まった時間の最大・合計）、
   `swap_to_gui_max_ms`（画面に入った合図が GUI スレッドで処理され始めるまでの最大。GUI の混み具合）。
   続けて `miss`（取りこぼしの原因。下の `miss` の説明）、`target_fps`（選んだ再生速度の fps）、`cap_fps`（デコードの上限。0 = なし）、

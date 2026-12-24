@@ -139,7 +139,7 @@ decode_thread::~decode_thread() {
     VideoInfo.video_open_flag = false;
     // ★ デコード面のメモリはここでは持たない。
     //   NVDEC経路 : vd[].hw_frames（FFmpegが解放）
-    //   CPUデコード系 : 各派生クラスの YuvPlaneRing（RAIIで解放）
+    //   CPUデコード系 : 各派生クラスの UploadRing（RAIIで解放）
 
     qDebug() << "decode_thread: resources released cleanly";
 }
@@ -299,6 +299,7 @@ void decode_thread::seek_single(int targetFrameNo)
 //   送る → 1 コマ受け取る の繰り返しでは CPU デコードでは起きない（2026-12-17 に実測）が、NVDEC と同じにしておく
 bool decode_thread::send_video_packet()
 {
+    give_palette(packet);
     AVCodecContext* ctx = vd[0].codec_ctx;
     AVFrame* slot = vd[0].hw_frames[ringNo];
     int r = avcodec_send_packet(ctx, packet);
@@ -355,6 +356,28 @@ bool decode_thread::receive_decoded(AVCodecContext* ctx, AVFrame* f)
     return false;
 }
 
+// パレットを控える（映像のパケットに付いていれば。新しいものが来れば差し替える）
+void decode_thread::keep_palette(const AVPacket* p)
+{
+    if (p->stream_index != vd[0].stream_index) return;
+    size_t size = 0;
+    const uint8_t* pal = av_packet_get_side_data(p, AV_PKT_DATA_PALETTE, &size);
+    if (pal && size > 0) palette_.assign(pal, pal + size);
+}
+
+// デコーダがまだパレットを受け取っていなければ、控えたものを付ける（付いているパケットを送ればそれで受け取ったことになる）。
+//   デコーダは受け取ったパレットを flush しても持ち続けるので、開いてから 1 回だけでよい
+void decode_thread::give_palette(AVPacket* p)
+{
+    if (palette_given_) return;
+    if (av_packet_get_side_data(p, AV_PKT_DATA_PALETTE, nullptr)) { palette_given_ = true; return; }
+    if (palette_.empty()) return;
+    uint8_t* dst = av_packet_new_side_data(p, AV_PKT_DATA_PALETTE, palette_.size());
+    if (!dst) return;
+    std::memcpy(dst, palette_.data(), palette_.size());
+    palette_given_ = true;
+}
+
 // ファイルから 1 パケット（av_read_frame の代わり）。EOF はそのまま返す。
 //   それ以外の失敗は 50ms おきに 3 回までやり直す。それでも駄目なとき:
 //     I/O の失敗（pb->error。ドライブが外れた・ネットワークが切れた等）→ fail_decode して EOF を返す
@@ -366,6 +389,7 @@ int decode_thread::read_packet()
     int ret = 0;
     for (int attempt = 0; attempt < 4; attempt++) {
         ret = av_read_frame(fmt_ctx, packet);
+        if (ret >= 0) keep_palette(packet);
         if (ret >= 0 || ret == AVERROR_EOF) return ret;
         av_packet_unref(packet);
         warn_ffmpeg("av_read_frame", ret);
@@ -469,7 +493,13 @@ void decode_thread::set_color_info(const AVCodecParameters* par, int fullW, int 
     const AVPixelFormat pf = static_cast<AVPixelFormat>(par->format);
     const bool yuvj = pf == AV_PIX_FMT_YUVJ420P || pf == AV_PIX_FMT_YUVJ422P || pf == AV_PIX_FMT_YUVJ444P
                    || pf == AV_PIX_FMT_YUVJ440P || pf == AV_PIX_FMT_YUVJ411P;
-    const bool full = par->color_range == AVCOL_RANGE_JPEG || yuvj;
+    // 静止画（連番・1 枚の画像。image2 と *_pipe で開いたもの）でレンジの書いていないもの（TIFF・DPX・EXR など）はフル。
+    //   RGB の素材はレンジを使わないが、グレーの TIFF などは limited と見るとコントラストがずれる
+    const char* ifmt = fmt_ctx && fmt_ctx->iformat ? fmt_ctx->iformat->name : "";
+    const size_t ifl = std::strlen(ifmt);
+    const bool stillImage = std::strcmp(ifmt, "image2") == 0 || (ifl > 5 && std::strcmp(ifmt + ifl - 5, "_pipe") == 0);
+    const bool full = par->color_range == AVCOL_RANGE_JPEG || yuvj
+                   || (stillImage && par->color_range == AVCOL_RANGE_UNSPECIFIED);
 
     VideoInfo.yuv_matrix     = m;
     VideoInfo.yuv_full_range = full;
@@ -479,7 +509,7 @@ void decode_thread::set_color_info(const AVCodecParameters* par, int fullW, int 
 }
 
 // ==============================================================
-// ★ 以下の3つは全派生クラス(nvgpudecode / cpudecode / avidecode)で
+// ★ 以下の3つは全派生クラス(nvgpudecode / cpudecode)で
 //   同一実装だったものを基底へ集約したもの。
 //   派生固有のメンバには触れないので、ここに置いて差し支えない。
 // ==============================================================
@@ -621,6 +651,7 @@ decode_thread::TailScan decode_thread::scan_tail_packets()
     TailScan s;
     while ((s.read_ret = av_read_frame(fmt_ctx, packet)) >= 0) {
         // 編集リストで捨てる指定のパケット（AV_PKT_FLAG_DISCARD）は表示されないので数えない
+        keep_palette(packet);
         if (packet->stream_index == vd[0].stream_index && !(packet->flags & AV_PKT_FLAG_DISCARD)) {
             s.packets++;
             if (packet->pts == AV_NOPTS_VALUE) s.no_pts = true;
@@ -664,6 +695,8 @@ int64_t decode_thread::decode_tail_last_pts(int64_t seek_pts)
             while (receive_decoded(vd[0].codec_ctx, f)) last = f->best_effort_timestamp;
             break;
         }
+        keep_palette(packet);
+        if (packet->stream_index == vd[0].stream_index) give_palette(packet);
         if (packet->stream_index == vd[0].stream_index && avcodec_send_packet(vd[0].codec_ctx, packet) == 0) {
             while (receive_decoded(vd[0].codec_ctx, f)) last = f->best_effort_timestamp;
         }
@@ -681,6 +714,19 @@ bool decode_thread::get_last_frame_pts()
     VideoInfo.width  = st->codecpar->width;
     VideoInfo.height = st->codecpar->height;
     const int64_t end_pts = st->duration > 0 ? st->duration : INT64_MAX;   // 尺が分からなければファイルの末尾へ
+
+    // 0. パレットの付く素材（8bit 以下の映像）は、終端へシークする前に先頭の映像パケットを読んでパレットを控える。
+    //    パレットは開くとき（avformat_find_stream_info）に先読みされた最初のパケットにだけ付いていて、シークすると捨てられる
+    //    （AVI の pal8 で全部黒になった。2026-12-17）
+    if (st->codecpar->format == AV_PIX_FMT_PAL8 || (st->codecpar->bits_per_coded_sample > 0 && st->codecpar->bits_per_coded_sample <= 8)) {
+        for (int i = 0; i < 64 && palette_.empty(); i++) {
+            if (av_read_frame(fmt_ctx, packet) < 0) break;
+            keep_palette(packet);
+            const bool video = packet->stream_index == vd[0].stream_index;
+            av_packet_unref(packet);
+            if (video) break;
+        }
+    }
 
     // 1. パケットを読む
     avcodec_flush_buffers(vd[0].codec_ctx);
@@ -703,12 +749,17 @@ bool decode_thread::get_last_frame_pts()
     if (last_pts == AV_NOPTS_VALUE)
         return fail_open(QStringLiteral("デコードできるフレームがありません"));
 
-    const double sec = last_pts * av_q2d(st->time_base);
     qDebug().noquote() << QString("[decode] 終端 last_pts=%1 (%2 s) packets=%3 est=%4 s %5%6")
-                              .arg(last_pts).arg(sec, 0, 'f', 3).arg(scan.packets).arg(estSec, 0, 'f', 2)
+                              .arg(last_pts).arg(last_pts * av_q2d(st->time_base), 0, 'f', 3).arg(scan.packets).arg(estSec, 0, 'f', 2)
                               .arg(decodeMs >= 0 ? QString("decoded=%1 ms").arg(decodeMs) : QStringLiteral("decoded=no"))
                               .arg(suspect ? QString(" suspect=%1").arg(QString::fromLatin1(suspect)) : QString());
+    set_last_frame(last_pts, av_q2d(st->time_base));
+    return true;
+}
 
+void decode_thread::set_last_frame(int64_t last_pts, double time_base_d)
+{
+    const double sec = last_pts * time_base_d;
     VideoInfo.max_framesNo         = (VideoInfo.pts_per_frame > 0.0) ? pts_to_frame(last_pts) : 0;
     VideoInfo.start_range_framesNo = 0;
     VideoInfo.end_range_framesNo   = VideoInfo.max_framesNo;
@@ -716,7 +767,6 @@ bool decode_thread::get_last_frame_pts()
     VideoInfo.max_hour   = sec / 3600;
     VideoInfo.max_minute = (int(sec) % 3600) / 60;
     VideoInfo.max_second = fmod(sec, 60.0);
-    return true;
 }
 
 void decode_thread::finish_at_end()

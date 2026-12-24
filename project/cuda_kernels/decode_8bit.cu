@@ -5,12 +5,12 @@
 //   前半: NVDEC の NV12。行ごとのカーネル（decode_rows_nv12_to_rgba8_kernel、decode_rows.cuh）が本線で、
 //         圧縮転送の詰めたタイルもこれで読む。画素ごとの nv12_tiles_to_rgba8_surf_kernel は先頭・pitch が 16 の倍数で
 //         ないときの予備（10bit の p010_tiles_to_rgba16_surf_kernel と対。本数は tile_layout.h の 1〜16 本）。
-//   後半: CPU デコード（cpudecode / avidecode）の 8bit の YUV プレーン（10bit のプレーンは decode_10bit.cu の RGBA16 経路）
+//   CPU デコードのプレーンは decode_cpu.cu（画素形式によらない 1 本。同じ式）
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
 //   書き込みは SplitSurf::write（画素の座標で渡す。1 辺 16384 を超える画像は面に分かれる: split_image.h）。
 //   色の行列とレンジは引数の YuvCoef（yuv_matrix.h。素材ごとに決める。docs/DECODE_CORE.md 5.4）。
-//   どのカーネルも同じ式（yuv8_to_rgba_8bit。小数点以下は切り捨て）なので、同じ素材は NVDEC でも CPU デコードでも同じ値になる。
+//   式は yuv8_to_rgba_8bit（小数点以下は切り捨て）。CPU デコードの decode_cpu.cu も同じ式なので、同じ素材は NVDEC でも CPU デコードでも同じ値になる。
 // ==============================================================
 #include <cuda_runtime.h>
 #include <surface_indirect_functions.h>
@@ -105,79 +105,4 @@ __global__ void nv12_tiles_to_rgba8_surf_kernel(
 
     const uchar4 pixel = nv12_pixel_to_rgba_8bit(t.y[q], t.yp[q], t.uv[q], t.uvp[q], ox - tx * t.srcW, oy - ty * t.srcH, c);
     out.write(pixel, ox, oy);
-}
-
-// ##############################################################
-// CPU デコードの 8bit の YUV プレーン（式は NVDEC と同じ yuv8_to_rgba_8bit）
-// ##############################################################
-
-// ==============================================================
-// YUV420P 8bit
-// ==============================================================
-extern "C"
-__global__ void yuv420p_to_rgba_8bit_surf_kernel(
-    SplitSurf out,
-    const uint8_t* y_plane, size_t y_pitch,
-    const uint8_t* u_plane, size_t u_pitch,
-    const uint8_t* v_plane, size_t v_pitch,
-    int width, int height,
-    YuvCoef c)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (x >= width || y >= height) return;
-
-    const int Y = y_plane[y * y_pitch + x];
-    const int U = u_plane[(y >> 1) * u_pitch + (x >> 1)];
-    const int V = v_plane[(y >> 1) * v_pitch + (x >> 1)];
-    out.write(yuv8_to_rgba_8bit(Y, U, V, c), x, y);
-}
-
-// ==============================================================
-// YUV422P 8bit
-//   以前はこれだけ full range 決め打ちだった。今はほかと同じく素材の情報で決める（無ければ limited。docs/DECODE_CORE.md 5.4）
-// ==============================================================
-extern "C"
-__global__ void yuv422p_to_rgba_8bit_surf_kernel(
-    SplitSurf out,
-    const uint8_t* y_plane, size_t y_pitch,
-    const uint8_t* u_plane, size_t u_pitch,
-    const uint8_t* v_plane, size_t v_pitch,
-    int width, int height,
-    YuvCoef c)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (x >= width || y >= height) return;
-
-    const int Y = y_plane[y * y_pitch + x];
-    const int U = u_plane[y * u_pitch + (x >> 1)];
-    const int V = v_plane[y * v_pitch + (x >> 1)];
-    out.write(yuv8_to_rgba_8bit(Y, U, V, c), x, y);
-}
-
-// ==============================================================
-// UYVY422 8bit（packed）
-// ==============================================================
-extern "C"
-__global__ void uyvy422_to_rgba_8bit_surf_kernel(
-    SplitSurf out,
-    const uint8_t* yuv, size_t yuv_pitch,
-    int width, int height,
-    YuvCoef c)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-
-    if (x >= width || y >= height) return;
-
-    const uint8_t* row = yuv + y * yuv_pitch;
-    int pair = (x >> 1) * 4;                  // U Y0 V Y1
-
-    const int U = row[pair + 0];
-    const int Y = row[pair + 1 + ((x & 1) << 1)];
-    const int V = row[pair + 2];
-    out.write(yuv8_to_rgba_8bit(Y, U, V, c), x, y);
 }

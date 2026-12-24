@@ -118,7 +118,7 @@ __global__ void rgba16_to_rgba8_tex_kernel(
     SplitTex In,
     uint8_t* out, size_t pitch,
     int width, int height,
-    int dither)
+    int dither, int keepAlpha)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -126,8 +126,9 @@ __global__ void rgba16_to_rgba8_tex_kernel(
 
     const float dn = dither ? 1.0f : 0.0f;
     const float3 c = fetch_rgb255(In, x, y);
+    const uint8_t a = keepAlpha ? round_u8(splitFetch<ushort4>(In, x, y).w * (255.0f / 65535.0f)) : (uint8_t)255;
     uchar4* row = reinterpret_cast<uchar4*>(out + y * pitch);
     row[x] = make_uchar4(round_u8(c.x + dn * dither_noise(x, y, 0)),
                          round_u8(c.y + dn * dither_noise(x, y, 1)),
-                         round_u8(c.z + dn * dither_noise(x, y, 2)), 255);
+                         round_u8(c.z + dn * dither_noise(x, y, 2)), a);
 }
