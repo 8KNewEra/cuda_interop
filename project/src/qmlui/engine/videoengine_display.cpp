@@ -6,6 +6,7 @@
 #include "src/qmlui/engine/videoengine.h"
 #include "src/main/renderdebug.h"
 #include "src/main/apicheck.h"
+#include "cuda_kernels/hdr_color.h"
 
 #include <QDebug>
 #include <QGuiApplication>
@@ -71,6 +72,16 @@ void VideoEngine::setTurn(int turn)
     }
 }
 
+void VideoEngine::setHdrOut(float uiWhiteNit)
+{
+    if (uiWhiteNit == hdrWhite_) return;
+    hdrWhite_ = uiWhiteNit;
+    if (hdr_ && !redisplayPending_) {
+        redisplayPending_ = true;
+        QTimer::singleShot(0, this, [this] { redisplay(); });
+    }
+}
+
 // 組のテクスチャの大きさ: 全部の画面のうち一番大きい幅・高さ（実画素）× 余白の分（kOverscan）。頼まれた大きさがそれを超えたら広げる。
 //   縮めない（窓を動かすたびに作り直さない）。変わったら組は acquireBack が回ってきたときに作り直す
 void VideoEngine::updateDisplayCap(const QSize& atLeast)
@@ -94,6 +105,7 @@ void VideoEngine::updateDisplayCap(const QSize& atLeast)
 bool VideoEngine::renderDisplay()
 {
     back_.used = QSize();
+    back_.hdrWhite = 0;
     if (!back_.tex.valid() || !frames_.valid()) return false;
     const QSize texSize = back_.tex.size;
 
@@ -110,6 +122,7 @@ bool VideoEngine::renderDisplay()
     out = out.boundedTo(texSize);   // 組のテクスチャを広げる前の組（次に回ってきたら作り直す）
     if (out.isEmpty()) return false;
     renderedView_ = view_;
+    renderedHdrWhite_ = outHdrWhite();
 
     // 拡大表示（映す範囲が画像より狭い向き）は外側も余分に描く（kOverscan）。倍率は変えず、余白は出力の整数画素
     {
@@ -128,12 +141,13 @@ bool VideoEngine::renderDisplay()
     backFreeAfter_ = 0;
 
     dispgpu::ViewArgs a;
-    const FrameStore::Plane& shown = hdr_ ? frames_.in() : procPlane();   // HDR 素材は入力（リニア）から直接 SDR に圧縮する
+    const FrameStore::Plane& shown = hdr_ ? frames_.in() : procPlane();   // HDR 素材は入力（リニア）から直接、SDR に圧縮するか HDR 用の値にする
     a.proc = shown.tex;
     a.orig = frames_.in().tex;
     a.procLinear = shown.texLinear;
     a.origLinear = frames_.in().texLinear;
     a.hdrPeak = hdr_ ? hdrPeak() : 1.0f;
+    a.hdrOutScale = renderedHdrWhite_ > 0 ? kHdrWhiteNit / renderedHdrWhite_ : 0.0f;
     a.srcW = width_;
     a.srcH = height_;
     a.turn  = turn_;
@@ -187,6 +201,7 @@ bool VideoEngine::renderDisplay()
         back_.used = out;
         back_.view = src;
         back_.turn = turn_;
+        back_.hdrWhite = renderedHdrWhite_;
     }
     return ok;
 }
@@ -197,7 +212,7 @@ void VideoEngine::redisplay()
     redisplayPending_ = false;
     if (!initialize_completed_flag || !frame_valid_ || !frames_.valid() || releasing_) return;
     if (encode_state != STATE_NOT_ENCODE) return;
-    if (view_ == renderedView_) return;   // 最後に描いたコマがもう今の範囲
+    if (view_ == renderedView_ && outHdrWhite() == renderedHdrWhite_) return;   // 最後に描いたコマがもう今の範囲・今の出し方
     auto retryLater = [this](int ms) {
         if (redisplayPending_) return;
         redisplayPending_ = true;

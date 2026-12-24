@@ -235,6 +235,7 @@ flowchart LR
 | FilterPanel | 右ドロワー。タブ「画像処理」「表示ツール」。各 *Params.qml を並べる |
 | EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
 | AlphaChip | 透明な画像の背景の選択（市松・黒・白・無視） |
+| HdrChip | HDR 素材の表示モードの選択（SDR で表示・そのまま。`PLAN_HDR.md` 6） |
 | LayerChip | EXR のレイヤーの選択（2 つ以上あるときだけ） |
 | TurnChip | 回転・反転（`player.turnView`。`IMG_PROCESS_CORE.md` 8.1） |
 

@@ -14,6 +14,7 @@
 #include "src/qmlui/present/dxgiswapchain.h"
 #include "src/qmlui/present/d3d11framesync.h"
 #include "src/qmlui/present/presenttimeline.h"
+#include "src/qmlui/present/hdrdisplay.h"
 #include "src/qmlui/diag/presenttrace.h"
 
 #include <QWindow>
@@ -47,10 +48,17 @@ public:
     // swapchain の D3D11 のデバイス（DisplayProbe が画面合成を調べるのに使い回す）
     ID3D11Device* d3dDevice() const { return swapChain_.device(); }
 
+    // HDR 素材の表示モード（AppSettings::hdr_display_mode）。HDR で出すのは、モードが SDR 以外で Windows の HDR がオンのときだけ
+    void setHdrMode(int mode);
+    const HdrDisplay::State& hdrState() const { return hdrDisplay_.state(); }
+
     // engine の拍（kickPresent の UpdateRequest。見えない QQuickWindow が受けて呼ぶ）: 描けるならその場で 1 枚
     void kick();
     // 閉じる操作（閉じるボタン・Alt+F4・タスクバー）を受けてよいか。false なら閉じない（書き出し中の確認。qmlapp.cpp）
     void setCloseGuard(std::function<bool()> guard) { closeGuard_ = std::move(guard); }
+
+signals:
+    void hdrStateChanged();   // 窓があるモニターの HDR の状態が変わった（hdrState）
 
 protected:
     bool event(QEvent* e) override;
@@ -78,6 +86,10 @@ private:
     void renderFrame();
     bool drawScene();               // Qt Quick を canvas へ描く
     bool syncTargetSize();          // 窓の大きさ・DPI に canvas と描く先を合わせる
+    void attachCanvas();            // 今の canvas を Qt Quick の描く先にする
+    void pollHdrDisplay(bool force);   // モニターの HDR の状態を見る
+    void updateHdrOut();            // engine に HDR で作るか（UI の白の nit）を伝える
+    bool matchHdrCanvas();          // 今描いた表のコマ（HDR 用 / SDR 用）に canvas を合わせる。変えたら描き直す
     void resizeScene();             // 見えない QQuickWindow・その中身（contentItem）・QML のルートを窓の大きさ（論理）に合わせる
     QSize pixelSize() const;
     void logSizes(const char* where) const;   // 診断: Win32 の実寸と Qt の大きさを並べて出す（全画面から戻ったときの下の白い帯）
@@ -95,6 +107,10 @@ private:
     QPointer<QQuickItem> root_;
     QWinEventNotifier*   slotNotifier_ = nullptr;
     QTimer*              watchdog_ = nullptr;
+    HdrDisplay           hdrDisplay_;
+    QTimer*              hdrPoll_ = nullptr;
+    int                  hdrMode_ = 0;
+    bool                 hdrFailed_ = false;   // スワップチェーンを HDR にできなかった（モニターの状態が変わるまで SDR で出す）
 
     bool ready_ = false;
     bool slotAvailable_ = false;        // 待ち行列に空きがある（最初の合図で true）

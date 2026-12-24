@@ -142,6 +142,13 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     // 書き出し中に閉じる操作が来たら確認を出す（「はい」なら中断してファイルを閉じてから閉じる。docs/ENCODE_CORE.md 3）
     host.setCloseGuard([&player] { return player.allowWindowClose(); });
     QObject::connect(&player, &PlayerController::quitRequested, &host, [&host] { host.close(); }, Qt::QueuedConnection);
+    // HDR 素材の表示モード → host、モニターの HDR の状態 → 画面
+    auto applyHdrMode = [&host, &player] { host.setHdrMode(player.hdrMode()); };
+    auto applyHdrState = [&host, &player] { player.setHdrMonitor(host.hdrState().hdrOn, qRound(host.hdrState().maxNit)); };
+    QObject::connect(&player, &PlayerController::hdrChanged, &host, applyHdrMode);
+    QObject::connect(&host, &PresentHost::hdrStateChanged, &player, applyHdrState);
+    applyHdrMode();
+    applyHdrState();
     player.setDisplayBits(host.displayBits());
     RENDER_LOG << "[main] 表示の色深度:" << host.displayBits() << "bit";
 

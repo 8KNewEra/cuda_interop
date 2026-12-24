@@ -78,6 +78,29 @@ bool PlayerController::hasAlpha() const
     return run_decode_thread && !opening_ && engine_ && engine_->sourceHasAlpha();
 }
 
+bool PlayerController::hdrSource() const
+{
+    return run_decode_thread && !opening_ && engine_ && engine_->hdrSource();
+}
+
+void PlayerController::setHdrMode(int mode)
+{
+    mode = std::clamp(mode, 0, 1);
+    if (g_AppSettings.hdr_display_mode == mode) return;
+    g_AppSettings.hdr_display_mode = mode;
+    emit hdrChanged();    // PresentHost が受けて engine に伝える（qmlapp.cpp）
+    emit infoChanged();
+}
+
+void PlayerController::setHdrMonitor(bool on, int maxNit)
+{
+    if (on == hdrMonitor_ && maxNit == hdrMaxNit_) return;
+    hdrMonitor_ = on;
+    hdrMaxNit_ = maxNit;
+    emit hdrChanged();
+    emit infoChanged();
+}
+
 void PlayerController::setAlphaBackground(int bg)
 {
     bg = std::clamp(bg, 0, 3);

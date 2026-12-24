@@ -114,6 +114,10 @@ public:
     // 10bit 経路か（全解像度の画像が RGBA16）。10bit 以上の素材のとき upload が自動で切り替える
     bool    highBitDepth()    const { return rgba16_; }
     bool    hdrSource()       const { return hdr_; }   // 今の素材を HDR（RGBA16F）で処理している
+    // HDR 素材を HDR で出すときの UI の白（nit）。0 = SDR に圧縮して出す（PresentHost が表示モードとモニターの状態から決める）。
+    //   次に描くコマから使い、止まっていれば今のコマを描き直す
+    void    setHdrOut(float uiWhiteNit);
+    bool    hdrOut()          const { return outHdrWhite() > 0; }
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
@@ -135,6 +139,7 @@ public:
     quint64 frontTexId()       const { return front_.tex.id; }   // 組のテクスチャを作るたびに違う番号（包み直すか）
     QSize   frontUsed()        const { return front_.used; }
     QRectF  frontView()        const { return front_.view; }
+    float   frontHdrWhite()    const { return front_.valid ? front_.hdrWhite : 0.0f; }   // HDR 用の値で作った絵なら、そのときの UI の白（nit）。0 = SDR
     int     frontTurn()        const { return front_.turn; }   // その絵を描いたときの向き（turn() と違えば古い絵）
     // 表に出ているヒストグラム（R → G → B の順に nb 段ずつ）。表のコマの読み出しが終わっていればそのコマ、
     //   まだなら読み出しが終わっている一番新しいコマのもの（vsync オフでは GPU が終わる前に表に入るため）。
@@ -316,6 +321,9 @@ private:
     };
     ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
     ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
+    float  hdrWhite_ = 0;                 // setHdrOut の値
+    float  outHdrWhite() const { return hdr_ ? hdrWhite_ : 0.0f; }   // 今の素材に使う値
+    float  renderedHdrWhite_ = 0;         // 最後に描いたコマが使った値（描き直しが要るか）
     int    turn_ = 0;                     // 向き（setTurn。次のファイルを開くとき PlayerController が入れ直す）
     QSize  displayCap_;                   // 組のテクスチャの大きさ（画面の大きさの最大。頼まれた大きさが超えたら広げる）
     void   updateDisplayCap(const QSize& atLeast = QSize());
@@ -482,6 +490,7 @@ private:
         QSize  used;                               // 書いた範囲（左上から）
         QRectF view;                               // そこに映した範囲（向きを直した画像の画素）
         int    turn = 0;                           // 描いたときの向き
+        float  hdrWhite = 0;                       // HDR 用の値で描いたときの UI の白（nit）。0 = SDR
         quint64 histSeq = 0;                       // このコマのヒストグラム（histReads_ の通し番号。0 = 無し）
         quint64 key = 0;                           // 書いた通し番号（commitBack。描き直しも別の番号）
         ShownFrame shown;                          // このコマ（表示の計測）

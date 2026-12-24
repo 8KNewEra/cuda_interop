@@ -61,6 +61,7 @@ struct AppSettings
 
     // Info
     bool videoInfo_flag = false;
+    int  hdr_display_mode = 0;          // HDR 素材の表示: 0 = SDR で表示、1 = そのまま（モニターの HDR で出す。docs/PLAN_HDR.md 6）
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";

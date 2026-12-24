@@ -22,6 +22,7 @@ ColorSwatches 1.0 controls/ColorSwatches.qml
 ControlPanel 1.0 panels/ControlPanel.qml
 RangeBar 1.0 panels/RangeBar.qml
 AlphaChip 1.0 panels/AlphaChip.qml
+HdrChip 1.0 panels/HdrChip.qml
 LayerChip 1.0 panels/LayerChip.qml
 TurnChip 1.0 panels/TurnChip.qml
 InfoPanel 1.0 panels/InfoPanel.qml

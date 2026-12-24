@@ -8,6 +8,9 @@
 //     ・D3D11 デバイス（指定の GPU。分からなければ窓のモニターの GPU）
 //     ・スワップチェーン（FLIP_DISCARD・バッファ 2 枚・待ち行列 1 枚・待機ハンドル付き。10bit = R10G10B10A2 / 8bit = R8G8B8A8、SDR）
 //     ・canvas: 描く先のテクスチャ（バックバッファと同じ大きさ・形式）。present() でバックバッファへコピーして Present する
+//     ・HDR で出すとき（setHdr）: canvas を RGBA16F にし、コピーの代わりに変換を描く（スワップチェーンは同じまま、色空間だけ PQ に切り替える）。
+//       canvas の値は、0..1 の外まで延ばした sRGB のカーブの値（BT.709 の色、1.0 = UI の白）。UI は SDR と同じ色のまま描けばよい
+//       （hdr_color.h の hdrToExt。docs/PLAN_HDR.md 6）
 //     ・表示の統計（どの present がどの vblank に出たか）
 //     ・計測（setCopyTiming で入れたときだけ）: canvas → バックバッファのコピーの GPU の時間（D3D11 の timestamp）
 //   Qt Quick は同じデバイスと immediate context で canvas に描く（PresentHost）
@@ -45,7 +48,13 @@ public:
 
     // 大きさを変える（バックバッファと canvas を作り直す）。canvas を描く先にしているなら、呼ぶ側が差し替える
     bool resize(const QSize& px);
-    // canvas をバックバッファへコピーして Present
+    // HDR（PQ / BT.2020）で出すか SDR で出すか。変わると canvas を作り直す（描く先にしている側は、呼ぶ前に外して後で付け直す）。
+    //   HDR にできなければ false を返し、SDR のままにする
+    bool setHdr(bool on);
+    bool hdr() const;
+    void setUiWhite(float nit);              // HDR のとき: canvas の 1.0 の明るさ
+    unsigned canvasFormat() const;           // DXGI_FORMAT
+    // canvas をバックバッファへ写して（SDR: コピー / HDR: 変換）Present
     bool present();
 
     // 計測: コピーの GPU の時間を測るか（RENDER_DEBUG のときだけ入れる。クエリを作れなければ測らない）
@@ -67,6 +76,8 @@ public:
 
 private:
     bool createCanvas();
+    bool createHdrPass();
+    bool drawHdrPass(ID3D11Texture2D* backBuffer);
     struct D;
     D* d_;
 };

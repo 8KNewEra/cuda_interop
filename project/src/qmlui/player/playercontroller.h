@@ -107,6 +107,11 @@ class PlayerController : public QObject
     //   キー一覧と範囲は playercontroller_settings.cpp の setFilterParam を参照
     Q_PROPERTY(bool hasAlpha READ hasAlpha NOTIFY stateChanged)   // 開いている画像に透明度がある
     Q_PROPERTY(int  alphaBackground READ alphaBackground WRITE setAlphaBackground NOTIFY filterChanged)   // 0 見ない / 1 黒 / 2 白 / 3 市松模様
+    // HDR 素材の表示（HdrChip）。hdrMonitor = 窓があるモニターで Windows の HDR がオン、hdrOutput = 今 HDR で出している
+    Q_PROPERTY(bool hdrSource   READ hdrSource   NOTIFY stateChanged)
+    Q_PROPERTY(int  hdrMode     READ hdrMode     WRITE setHdrMode NOTIFY hdrChanged)   // 0 SDR で表示 / 1 そのまま
+    Q_PROPERTY(bool hdrMonitor  READ hdrMonitor  NOTIFY hdrChanged)
+    Q_PROPERTY(int  hdrMaxNit   READ hdrMaxNit   NOTIFY hdrChanged)
     Q_PROPERTY(QVariantMap filterParams READ filterParams NOTIFY filterChanged)
 
     // ---- 再生設定 ----
@@ -129,6 +134,8 @@ public:
     // CUDA の初期化（engine）。QML を読み込む前に呼ぶ
     bool initialize();
     // 表示（ウィンドウの色バッファ）の色深度。main がシーングラフの初期化後に渡す（10 / 8）
+    // 窓があるモニターの HDR の状態（PresentHost から）
+    void setHdrMonitor(bool on, int maxNit);
     void setDisplayBits(int bits) { displayBits_ = bits; emit infoChanged(); }
     // 画面に出るまでの深さ（DisplayProbe が渡す。displayprobe.h）
     //   モニター出力（NVIDIA の 8bpc / 10bpc。0 = 取れない）
@@ -200,6 +207,11 @@ public:
     void setAveraging(bool on);
     bool hasAlpha() const;
     int  alphaBackground() const { return g_AppSettings.alpha_bg; }
+    bool hdrSource() const;
+    int  hdrMode() const { return g_AppSettings.hdr_display_mode; }
+    void setHdrMode(int mode);
+    bool hdrMonitor() const { return hdrMonitor_; }
+    int  hdrMaxNit() const { return hdrMaxNit_; }
     void setAlphaBackground(int bg);
     bool zebra() const { return g_AppSettings.zebraEnabled; }
     void setZebra(bool on);
@@ -296,6 +308,7 @@ signals:
     void rangeChanged();
     void displayChanged();
     void filterChanged();
+    void hdrChanged();        // HDR 素材の表示モード・モニターの HDR の状態
     void jumpChanged();
     void speedChanged();
     void volumeChanged();
@@ -577,6 +590,8 @@ private:
     void pushPlayIntoRange();
     // 開いたファイルの映像・音声の概要（動画情報に出す。probeSource で読む）
     QString srcPixel_;          // "10bit 4:2:0 · PQ" など
+    bool    hdrMonitor_ = false;   // setHdrMonitor
+    int     hdrMaxNit_ = 0;
     int     displayBits_ = 0;   // ウィンドウの色バッファの深さ（setDisplayBits。0 = まだ分からない）
     int     outputBits_  = 0;   // モニターへの出力の深さ（setOutputBits。0 = 取れない）
     int     compBits_    = 0;   // 画面合成の深さ（setCompositionBits。0 = 取れない）

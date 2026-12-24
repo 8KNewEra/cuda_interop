@@ -4,6 +4,7 @@
 //     デコードの変換が PQ / HLG の信号からここへ直す（hdrToLinear）
 //   SDR で出すとき（hdrToSdr）: 明るさの圧縮（BT.2390 の EETF を RGB の最大値にかけ、3 色に同じ倍率）
 //     → BT.709 の色域（はみ出した色は 0..1 に切る）→ sRGB のカーブ → 0..1
+//   HDR で出すとき（hdrToExt）: 圧縮せず BT.709 の色で、0..1 の外まで延ばした sRGB のカーブの値にする（1.0 = UI の白。DxgiSwapChain が PQ に直す）
 //   カーネル（decode_10bit / decode_cpu / display_view / hdr_view）と C++ の両方から読む。
 //   ホストでも同じ式を動かせる（Qt・FFmpeg に依存しない）
 // ==============================================================
@@ -83,6 +84,24 @@ HDR_HD float hdrSrgbCurve(float v)
 {
     v = hdrClamp01(v);
     return v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+}
+
+// 0..1 の外まで延ばした sRGB のカーブ（負の値は符号を付け直す）
+HDR_HD float hdrExtCurve(float v)
+{
+    const float a = fabsf(v);
+    const float e = a <= 0.0031308f ? 12.92f * a : 1.055f * powf(a, 1.0f / 2.4f) - 0.055f;
+    return v < 0.0f ? -e : e;
+}
+
+// BT.2020 のリニア（1.0 = 203 nit）→ HDR の canvas の値。scale: 203 ÷ UI の白（nit）。
+//   UI の白より明るい所は 1.0 を超え、BT.709 の外の色は負の値になる
+HDR_HD HdrRgb hdrToExt(HdrRgb c, float scale)
+{
+    const float r = c.r * scale, g = c.g * scale, b = c.b * scale;
+    return { hdrExtCurve( 1.660491f * r - 0.587641f * g - 0.072850f * b),
+             hdrExtCurve(-0.124550f * r + 1.132900f * g - 0.008349f * b),
+             hdrExtCurve(-0.018151f * r - 0.100579f * g + 1.118730f * b) };
 }
 
 // BT.2020 のリニア（1.0 = 203 nit）→ SDR の値（BT.709、sRGB のカーブ、0..1）。peak: 素材の最大の明るさ ÷ 203

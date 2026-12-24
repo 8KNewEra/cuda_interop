@@ -10,10 +10,12 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 
 using Microsoft::WRL::ComPtr;
 
@@ -39,6 +41,51 @@ ComPtr<IDXGIAdapter1> adapterOfWindow(IDXGIFactory1* f, HWND hwnd)
         }
     }
 }
+
+// HDR の最後の変換: canvas（0..1 の外まで延ばした sRGB。1.0 = UI の白）→ リニア（nit）→ BT.2020 → PQ
+const char kHdrShader[] = R"(
+Texture2D<float4> canvas : register(t0);
+cbuffer C : register(b0) { float uiWhite; float3 pad; };
+
+float4 vs(uint id : SV_VertexID) : SV_Position      // 画面いっぱいの三角形 1 つ
+{
+    float2 p = float2((id << 1) & 2, id & 2);
+    return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float3 toLinear(float3 v)
+{
+    float3 a = abs(v);
+    float3 l = (a <= 0.04045) ? a / 12.92 : pow(max((a + 0.055) / 1.055, 1e-6), 2.4);
+    return sign(v) * l;
+}
+
+float3 toPq(float3 y)     // 1.0 = 10000 nit
+{
+    float3 p = pow(max(y, 1e-10), 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
+}
+
+float4 ps(float4 pos : SV_Position) : SV_Target
+{
+    float3 l = toLinear(canvas.Load(int3(pos.xy, 0)).rgb) * uiWhite;
+    float3 w = float3(dot(l, float3(0.627404, 0.329283, 0.043313)),
+                      dot(l, float3(0.069097, 0.919540, 0.011362)),
+                      dot(l, float3(0.016391, 0.088013, 0.895595)));
+    return float4(toPq(saturate(w / 10000.0)), 1);
+}
+)";
+
+ComPtr<ID3DBlob> compileHdr(const char* entry, const char* target)
+{
+    ComPtr<ID3DBlob> code, msg;
+    const HRESULT hr = D3DCompile(kHdrShader, sizeof(kHdrShader) - 1, "hdr_output", nullptr, nullptr, entry, target,
+                                  D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &msg);
+    if (SUCCEEDED(hr)) return code;
+    qWarning().noquote() << "[present] HDR の変換のシェーダ:" << hrText("D3DCompile", hr)
+                         << (msg ? QString::fromUtf8(static_cast<const char*>(msg->GetBufferPointer())) : QString());
+    return nullptr;
+}
 } // namespace
 
 struct DxgiSwapChain::D
@@ -55,6 +102,14 @@ struct DxgiSwapChain::D
     QSize       size;
     QString     adapterName;
     QString     adapterChoice;
+
+    // HDR で出すとき（setHdr。最初に使うときに作る）
+    bool        hdr = false;
+    float       uiWhite = 203.0f;
+    ComPtr<ID3D11VertexShader>       hdrVs;
+    ComPtr<ID3D11PixelShader>        hdrPs;
+    ComPtr<ID3D11Buffer>             hdrCb;
+    ComPtr<ID3D11ShaderResourceView> canvasSrv;   // HDR の canvas（変換が読む）
 
     // 計測: コピーの GPU の時間（present ごと。直近 kCopyRing 回）
     static constexpr int kCopyRing = 16;
@@ -152,23 +207,88 @@ bool DxgiSwapChain::create(void* hwndPtr, quint64 adapterLuid, bool tenBit, bool
 
 bool DxgiSwapChain::createCanvas()
 {
+    d_->canvasSrv.Reset();
     d_->canvas.Reset();
     D3D11_TEXTURE2D_DESC td{};
     td.Width = UINT(d_->size.width());
     td.Height = UINT(d_->size.height());
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = d_->fmt;
+    td.Format = DXGI_FORMAT(canvasFormat());
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    return SUCCEEDED(d_->dev->CreateTexture2D(&td, nullptr, &d_->canvas));
+    if (FAILED(d_->dev->CreateTexture2D(&td, nullptr, &d_->canvas))) return false;
+    return !d_->hdr || SUCCEEDED(d_->dev->CreateShaderResourceView(d_->canvas.Get(), nullptr, &d_->canvasSrv));
+}
+
+bool DxgiSwapChain::createHdrPass()
+{
+    if (d_->hdrVs && d_->hdrPs && d_->hdrCb) return true;
+    const ComPtr<ID3DBlob> v = compileHdr("vs", "vs_4_0"), p = compileHdr("ps", "ps_4_0");
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    return v && p
+        && SUCCEEDED(d_->dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, d_->hdrVs.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(d_->dev->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, d_->hdrPs.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(d_->dev->CreateBuffer(&bd, nullptr, d_->hdrCb.ReleaseAndGetAddressOf()));
+}
+
+bool DxgiSwapChain::setHdr(bool on)
+{
+    if (on == d_->hdr) return true;
+    ComPtr<IDXGISwapChain3> sc3;
+    if (FAILED(d_->sc.As(&sc3))) return false;
+    if (on) {
+        const DXGI_COLOR_SPACE_TYPE pq = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        UINT can = 0;
+        if (d_->fmt != DXGI_FORMAT_R10G10B10A2_UNORM || FAILED(sc3->CheckColorSpaceSupport(pq, &can))
+            || !(can & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) || !createHdrPass() || FAILED(sc3->SetColorSpace1(pq)))
+            return false;
+        d_->hdr = true;
+        if (createCanvas()) return true;
+        qWarning() << "[present] HDR の canvas（RGBA16F）を作れない";
+    }
+    d_->hdr = false;
+    sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    return createCanvas() && !on;
+}
+
+// canvas → バックバッファの変換。Qt Quick と同じ immediate context なので、使う状態は全部ここで決め、終わったら外す
+bool DxgiSwapChain::drawHdrPass(ID3D11Texture2D* backBuffer)
+{
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (!d_->canvasSrv || FAILED(d_->dev->CreateRenderTargetView(backBuffer, nullptr, &rtv))) return false;
+    ID3D11DeviceContext* c = d_->ctx.Get();
+    const float cb[4] = { d_->uiWhite, 0, 0, 0 };
+    c->UpdateSubresource(d_->hdrCb.Get(), 0, nullptr, cb, 0, 0);
+    const D3D11_VIEWPORT vp{ 0, 0, float(d_->size.width()), float(d_->size.height()), 0, 1 };
+    c->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    c->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    c->OMSetDepthStencilState(nullptr, 0);
+    c->RSSetState(nullptr);
+    c->RSSetViewports(1, &vp);
+    c->IASetInputLayout(nullptr);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(d_->hdrVs.Get(), nullptr, 0);
+    c->HSSetShader(nullptr, nullptr, 0);
+    c->DSSetShader(nullptr, nullptr, 0);
+    c->GSSetShader(nullptr, nullptr, 0);
+    c->PSSetShader(d_->hdrPs.Get(), nullptr, 0);
+    c->PSSetShaderResources(0, 1, d_->canvasSrv.GetAddressOf());
+    c->PSSetConstantBuffers(0, 1, d_->hdrCb.GetAddressOf());
+    c->Draw(3, 0);
+    c->ClearState();
+    return true;
 }
 
 bool DxgiSwapChain::resize(const QSize& px)
 {
     if (px.width() <= 0 || px.height() <= 0) return false;
     if (px == d_->size && d_->canvas) return true;
+    d_->canvasSrv.Reset();
     d_->canvas.Reset();
     const HRESULT hr = d_->sc->ResizeBuffers(0, UINT(px.width()), UINT(px.height()), DXGI_FORMAT_UNKNOWN, d_->flags);
     if (FAILED(hr)) {
@@ -189,7 +309,11 @@ bool DxgiSwapChain::present()
             d_->ctx->Begin(rec->disjoint.Get());
             d_->ctx->End(rec->t0.Get());
         }
-        d_->ctx->CopyResource(bb.Get(), d_->canvas.Get());
+        if (!d_->hdr) d_->ctx->CopyResource(bb.Get(), d_->canvas.Get());
+        else if (!drawHdrPass(bb.Get())) {
+            static int fails = 0;
+            if (++fails <= 5) qWarning() << "[present] HDR の変換を描けない";
+        }
         if (rec) {
             d_->ctx->End(rec->t1.Get());
             d_->ctx->End(rec->disjoint.Get());
@@ -291,6 +415,9 @@ ID3D11Device*    DxgiSwapChain::device() const         { return d_->dev.Get(); }
 ID3D11Texture2D* DxgiSwapChain::canvas() const         { return d_->canvas.Get(); }
 ID3D11DeviceContext* DxgiSwapChain::context() const    { return d_->ctx.Get(); }
 QSize            DxgiSwapChain::size() const           { return d_->size; }
+bool             DxgiSwapChain::hdr() const            { return d_->hdr; }
+void             DxgiSwapChain::setUiWhite(float nit)  { d_->uiWhite = nit; }
+unsigned         DxgiSwapChain::canvasFormat() const   { return d_->hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : d_->fmt; }
 int              DxgiSwapChain::bits() const           { return d_->fmt == DXGI_FORMAT_R8G8B8A8_UNORM ? 8 : 10; }
 bool             DxgiSwapChain::tearing() const        { return d_->tearing; }
 QString          DxgiSwapChain::adapterName() const    { return d_->adapterName; }

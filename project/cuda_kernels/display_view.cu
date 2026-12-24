@@ -23,10 +23,18 @@ __device__ __forceinline__ float clamp01(float v) { return fminf(fmaxf(v, 0.0f),
 __device__ __forceinline__ int   clampi(int v, int lo, int hi) { return min(max(v, lo), hi); }
 
 // 出力 1 画素（RGBA16F。半精度は 0〜1 で 11bit 相当なので 10bit の表示にも足りる）
-__device__ __forceinline__ void put(const ViewArgs& a, int ox, int oy, float r, float g, float b)
+template <typename P> __device__ __forceinline__ void put(const ViewArgs& a, int ox, int oy, float r, float g, float b)
 {
     surf2Dwrite(make_ushort4(__half_as_ushort(__float2half_rn(clamp01(r))), __half_as_ushort(__float2half_rn(clamp01(g))),
                              __half_as_ushort(__float2half_rn(clamp01(b))), __half_as_ushort(__float2half_rn(1.0f))),
+                a.out, ox * int(sizeof(ushort4)), oy);
+}
+// HDR で出すときは 0..1 に切らない（1.0 を超える値と負の値に意味がある）
+template <> __device__ __forceinline__ void put<float4>(const ViewArgs& a, int ox, int oy, float r, float g, float b)
+{
+    if (a.hdrOutScale <= 0.0f) { r = clamp01(r); g = clamp01(g); b = clamp01(b); }
+    surf2Dwrite(make_ushort4(__half_as_ushort(__float2half_rn(r)), __half_as_ushort(__float2half_rn(g)),
+                             __half_as_ushort(__float2half_rn(b)), __half_as_ushort(__float2half_rn(1.0f))),
                 a.out, ox * int(sizeof(ushort4)), oy);
 }
 
@@ -83,13 +91,29 @@ __device__ float filteredAlpha(const SplitTex& t, float x0, float x1, float y0, 
     return s / float(nx * ny);
 }
 
-// 読んだ値 → 表示の色（0..1）。SDR（RGBA8 / RGBA16）はそのまま、HDR（RGBA16F のリニア）は SDR に圧縮する。
-//   縮小の平均はリニアのまま取り、その後で 1 回だけ圧縮する。ツールは圧縮した後の色を見る
-template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs&, F3 c) { return c; }
-template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, F3 c)
+// 読んだ値 → SDR の色（0..1）。SDR（RGBA8 / RGBA16）はそのまま、HDR（RGBA16F のリニア）は SDR に圧縮する。
+//   縮小の平均はリニアのまま取り、その後で 1 回だけ圧縮する。ツールの判定（ゼブラ・タイル境界）は HDR で出すときもこの色
+template <typename P> __device__ __forceinline__ F3 toSdr(const ViewArgs&, F3 c) { return c; }
+template <> __device__ __forceinline__ F3 toSdr<float4>(const ViewArgs& a, F3 c)
 {
     const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, a.hdrPeak);
     return { s.r, s.g, s.b };
+}
+// 読んだ値 → 画面に出す色。HDR で出すとき（hdrOutScale）だけ圧縮しない
+template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, F3 c) { return toSdr<P>(a, c); }
+template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, F3 c)
+{
+    if (a.hdrOutScale <= 0.0f) return toSdr<float4>(a, c);
+    const HdrRgb s = hdrToExt({ c.r, c.g, c.b }, a.hdrOutScale);
+    return { s.r, s.g, s.b };
+}
+// ゼブラの判定に使う輝度。shown は画面に出す色の輝度
+template <typename P> __device__ __forceinline__ float judgeLuma(const ViewArgs&, F3, float shown) { return shown; }
+template <> __device__ __forceinline__ float judgeLuma<float4>(const ViewArgs& a, F3 src, float shown)
+{
+    if (a.hdrOutScale <= 0.0f || !a.zebraOn) return shown;
+    const F3 s = toSdr<float4>(a, src);
+    return 0.2126f * s.r + 0.7152f * s.g + 0.0722f * s.b;
 }
 
 template <typename P> __device__ __forceinline__ float fetchAlpha(const SplitTex& t, int x, int y);
@@ -101,7 +125,7 @@ template <> __device__ __forceinline__ float fetchAlpha<float4>(const SplitTex& 
 template <typename P>
 __device__ __forceinline__ F3 origAt(const ViewArgs& a, int x, int y)
 {
-    return toDisplay<P>(a, fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
+    return toSdr<P>(a, fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
 }
 
 __device__ __forceinline__ float diff3(F3 p, F3 q)
@@ -153,15 +177,17 @@ __device__ void viewBody(const ViewArgs& a)
         const float cut  = a.comparePos * float(a.compareDir == 0 ? a.dispW : a.dispH);
         const float half = 0.5f * fmaxf(a.compareLineW, a.compareDir == 0 ? stepX : stepY);
         if (fabsf(d - cut) <= half) {
-            put(a, ox, oy, 1.0f, 1.0f, 1.0f);
+            put<P>(a, ox, oy, 1.0f, 1.0f, 1.0f);
             return;
         }
         useOrig = d < cut;
     }
     F3 c = a.nearest ? fetch<P>(useOrig ? a.orig : a.proc, iu, iv)
                      : filtered(useOrig ? a.origLinear : a.procLinear, u0, u1, v0, v1, a.maxTaps);
+    const F3 src = c;
     c = toDisplay<P>(a, c);
     const float luma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+    const float zl = judgeLuma<P>(a, src, luma);
 
     // 1.5) 透明な所の市松模様。処理後の画像は A を持たないので、アルファは処理前から読む。チャンネル表示では足さない（値を見るため）
     bool clear = false;
@@ -184,8 +210,8 @@ __device__ void viewBody(const ViewArgs& a)
     //    縞の向きは旧版（GL の y は下から数える: x + (H − y)）と同じ
     if (a.zebraOn && !clear) {   // 完全に透明な所は黒つぶれと数えない
         const bool stripe = fmodf(cx + (float(a.dispH) - cy), a.zebraPeriod) < a.zebraPeriod * 0.5f;
-        if (stripe && a.zebraHighOn && luma >= a.zebraHigh)     c = { 0.0f, 0.0f, 0.0f };
-        else if (stripe && a.zebraLowOn && luma <= a.zebraLow)  c = { 0.15f, 0.45f, 1.0f };
+        if (stripe && a.zebraHighOn && zl >= a.zebraHigh)     c = { 0.0f, 0.0f, 0.0f };
+        else if (stripe && a.zebraLowOn && zl <= a.zebraLow)  c = { 0.15f, 0.45f, 1.0f };
     }
 
     // 4) タイル境界: 境界をまたぐ差が両側の内側の差より不自然に大きい所を色で強調（補正前で判定）
@@ -208,7 +234,7 @@ __device__ void viewBody(const ViewArgs& a)
         }
     }
 
-    put(a, ox, oy, c.r, c.g, c.b);
+    put<P>(a, ox, oy, c.r, c.g, c.b);
 }
 
 } // namespace

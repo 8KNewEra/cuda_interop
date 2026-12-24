@@ -4,7 +4,7 @@ message("OUT_PWD  = $$OUT_PWD")
 
 QT += core gui widgets          # widgets: QApplication・QMessageBox
 win32: LIBS += -lpdh      # GPU の 3D 使用率（info_thread）
-win32: LIBS += -ldxgi -ld3d11   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp・d3d11framesync.cpp・displaytexture.cpp）
+win32: LIBS += -ldxgi -ld3d11 -ld3dcompiler   # 表示経路の色深度（displayprobe.cpp）・自前の表示（dxgiswapchain.cpp・d3d11framesync.cpp・displaytexture.cpp）
 win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine_present.cpp の表示の計測。DwmGetCompositionTimingInfo）
 
 # ---- 外部ライブラリ（すべて 3rdparty/ に同梱）----
@@ -103,6 +103,7 @@ SOURCES += \
     $$PWD/src/qmlui/present/vblankmeasure.cpp \
     $$PWD/src/qmlui/present/presenthost.cpp \
     $$PWD/src/qmlui/present/dxgiswapchain.cpp \
+    $$PWD/src/qmlui/present/hdrdisplay.cpp \
     $$PWD/src/qmlui/present/presenttimeline.cpp \
     $$PWD/src/qmlui/present/d3d11framesync.cpp \
     $$PWD/src/qmlui/present/quickinputforwarder.cpp \
@@ -165,6 +166,7 @@ HEADERS += \
     $$PWD/src/qmlui/present/vblankmeasure.h \
     $$PWD/src/qmlui/present/presenthost.h \
     $$PWD/src/qmlui/present/dxgiswapchain.h \
+    $$PWD/src/qmlui/present/hdrdisplay.h \
     $$PWD/src/qmlui/present/presenttimeline.h \
     $$PWD/src/qmlui/present/d3d11framesync.h \
     $$PWD/src/qmlui/present/quickinputforwarder.h \

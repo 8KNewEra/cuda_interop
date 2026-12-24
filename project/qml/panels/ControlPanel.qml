@@ -121,6 +121,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 LayerChip { enabled: root.active }
                 AlphaChip { visible: player.hasAlpha; enabled: root.active }
+                HdrChip { visible: player.hdrSource; enabled: root.active }
             }
             // 連番のときだけ: この 1 枚に切り替える（時刻の中央の表示を動かさないよう、上に重ねて置く）
             Row {
@@ -428,6 +429,7 @@ Rectangle {
 
                 TurnChip { visible: root.still; enabled: root.active; implicitHeight: 36 }
                 AlphaChip { visible: player.hasAlpha && root.still; enabled: root.active; implicitHeight: 36 }
+                HdrChip { visible: player.hdrSource && root.still; enabled: root.active; implicitHeight: 36 }
 
                 // 1 枚の画像: 同じ並びがほかにもあれば連番に戻せる
                 Segmented {

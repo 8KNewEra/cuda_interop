@@ -22,9 +22,9 @@
 #include <windows.h>
 
 namespace {
-constexpr unsigned kDXGI_R10G10B10A2_UNORM = 24;   // DXGI_FORMAT（canvas の形式。QQuickRenderTarget に渡す）
-constexpr unsigned kDXGI_R8G8B8A8_UNORM    = 28;
 constexpr int      kWatchdogMs  = 250;
+constexpr int      kHdrPollMs   = 1000;      // モニターの HDR の状態を見る間隔（変わっていなければ軽い）
+constexpr float    kDefaultUiWhiteNit = 203.0f;   // Windows から SDR の白が取れないとき（BT.2408）
 
 // 見えない QQuickWindow の「本当の窓」を PresentHost にする。
 //   Qt Quick はこれを見て、フォーカス（Shortcut の対象・activeFocus）、カーソル、DPI、mapToGlobal（メニューの位置）を決める
@@ -102,6 +102,14 @@ bool PresentHost::initialize(QString* error)
     if (!syncTargetSize()) { if (error) *error = "描く先のテクスチャを作れない"; return false; }
     startSlotNotifier();
 
+    // モニターの HDR の状態: 1 秒ごとと、窓に戻ってきたとき（Windows の設定を変えて戻ってきた）に見る
+    pollHdrDisplay(true);
+    hdrPoll_ = new QTimer(this);
+    hdrPoll_->setInterval(kHdrPollMs);
+    connect(hdrPoll_, &QTimer::timeout, this, [this] { pollHdrDisplay(false); });
+    hdrPoll_->start();
+    connect(this, &QWindow::activeChanged, this, [this] { if (isActive()) pollHdrDisplay(true); });
+
     ready_ = true;
     RENDER_LOG << QString("[present] 自前の表示: DXGI フリップ（%1bit、待ち行列 1 枚、vsync %2%3）。D3D11: %4（%5）。Qt Quick も D3D11")
                           .arg(swapChain_.bits())
@@ -126,6 +134,7 @@ bool PresentHost::createQuick(QString* error)
     connect(this, &QWindow::screenChanged, this, [this](QScreen* s) {
         qw_->setScreen(s);
         sizeDirty_ = true;
+        pollHdrDisplay(true);
         requestFrame();
     });
     return true;
@@ -148,6 +157,7 @@ void PresentHost::shutdown()
     ready_ = false;
     if (slotNotifier_) slotNotifier_->setEnabled(false);
     if (watchdog_) watchdog_->stop();
+    if (hdrPoll_) hdrPoll_->stop();
     if (rc_) rc_->invalidate();
 }
 
@@ -266,7 +276,7 @@ void PresentHost::renderFrame()
     if (trace_.enabled())   // 拍が頼んだ描画だけ、その拍から測る
         trace_.beginDraw(t0, kickPending_ ? kickTickVbNs_ : 0, kickPending_ ? kickTickRecvNs_ : 0,
                          kickPending_ ? kickTickPostNs_ : 0, kickPending_ ? kickGui_ : GuiActivity::Blame{}, kickPending_ && kickWaitedSlot_);
-    if (drawScene() && swapChain_.present()) {
+    if (drawScene() && matchHdrCanvas() && swapChain_.present()) {
         slotAvailable_ = false;
         kickPending_ = false;
         kickWaitedSlot_ = false;
@@ -322,15 +332,73 @@ bool PresentHost::syncTargetSize()
     // 描く先を外してから作り直す（Qt Quick が古い canvas を持ったまま ResizeBuffers しない）
     qw_->setRenderTarget(QQuickRenderTarget());
     if (!swapChain_.resize(px)) return false;
-    QQuickRenderTarget rt = QQuickRenderTarget::fromD3D11Texture(
-        swapChain_.canvas(), swapChain_.bits() == 8 ? kDXGI_R8G8B8A8_UNORM : kDXGI_R10G10B10A2_UNORM, px);
-    rt.setDevicePixelRatio(devicePixelRatio());
-    qw_->setRenderTarget(rt);
+    attachCanvas();
     resizeScene();
     logSizes("canvas");
     targetSize_ = px;
     sizeDirty_ = false;
     return true;
+}
+
+void PresentHost::attachCanvas()
+{
+    QQuickRenderTarget rt = QQuickRenderTarget::fromD3D11Texture(swapChain_.canvas(), swapChain_.canvasFormat(), swapChain_.size());
+    rt.setDevicePixelRatio(devicePixelRatio());
+    qw_->setRenderTarget(rt);
+}
+
+// ==============================================================
+// HDR で出す（docs/PLAN_HDR.md 6）
+// ==============================================================
+
+void PresentHost::setHdrMode(int mode)
+{
+    if (mode == hdrMode_) return;
+    hdrMode_ = mode;
+    updateHdrOut();
+}
+
+void PresentHost::pollHdrDisplay(bool force)
+{
+    if (!handle() || !hdrDisplay_.poll(reinterpret_cast<void*>(winId()), force)) return;
+    const HdrDisplay::State& s = hdrDisplay_.state();
+    RENDER_LOG << QString("[present] モニターの HDR: %1、SDR の白 %2 nit、最大 %3 nit")
+                          .arg(s.hdrOn ? "オン" : "オフ").arg(s.sdrWhiteNit, 0, 'f', 0).arg(s.maxNit, 0, 'f', 0);
+    hdrFailed_ = false;
+    updateHdrOut();
+    emit hdrStateChanged();
+}
+
+// 次に作るコマから、HDR 用の値（UI の白 = 1.0）か SDR 用の値かが決まる。止まっていれば engine が今のコマを作り直す
+void PresentHost::updateHdrOut()
+{
+    const HdrDisplay::State& s = hdrDisplay_.state();
+    const bool on = hdrMode_ != 0 && s.hdrOn && !hdrFailed_;
+    if (VideoEngine* eng = VideoEngine::instance())
+        eng->setHdrOut(!on ? 0.0f : s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit);
+}
+
+// canvas の形式は表のコマに合わせる: 先に作ってあるコマがあるので、設定を変えた瞬間ではなく、そのコマが表に入ったときに切り替える。
+//   どちらのコマが表に入るかは sync で決まるので、違っていたら canvas を作り直してもう一度描く（切り替わりの 1 回だけ）
+bool PresentHost::matchHdrCanvas()
+{
+    const VideoEngine* eng = VideoEngine::instance();
+    const float white = eng ? eng->frontHdrWhite() : 0.0f;
+    if (white > 0) swapChain_.setUiWhite(white);
+    const bool want = white > 0 && !hdrFailed_;
+    if (want == swapChain_.hdr()) return true;
+    qw_->setRenderTarget(QQuickRenderTarget());
+    if (!swapChain_.setHdr(want)) {
+        if (!want) { sizeDirty_ = true; return false; }   // 次の描画で canvas から作り直す（syncTargetSize）
+        qWarning() << "[present] スワップチェーンを HDR にできない（SDR で出す）";
+        hdrFailed_ = true;
+        updateHdrOut();
+    }
+    if (!swapChain_.canvas()) { sizeDirty_ = true; return false; }
+    attachCanvas();
+    RENDER_LOG << (swapChain_.hdr() ? QString("[present] 出力: HDR（PQ / BT.2020、UI の白 %1 nit）").arg(white, 0, 'f', 0)
+                                    : QString("[present] 出力: SDR"));
+    return drawScene();
 }
 
 // 見えない QQuickWindow は大きさを変えても resizeEvent が来ないので、窓・contentItem・ルートを明示して合わせる

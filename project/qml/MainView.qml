@@ -803,6 +803,8 @@ Page {
                     live: false          // 以後は再描画しない
                     hideSource: true     // 本体は描かない
                     smooth: true
+                    // HDR で出しているときは 1.0 を超える値を持てる形式で撮る（8bit だと明るい所が UI の白で切れる）
+                    format: player.hdrSource && player.hdrMode === 1 && player.hdrMonitor ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
                 }
             }
         }   // bodyHost
