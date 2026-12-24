@@ -115,9 +115,11 @@ public:
     bool    highBitDepth()    const { return rgba16_; }
     bool    hdrSource()       const { return hdr_; }   // 今の素材を HDR（RGBA16F）で処理している
     // HDR 素材を HDR で出すときの UI の白（nit）。0 = SDR に圧縮して出す（PresentHost が表示モードとモニターの状態から決める）。
+    //   maxNit: この明るさに収まるように圧縮する（モニターの最大）。0 = 圧縮しない（そのまま）。
     //   次に描くコマから使い、止まっていれば今のコマを描き直す
-    void    setHdrOut(float uiWhiteNit);
+    void    setHdrOut(float uiWhiteNit, float maxNit);
     bool    hdrOut()          const { return outHdrWhite() > 0; }
+    float   hdrOutMaxNit()    const { return hdrOut() ? hdrMaxNit_ : 0.0f; }
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
@@ -322,8 +324,10 @@ private:
     ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
     ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
     float  hdrWhite_ = 0;                 // setHdrOut の値
+    float  hdrMaxNit_ = 0;
     float  outHdrWhite() const { return hdr_ ? hdrWhite_ : 0.0f; }   // 今の素材に使う値
     float  renderedHdrWhite_ = 0;         // 最後に描いたコマが使った値（描き直しが要るか）
+    float  renderedHdrMax_ = 0;
     int    turn_ = 0;                     // 向き（setTurn。次のファイルを開くとき PlayerController が入れ直す）
     QSize  displayCap_;                   // 組のテクスチャの大きさ（画面の大きさの最大。頼まれた大きさが超えたら広げる）
     void   updateDisplayCap(const QSize& atLeast = QSize());

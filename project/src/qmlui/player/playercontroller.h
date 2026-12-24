@@ -109,7 +109,7 @@ class PlayerController : public QObject
     Q_PROPERTY(int  alphaBackground READ alphaBackground WRITE setAlphaBackground NOTIFY filterChanged)   // 0 見ない / 1 黒 / 2 白 / 3 市松模様
     // HDR 素材の表示（HdrChip）。hdrMonitor = 窓があるモニターで Windows の HDR がオン、hdrOutput = 今 HDR で出している
     Q_PROPERTY(bool hdrSource   READ hdrSource   NOTIFY stateChanged)
-    Q_PROPERTY(int  hdrMode     READ hdrMode     WRITE setHdrMode NOTIFY hdrChanged)   // 0 SDR で表示 / 1 そのまま
+    Q_PROPERTY(int  hdrMode     READ hdrMode     WRITE setHdrMode NOTIFY hdrChanged)   // 0 SDR で表示 / 1 そのまま / 2 モニターに合わせる
     Q_PROPERTY(bool hdrMonitor  READ hdrMonitor  NOTIFY hdrChanged)
     Q_PROPERTY(int  hdrMaxNit   READ hdrMaxNit   NOTIFY hdrChanged)
     Q_PROPERTY(QVariantMap filterParams READ filterParams NOTIFY filterChanged)

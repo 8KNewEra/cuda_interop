@@ -4,7 +4,7 @@
 //     デコードの変換が PQ / HLG の信号からここへ直す（hdrToLinear）
 //   SDR で出すとき（hdrToSdr）: 明るさの圧縮（BT.2390 の EETF を RGB の最大値にかけ、3 色に同じ倍率）
 //     → BT.709 の色域（はみ出した色は 0..1 に切る）→ sRGB のカーブ → 0..1
-//   HDR で出すとき（hdrToExt）: 圧縮せず BT.709 の色で、0..1 の外まで延ばした sRGB のカーブの値にする（1.0 = UI の白。DxgiSwapChain が PQ に直す）
+//   HDR で出すとき（hdrToExt。「モニターに合わせる」なら、その前に hdrFit でモニターの最大まで圧縮する）: BT.709 の色で、0..1 の外まで延ばした sRGB のカーブの値にする（1.0 = UI の白。DxgiSwapChain が PQ に直す）
 //   カーネル（decode_10bit / decode_cpu / display_view / hdr_view）と C++ の両方から読む。
 //   ホストでも同じ式を動かせる（Qt・FFmpeg に依存しない）
 // ==============================================================
@@ -64,20 +64,29 @@ HDR_HD HdrRgb hdrToLinear(float r, float g, float b, int trc)
     return { pqToLinear(r) * k, pqToLinear(g) * k, pqToLinear(b) * k };
 }
 
-// BT.2390 の EETF: 明るさ v（1.0 = 203 nit）を、最大 peak の素材から最大 1.0 の画面へ縮める。peak <= 1 なら 1.0 で切るだけ
-HDR_HD float hdrCompress(float v, float peak)
+// BT.2390 の EETF: 明るさ v（1.0 = 203 nit）を、最大 peak の素材から最大 dst の画面へ縮める（SDR は dst = 1.0）。
+//   peak <= dst なら dst で切るだけ。暗い所（ks まで）は変えない
+HDR_HD float hdrCompress(float v, float peak, float dst = 1.0f)
 {
     if (v <= 0.0f) return 0.0f;
-    if (peak <= 1.0f) return fminf(v, 1.0f);
+    if (peak <= dst) return fminf(v, dst);
     const float k     = kHdrWhiteNit / kHdrPqMaxNit;
     const float pqMax = linearToPq(peak * k);
     const float e1    = fminf(linearToPq(v * k) / pqMax, 1.0f);
-    const float maxL  = linearToPq(k) / pqMax;            // 画面の最大（素材の最大を 1 として）
+    const float maxL  = linearToPq(dst * k) / pqMax;      // 画面の最大（素材の最大を 1 として）
     const float ks    = fmaxf(1.5f * maxL - 0.5f, 0.0f);  // ここまではそのまま
-    if (e1 <= ks) return fminf(v, 1.0f);
+    if (e1 <= ks) return fminf(v, dst);
     const float t = (e1 - ks) / (1.0f - ks), t2 = t * t, t3 = t2 * t;
     const float e2 = (2.0f * t3 - 3.0f * t2 + 1.0f) * ks + (t3 - 2.0f * t2 + t) * (1.0f - ks) + (3.0f * t2 - 2.0f * t3) * maxL;
-    return fminf(pqToLinear(e2 * pqMax) / k, 1.0f);
+    return fminf(pqToLinear(e2 * pqMax) / k, dst);
+}
+
+// モニターの最大 dst に収める（リニアのまま。RGB の最大値を圧縮し、3 色に同じ倍率）
+HDR_HD HdrRgb hdrFit(HdrRgb c, float peak, float dst)
+{
+    const float m = fmaxf(c.r, fmaxf(c.g, c.b));
+    const float s = m > 0.0f ? hdrCompress(m, peak, dst) / m : 0.0f;
+    return { c.r * s, c.g * s, c.b * s };
 }
 
 HDR_HD float hdrSrgbCurve(float v)

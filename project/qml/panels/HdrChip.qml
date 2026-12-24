@@ -7,7 +7,9 @@ import ".."
 ChipButton {
     id: root
     visible: player.hdrSource
-    text: "HDR: " + (player.hdrMode === 1 && player.hdrMonitor ? "そのまま" : "SDR で表示")
+    readonly property string maxText: player.hdrMaxNit > 0 ? player.hdrMaxNit + " nit" : "明るさ"
+    readonly property string offNote: "Windows の HDR をオンにすると使えます（それまでは SDR で表示）"
+    text: "HDR: " + (!player.hdrMonitor || player.hdrMode === 0 ? "SDR で表示" : player.hdrMode === 1 ? "そのまま" : "モニターに合わせる")
     tip: !player.hdrMonitor ? "Windows の HDR がオフなので SDR で表示しています" : "HDR の動画の表示のしかた"
     onClicked: pop.opened ? pop.close() : pop.open()
 
@@ -21,10 +23,9 @@ ChipButton {
         contentItem: Column {
             spacing: 2
             Repeater {
-                model: [{ v: 0, t: "SDR で表示", d: "明るい所を圧縮して、普通の画面の明るさに収める" },
-                        { v: 1, t: "そのまま", d: player.hdrMonitor
-                              ? "素材の明るさのまま出す" + (player.hdrMaxNit > 0 ? "（モニターの最大 " + player.hdrMaxNit + " nit を超える所は白くつぶれる）" : "")
-                              : "Windows の HDR をオンにすると使えます（それまでは SDR で表示）" }]
+                model: [{ v: 2, t: "モニターに合わせる（標準）", d: player.hdrMonitor ? "明るい所だけをなだらかに縮めて、モニターの最大（" + root.maxText + "）に収める" : root.offNote },
+                        { v: 1, t: "そのまま", d: player.hdrMonitor ? "素材の明るさのまま出す（モニターの最大を超える所は白くつぶれる）" : root.offNote },
+                        { v: 0, t: "SDR で表示", d: "明るい所を圧縮して、普通の画面の明るさに収める" }]
                 delegate: AbstractButton {
                     id: item
                     required property var modelData

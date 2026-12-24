@@ -85,7 +85,7 @@ bool PlayerController::hdrSource() const
 
 void PlayerController::setHdrMode(int mode)
 {
-    mode = std::clamp(mode, 0, 1);
+    mode = std::clamp(mode, 0, 2);
     if (g_AppSettings.hdr_display_mode == mode) return;
     g_AppSettings.hdr_display_mode = mode;
     emit hdrChanged();    // PresentHost が受けて engine に伝える（qmlapp.cpp）

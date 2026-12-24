@@ -25,6 +25,7 @@ namespace {
 constexpr int      kWatchdogMs  = 250;
 constexpr int      kHdrPollMs   = 1000;      // モニターの HDR の状態を見る間隔（変わっていなければ軽い）
 constexpr float    kDefaultUiWhiteNit = 203.0f;   // Windows から SDR の白が取れないとき（BT.2408）
+constexpr float    kDefaultMaxNit = 1000.0f;      // モニターの最大が取れないとき
 
 // 見えない QQuickWindow の「本当の窓」を PresentHost にする。
 //   Qt Quick はこれを見て、フォーカス（Shortcut の対象・activeFocus）、カーソル、DPI、mapToGlobal（メニューの位置）を決める
@@ -374,8 +375,9 @@ void PresentHost::updateHdrOut()
 {
     const HdrDisplay::State& s = hdrDisplay_.state();
     const bool on = hdrMode_ != 0 && s.hdrOn && !hdrFailed_;
-    if (VideoEngine* eng = VideoEngine::instance())
-        eng->setHdrOut(!on ? 0.0f : s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit);
+    const float white = !on ? 0.0f : s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit;
+    const float maxNit = !on || hdrMode_ != 2 ? 0.0f : s.maxNit > 0 ? s.maxNit : kDefaultMaxNit;   // 2 = モニターに合わせる
+    if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(white, maxNit);
 }
 
 // canvas の形式は表のコマに合わせる: 先に作ってあるコマがあるので、設定を変えた瞬間ではなく、そのコマが表に入ったときに切り替える。

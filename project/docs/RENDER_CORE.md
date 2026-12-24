@@ -59,7 +59,7 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
     （`PresentHost::syncTargetSize`）。コピーの GPU の時間は 16K60p の 4 倍速・全画面で中央値 0.031ms（5 秒ごとの平均 0.01〜0.02ms。
     CSV の `copy_gpu_ms`）なので、なくす手間に見合わないと判断して残した（2026-12）。全画面の出入りの直後だけ 10〜15ms の回がある
     （画面合成の切り替え）。
-  - **HDR で出すとき**（HDR 素材で表示モードが「そのまま」のときだけ）は canvas を RGBA16F にし、`CopyResource` の代わりに PQ への変換を描く
+  - **HDR で出すとき**（HDR 素材で表示モードが「SDR で表示」以外、Windows の HDR がオンのときだけ）は canvas を RGBA16F にし、`CopyResource` の代わりに PQ への変換を描く
     （`DxgiSwapChain::setHdr`・`PresentHost::matchHdrCanvas`。`PLAN_HDR.md` 6）。`copy_gpu_ms` はその変換の時間になる。
   - 1 枚の流れ: 待機ハンドルの合図（前の絵が画面に入った）→ `polishItems` → `beginFrame` → `sync` → `render`
     → `D3D11FrameSync::beginDraw` → `endFrame` → `endDraw`（drawn の合図）→ `CopyResource` → `Present`。

@@ -60,7 +60,8 @@ struct ViewArgs
 
     // HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う）: 素材の最大の明るさ ÷ 203 nit（hdr_color.h）
     float hdrPeak = 1.0f;
-    float hdrOutScale = 0.0f;           // HDR で出す: 203 ÷ UI の白（nit）。圧縮せず hdrToExt の値を書く。0 = SDR に圧縮する
+    float hdrOutScale = 0.0f;           // HDR で出す: 203 ÷ UI の白（nit）。hdrToExt の値を書く。0 = SDR に圧縮する
+    float hdrOutMax = 0.0f;             // HDR で出すとき、モニターの最大 ÷ 203 nit に収める（hdrFit）。0 = 圧縮しない
 };
 
 // ブロックは 32×8（出力 1 画素 1 スレッド）

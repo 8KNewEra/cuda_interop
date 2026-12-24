@@ -99,12 +99,14 @@ template <> __device__ __forceinline__ F3 toSdr<float4>(const ViewArgs& a, F3 c)
     const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, a.hdrPeak);
     return { s.r, s.g, s.b };
 }
-// 読んだ値 → 画面に出す色。HDR で出すとき（hdrOutScale）だけ圧縮しない
+// 読んだ値 → 画面に出す色。HDR で出すとき（hdrOutScale）は SDR にせず、モニターの最大に収める（hdrOutMax）かそのまま
 template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, F3 c) { return toSdr<P>(a, c); }
 template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, F3 c)
 {
     if (a.hdrOutScale <= 0.0f) return toSdr<float4>(a, c);
-    const HdrRgb s = hdrToExt({ c.r, c.g, c.b }, a.hdrOutScale);
+    HdrRgb v = { c.r, c.g, c.b };
+    if (a.hdrOutMax > 0.0f) v = hdrFit(v, a.hdrPeak, a.hdrOutMax);
+    const HdrRgb s = hdrToExt(v, a.hdrOutScale);
     return { s.r, s.g, s.b };
 }
 // ゼブラの判定に使う輝度。shown は画面に出す色の輝度

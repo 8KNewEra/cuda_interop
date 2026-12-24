@@ -72,10 +72,11 @@ void VideoEngine::setTurn(int turn)
     }
 }
 
-void VideoEngine::setHdrOut(float uiWhiteNit)
+void VideoEngine::setHdrOut(float uiWhiteNit, float maxNit)
 {
-    if (uiWhiteNit == hdrWhite_) return;
+    if (uiWhiteNit == hdrWhite_ && maxNit == hdrMaxNit_) return;
     hdrWhite_ = uiWhiteNit;
+    hdrMaxNit_ = maxNit;
     if (hdr_ && !redisplayPending_) {
         redisplayPending_ = true;
         QTimer::singleShot(0, this, [this] { redisplay(); });
@@ -123,6 +124,7 @@ bool VideoEngine::renderDisplay()
     if (out.isEmpty()) return false;
     renderedView_ = view_;
     renderedHdrWhite_ = outHdrWhite();
+    renderedHdrMax_ = hdrOutMaxNit();
 
     // 拡大表示（映す範囲が画像より狭い向き）は外側も余分に描く（kOverscan）。倍率は変えず、余白は出力の整数画素
     {
@@ -148,6 +150,7 @@ bool VideoEngine::renderDisplay()
     a.origLinear = frames_.in().texLinear;
     a.hdrPeak = hdr_ ? hdrPeak() : 1.0f;
     a.hdrOutScale = renderedHdrWhite_ > 0 ? kHdrWhiteNit / renderedHdrWhite_ : 0.0f;
+    a.hdrOutMax = renderedHdrMax_ / kHdrWhiteNit;
     a.srcW = width_;
     a.srcH = height_;
     a.turn  = turn_;
@@ -212,7 +215,7 @@ void VideoEngine::redisplay()
     redisplayPending_ = false;
     if (!initialize_completed_flag || !frame_valid_ || !frames_.valid() || releasing_) return;
     if (encode_state != STATE_NOT_ENCODE) return;
-    if (view_ == renderedView_ && outHdrWhite() == renderedHdrWhite_) return;   // 最後に描いたコマがもう今の範囲・今の出し方
+    if (view_ == renderedView_ && outHdrWhite() == renderedHdrWhite_ && hdrOutMaxNit() == renderedHdrMax_) return;   // 最後に描いたコマがもう今の範囲・今の出し方
     auto retryLater = [this](int ms) {
         if (redisplayPending_) return;
         redisplayPending_ = true;
