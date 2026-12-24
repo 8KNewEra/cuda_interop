@@ -2,15 +2,16 @@ import QtQuick
 import QtQuick.Controls
 import ".."
 
-// HDR 素材の表示の切り替え（PQ / HLG の動画を開いているときだけ出す。ControlPanel）
-//   画像保存・書き出し・ヒストグラム・スポイトは、どちらを選んでも SDR に圧縮した値
+// HDR 素材の表示モードの切り替え（PQ / HLG の動画を開いているときだけ出す。ControlPanel）。docs/RENDER_CORE.md 1.5
+//   v は HdrDisplayMode（__global__.h）。モニターの HDR がオフの間は、どれを選んでも SDR で表示する
+//   画像保存・書き出し・ヒストグラム・スポイトは、どれを選んでも SDR に圧縮した値
 ChipButton {
     id: root
     visible: player.hdrSource
     readonly property string maxText: player.hdrMaxNit > 0 ? player.hdrMaxNit + " nit" : "明るさ"
-    readonly property string offNote: "Windows の HDR をオンにすると使えます（それまでは SDR で表示）"
+    readonly property string offNote: "このモニターは HDR がオフか、非対応です（SDR で表示します）"
     text: "HDR: " + (!player.hdrMonitor || player.hdrMode === 0 ? "SDR で表示" : player.hdrMode === 1 ? "そのまま" : "モニターに合わせる")
-    tip: !player.hdrMonitor ? "Windows の HDR がオフなので SDR で表示しています" : "HDR の動画の表示のしかた"
+    tip: !player.hdrMonitor ? offNote : "HDR の動画の表示のしかた"
     onClicked: pop.opened ? pop.close() : pop.open()
 
     Popup {

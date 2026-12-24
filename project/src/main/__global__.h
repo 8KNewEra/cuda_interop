@@ -53,6 +53,13 @@ extern "C" {
 }
 
 // アプリ設定を保持する構造体
+// HDR 素材の表示モード（docs/RENDER_CORE.md 1.5）。FIT・ASIS はモニターの HDR で出す（Windows の HDR がオフなら SDR）。ini に入る値
+enum HdrDisplayMode {
+    HDR_SHOW_SDR  = 0,   // SDR で表示
+    HDR_SHOW_ASIS = 1,   // そのまま
+    HDR_SHOW_FIT  = 2,   // モニターに合わせる
+};
+
 struct AppSettings
 {
     // Path
@@ -61,7 +68,7 @@ struct AppSettings
 
     // Info
     bool videoInfo_flag = false;
-    int  hdr_display_mode = 2;          // HDR 素材の表示: 0 = SDR で表示、1 = そのまま、2 = モニターに合わせる（1・2 はモニターの HDR で出す。docs/PLAN_HDR.md 6）
+    int  hdr_display_mode = HDR_SHOW_FIT;   // HdrDisplayMode
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";

@@ -78,6 +78,7 @@ bool PlayerController::hasAlpha() const
     return run_decode_thread && !opening_ && engine_ && engine_->sourceHasAlpha();
 }
 
+// ---- HDR 素材の表示（docs/RENDER_CORE.md 1.5）----
 bool PlayerController::hdrSource() const
 {
     return run_decode_thread && !opening_ && engine_ && engine_->hdrSource();
@@ -85,13 +86,14 @@ bool PlayerController::hdrSource() const
 
 void PlayerController::setHdrMode(int mode)
 {
-    mode = std::clamp(mode, 0, 2);
+    mode = std::clamp(mode, int(HDR_SHOW_SDR), int(HDR_SHOW_FIT));
     if (g_AppSettings.hdr_display_mode == mode) return;
     g_AppSettings.hdr_display_mode = mode;
     emit hdrChanged();    // PresentHost が受けて engine に伝える（qmlapp.cpp）
     emit infoChanged();
 }
 
+// 窓があるモニターの HDR の状態（PresentHost::hdrStateChanged から。qmlapp.cpp）
 void PlayerController::setHdrMonitor(bool on, int maxNit)
 {
     if (on == hdrMonitor_ && maxNit == hdrMaxNit_) return;

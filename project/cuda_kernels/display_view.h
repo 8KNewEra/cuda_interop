@@ -58,10 +58,10 @@ struct ViewArgs
     float seamThr = 0.1f;               // 段差のしきい値（0..1）
     float seamColor[3] = {1.0f, 1.0f, 1.0f};
 
-    // HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う）: 素材の最大の明るさ ÷ 203 nit（hdr_color.h）
-    float hdrPeak = 1.0f;
-    float hdrOutScale = 0.0f;           // HDR で出す: 203 ÷ UI の白（nit）。hdrToExt の値を書く。0 = SDR に圧縮する
-    float hdrOutMax = 0.0f;             // HDR で出すとき、モニターの最大 ÷ 203 nit に収める（hdrFit）。0 = 圧縮しない
+    // ---- HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う。式は hdr_color.h）----
+    float hdrPeak = 1.0f;               // 素材の最大の明るさ ÷ 203 nit
+    float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す
+    float hdrOutMax = 0.0f;             // HDR で出すとき: この明るさ（÷ 203 nit）に収まるように圧縮する。0 = 圧縮しない
 };
 
 // ブロックは 32×8（出力 1 画素 1 スレッド）

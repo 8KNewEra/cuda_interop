@@ -235,7 +235,7 @@ flowchart LR
 | FilterPanel | 右ドロワー。タブ「画像処理」「表示ツール」。各 *Params.qml を並べる |
 | EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
 | AlphaChip | 透明な画像の背景の選択（市松・黒・白・無視） |
-| HdrChip | HDR 素材の表示モードの選択（モニターに合わせる・そのまま・SDR で表示。`PLAN_HDR.md` 6） |
+| HdrChip | HDR 素材の表示モードの選択（モニターに合わせる・そのまま・SDR で表示。`RENDER_CORE.md` 1.5） |
 | LayerChip | EXR のレイヤーの選択（2 つ以上あるときだけ） |
 | TurnChip | 回転・反転（`player.turnView`。`IMG_PROCESS_CORE.md` 8.1） |
 
@@ -340,6 +340,8 @@ flowchart LR
     いくつも選んで開くと同時に起動するので、最初のプロセスの窓ができるまでほかは mutex で待つ（最後に渡されたものが残る）。
     ファイルなしで起動したときは、いつも新しい窓。
 - 透明度のある画像では操作パネルに「背景」（`AlphaChip.qml`。`player.hasAlpha` / `alphaBackground`）を出す。計算は `DECODE_CORE.md` 4.1。
+- HDR 素材では同じ場所に表示モードの選択（`HdrChip.qml`。`player.hdrSource` / `hdrMode`）を出す。窓があるモニターの HDR がオフ（`hdrMonitor` が false）なら、
+  選んだモードは覚えたまま「SDR で表示」と出す。知らせの道は `qmlapp.cpp`（`PresentHost::hdrStateChanged` → `setHdrMonitor`、`hdrChanged` → `PresentHost::setHdrMode`）。
 - **1 枚の画像**（`player.stillImage`。2026-12-23）: 操作パネルは時間・スライダー・ジャンプ・再生ボタン・速度・音量を隠し、名前と大きさ・前後の画像への
   移動（`openNeighbor`。← →）・「連番 / この 1 枚」（`canSwitchSequence` のときだけ）・画像保存を出す。動画情報は再生に関する行を隠す。書き出しは使えない。
   開いている途中（`player.opening`）も同じ見た目のままにして、移動のたびに切り替わらないようにする。
@@ -543,5 +545,5 @@ flowchart LR
 - ズーム表示を「1 画素 = ○px」に
 - ベンチマークモード（性能 HUD は実装済み。一定区間の平均・最悪値・パーセンタイルを CSV に記録する機能は未）
 - マルチ GPU デコードの続き（`DECODE_CORE.md` の 8.13）
-- ディザ付きの画面表示（8bit の色バッファしか取れない環境向け。保存・書き出しのディザは対応済み）。HDR の PQ / HLG 引き継ぎは非対応の方針
+- ディザ付きの画面表示（8bit の色バッファしか取れない環境向け。保存・書き出しのディザは対応済み）
 - 2 ファイル比較

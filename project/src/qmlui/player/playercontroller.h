@@ -107,9 +107,9 @@ class PlayerController : public QObject
     //   キー一覧と範囲は playercontroller_settings.cpp の setFilterParam を参照
     Q_PROPERTY(bool hasAlpha READ hasAlpha NOTIFY stateChanged)   // 開いている画像に透明度がある
     Q_PROPERTY(int  alphaBackground READ alphaBackground WRITE setAlphaBackground NOTIFY filterChanged)   // 0 見ない / 1 黒 / 2 白 / 3 市松模様
-    // HDR 素材の表示（HdrChip）。hdrMonitor = 窓があるモニターで Windows の HDR がオン、hdrOutput = 今 HDR で出している
+    // HDR 素材の表示（HdrChip）。hdrMonitor = 窓があるモニターで Windows の HDR がオン、hdrMaxNit = そのモニターの最大の明るさ
     Q_PROPERTY(bool hdrSource   READ hdrSource   NOTIFY stateChanged)
-    Q_PROPERTY(int  hdrMode     READ hdrMode     WRITE setHdrMode NOTIFY hdrChanged)   // 0 SDR で表示 / 1 そのまま / 2 モニターに合わせる
+    Q_PROPERTY(int  hdrMode     READ hdrMode     WRITE setHdrMode NOTIFY hdrChanged)   // HdrDisplayMode
     Q_PROPERTY(bool hdrMonitor  READ hdrMonitor  NOTIFY hdrChanged)
     Q_PROPERTY(int  hdrMaxNit   READ hdrMaxNit   NOTIFY hdrChanged)
     Q_PROPERTY(QVariantMap filterParams READ filterParams NOTIFY filterChanged)
@@ -134,9 +134,9 @@ public:
     // CUDA の初期化（engine）。QML を読み込む前に呼ぶ
     bool initialize();
     // 表示（ウィンドウの色バッファ）の色深度。main がシーングラフの初期化後に渡す（10 / 8）
+    void setDisplayBits(int bits) { displayBits_ = bits; emit infoChanged(); }
     // 窓があるモニターの HDR の状態（PresentHost から）
     void setHdrMonitor(bool on, int maxNit);
-    void setDisplayBits(int bits) { displayBits_ = bits; emit infoChanged(); }
     // 画面に出るまでの深さ（DisplayProbe が渡す。displayprobe.h）
     //   モニター出力（NVIDIA の 8bpc / 10bpc。0 = 取れない）
     void setOutputBits(int bits)      { if (bits != outputBits_) { outputBits_ = bits; emit infoChanged(); } }

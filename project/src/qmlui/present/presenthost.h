@@ -48,7 +48,8 @@ public:
     // swapchain の D3D11 のデバイス（DisplayProbe が画面合成を調べるのに使い回す）
     ID3D11Device* d3dDevice() const { return swapChain_.device(); }
 
-    // HDR 素材の表示モード（AppSettings::hdr_display_mode）。HDR で出すのは、モードが SDR 以外で Windows の HDR がオンのときだけ
+    // ---- HDR で出す（docs/RENDER_CORE.md 1.5）----
+    // HDR 素材の表示モード（HdrDisplayMode）。HDR で出すのは、SDR 以外のモードで Windows の HDR がオンのときだけ
     void setHdrMode(int mode);
     const HdrDisplay::State& hdrState() const { return hdrDisplay_.state(); }
 
@@ -88,7 +89,7 @@ private:
     bool syncTargetSize();          // 窓の大きさ・DPI に canvas と描く先を合わせる
     void attachCanvas();            // 今の canvas を Qt Quick の描く先にする
     void pollHdrDisplay(bool force);   // モニターの HDR の状態を見る
-    void updateHdrOut();            // engine に HDR で作るか（UI の白の nit）を伝える
+    void updateHdrOut();            // 表示モードとモニターの状態から出し方を決めて engine に渡す
     bool matchHdrCanvas();          // 今描いた表のコマ（HDR 用 / SDR 用）に canvas を合わせる。変えたら描き直す
     void resizeScene();             // 見えない QQuickWindow・その中身（contentItem）・QML のルートを窓の大きさ（論理）に合わせる
     QSize pixelSize() const;
@@ -109,7 +110,7 @@ private:
     QTimer*              watchdog_ = nullptr;
     HdrDisplay           hdrDisplay_;
     QTimer*              hdrPoll_ = nullptr;
-    int                  hdrMode_ = 0;
+    int                  hdrMode_ = 0;      // HdrDisplayMode（setHdrMode）
     bool                 hdrFailed_ = false;   // スワップチェーンを HDR にできなかった（モニターの状態が変わるまで SDR で出す）
 
     bool ready_ = false;

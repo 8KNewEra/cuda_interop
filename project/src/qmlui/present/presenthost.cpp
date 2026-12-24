@@ -349,7 +349,7 @@ void PresentHost::attachCanvas()
 }
 
 // ==============================================================
-// HDR で出す（docs/PLAN_HDR.md 6）
+// HDR で出す（docs/RENDER_CORE.md 1.5）
 // ==============================================================
 
 void PresentHost::setHdrMode(int mode)
@@ -370,14 +370,16 @@ void PresentHost::pollHdrDisplay(bool force)
     emit hdrStateChanged();
 }
 
-// 次に作るコマから、HDR 用の値（UI の白 = 1.0）か SDR 用の値かが決まる。止まっていれば engine が今のコマを作り直す
+// 次に作るコマから効く。止まっていれば engine が今のコマを作り直す
 void PresentHost::updateHdrOut()
 {
     const HdrDisplay::State& s = hdrDisplay_.state();
-    const bool on = hdrMode_ != 0 && s.hdrOn && !hdrFailed_;
-    const float white = !on ? 0.0f : s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit;
-    const float maxNit = !on || hdrMode_ != 2 ? 0.0f : s.maxNit > 0 ? s.maxNit : kDefaultMaxNit;   // 2 = モニターに合わせる
-    if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(white, maxNit);
+    VideoEngine::HdrOut out;
+    if (hdrMode_ != HDR_SHOW_SDR && s.hdrOn && !hdrFailed_) {
+        out.whiteNit = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit;
+        if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = s.maxNit > 0 ? s.maxNit : kDefaultMaxNit;
+    }
+    if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(out);
 }
 
 // canvas の形式は表のコマに合わせる: 先に作ってあるコマがあるので、設定を変えた瞬間ではなく、そのコマが表に入ったときに切り替える。

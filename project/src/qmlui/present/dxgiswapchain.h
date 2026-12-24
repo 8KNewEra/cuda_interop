@@ -10,10 +10,10 @@
 //     ・canvas: 描く先のテクスチャ（バックバッファと同じ大きさ・形式）。present() でバックバッファへコピーして Present する
 //     ・HDR で出すとき（setHdr）: canvas を RGBA16F にし、コピーの代わりに変換を描く（スワップチェーンは同じまま、色空間だけ PQ に切り替える）。
 //       canvas の値は、0..1 の外まで延ばした sRGB のカーブの値（BT.709 の色、1.0 = UI の白）。UI は SDR と同じ色のまま描けばよい
-//       （hdr_color.h の hdrToExt。docs/PLAN_HDR.md 6）
+//       （hdr_color.h の hdrToExt。docs/RENDER_CORE.md 1.5）
 //     ・表示の統計（どの present がどの vblank に出たか）
-//     ・計測（setCopyTiming で入れたときだけ）: canvas → バックバッファのコピーの GPU の時間（D3D11 の timestamp）
-//   Qt Quick は同じデバイスと immediate context で canvas に描く（PresentHost）
+//     ・計測（setCopyTiming で入れたときだけ）: canvas → バックバッファのコピー（HDR なら変換）の GPU の時間（D3D11 の timestamp）
+//   Qt Quick は同じデバイスと immediate context で canvas に描く（PresentHost）。HDR の変換は終わりに ClearState するので、状態は残らない
 //
 //   待機ハンドル（waitableHandle）: 前に Present した絵が画面に入り、次を積んでよくなると合図が来る（待ち行列 1 枚）。
 //     合図 1 回につき Present 1 回。待つのは呼ぶ側（PresentHost は QWinEventNotifier で受ける）

@@ -29,6 +29,7 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
 | `src/qmlui/present/presenthost.*` | 見える窓、いつ描いて Present するか（1 章） |
 | `src/qmlui/present/dxgiswapchain.*` / `d3d11framesync.*` / `quickinputforwarder.*` / `src/qmlui/engine/displaytexture.*` | スワップチェーン・描画と CUDA の順番（共有フェンス）・入力の受け渡し・組のテクスチャ |
 | `src/imageprocess/framestore.*` / `d3d11planes.*` | 全解像度の入力・処理後（D3D11 のテクスチャを CUDA に取り込んだ array） |
+| `src/qmlui/present/hdrdisplay.*` | 窓があるモニターの HDR の状態（1.5） |
 | `src/qmlui/present/vblankclock.*` / `vblankmeasure.*` | ウィンドウのモニターの vblank の時刻と周期、拍（VRR の間は自分で刻む）／ 周期と VRR の測り方（2.1） |
 | `src/qmlui/engine/videoengine.cpp` | upload・処理 |
 | `src/qmlui/engine/videoengine_present.cpp` | 拍・描画の前後・画面に出たコマの計測（1・8 章） |
@@ -59,8 +60,7 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
     （`PresentHost::syncTargetSize`）。コピーの GPU の時間は 16K60p の 4 倍速・全画面で中央値 0.031ms（5 秒ごとの平均 0.01〜0.02ms。
     CSV の `copy_gpu_ms`）なので、なくす手間に見合わないと判断して残した（2026-12）。全画面の出入りの直後だけ 10〜15ms の回がある
     （画面合成の切り替え）。
-  - **HDR で出すとき**（HDR 素材で表示モードが「SDR で表示」以外、Windows の HDR がオンのときだけ）は canvas を RGBA16F にし、`CopyResource` の代わりに PQ への変換を描く
-    （`DxgiSwapChain::setHdr`・`PresentHost::matchHdrCanvas`。`PLAN_HDR.md` 6）。`copy_gpu_ms` はその変換の時間になる。
+  - **HDR で出すとき**だけ canvas を RGBA16F にし、`CopyResource` の代わりに PQ への変換を描く（1.5）。
   - 1 枚の流れ: 待機ハンドルの合図（前の絵が画面に入った）→ `polishItems` → `beginFrame` → `sync` → `render`
     → `D3D11FrameSync::beginDraw` → `endFrame` → `endDraw`（drawn の合図）→ `CopyResource` → `Present`。
     待機ハンドルは `QWinEventNotifier` で受けるので GUI スレッドは待たない。
@@ -146,6 +146,77 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
   ウィンドウの一部が抜けたり前のコマが出たりしていた。D3D11 では drawn を `endFrame` の後に進めるのでこの問題は無い。
   画面に入った後に合図を出すと、合図が画面の切り替え（次の vblank）まで遅れ、engine がそれを待ってコマの受け取りが 2 vblank 遅れる
   （以前の Qt の窓で、60fps の素材が 55fps）。
+
+### 1.5 HDR モニターへの出力
+
+HDR 素材（PQ / HLG）だけの道。SDR の素材と「SDR で表示」は、これまでの 10bit の canvas とコピーのまま。
+素材をどう読んで RGBA16F にするか・対応する動画・制限は `PLAN_HDR.md`、色の式は `cuda_kernels/hdr_color.h`。
+
+```
+入力（RGBA16F、BT.2020 のリニア、1.0 = 203 nit）
+ → display_view: 縮小 →（モニターに合わせる: hdrFit）→ hdrToExt → 組のテクスチャ（RGBA16F）
+ → Qt Quick が UI と重ねる → canvas（RGBA16F）
+ → DxgiSwapChain::drawHdrPass: リニア → nit → BT.2020 → PQ → バックバッファ（R10G10B10A2。色空間だけ PQ / BT.2020）
+```
+
+**表示モード**（`HdrDisplayMode`。ini の `Info/hdr_mode`。操作パネルの `HdrChip.qml`）
+
+| モード | 明るさ | 使う所 |
+|---|---|---|
+| モニターに合わせる（標準） | モニターの最大（DXGI の `MaxLuminance`）まで BT.2390 で圧縮。素材の最大がそれ以下なら何もしない | 普段 |
+| そのまま | 圧縮しない。モニターの最大を超える所はモニター任せ（つぶれる） | 値の確認 |
+| SDR で表示 | 203 nit まで圧縮して SDR で出す（`hdrToSdr`） | SDR の書き出しと同じ見え方 |
+
+- **HDR で出す条件**: HDR 素材を開いている・モードが「SDR で表示」以外・窓があるモニターで Windows の HDR がオン。欠けたら SDR で出す。
+- **canvas の値**: 0..1 の外まで延ばした sRGB のカーブの値（BT.709 の色。1.0 = UI の白）。UI は SDR と同じ色のまま描け、半透明の混ざり方も
+  SDR と同じ。映像だけが 1.0 を超える値（UI の白より明るい）と負の値（BT.709 の外の色）を持つ。Qt Quick はどちらも切らずに通す。
+- **UI の白**: Windows の「SDR コンテンツの明るさ」（取れなければ 203 nit）。これに合わせるので、HDR / SDR を切り替えても UI の明るさは変わらない。
+- **モニターの状態**（`HdrDisplay`）: 1 秒ごとに、窓のモニターが変わったか・DXGI の情報が古くなったか（`IsCurrent`）だけを見て、変わったときに読み直す。
+  SDR の白だけを変えても DXGI は知らせないので、窓に戻ってきたときにも読む。
+- **切り替えの単位はコマ**: 設定を変えても、先に作ってあるコマは前の値で作ってある。組に UI の白を持たせ（`Slot::hdrWhite`。0 = SDR 用）、
+  そのコマが表に入った描画で canvas の形式を合わせてもう一度描く（`PresentHost::matchHdrCanvas`。切り替わりの 1 回だけ 2 度描く）。
+  どのコマが表に入るかは描画の sync で決まるので、描く前には分からない。止まっているときは engine が今のコマを作り直す（`redisplay`）。
+- スワップチェーンは作り直さず、`SetColorSpace1` だけで切り替える。HDR にできなければ警告を出し、モニターの状態が変わるまで SDR で出す（`hdrFailed_`）。
+- 画像保存・書き出し・ヒストグラム・スポイトと、ゼブラ・タイル境界の判定は、HDR で出しているときも SDR に圧縮した値。
+- 半透明の黒いパネルは、とても明るい映像の上では薄く見える（UI の白 240 nit のとき、2000 nit の上で文字との差が約 1.5 倍）。「モニターに合わせる」なら
+  映像がモニターの最大までなので、ほぼ問題ない。「そのまま」だけの話なので直していない。
+- 確かめるときの注意: Windows のスクリーンショットは 80 nit より上が白につぶれる。HDR の見え方は画面を直接見るか、カメラで撮って比べる。
+
+**検証**（2026-12-25。表示用 GPU は RTX 5000 Ada、デコードは 4 GPU、LG 32GS95UE（HDR。最大 603 nit、SDR の白 240 nit）＋ SDR のモニター、Qt 6.10.3。素材は `tools/test_hdr`）
+
+| 確かめたこと | 方法 | 結果 |
+|---|---|---|
+| 画面へ送る値 | 試作（`tools/hdr_output_proto`）でバックバッファを読み戻し | 138 / 138 一致（SDR・HDR × UI の白 100 / 203 / 300 nit） |
+| HDR / SDR の切り替えで UI の明るさが変わらない | 試作の動画 310 コマを測る（18 回の切り替え） | UI の白 201 → 199（0〜255。カメラの露出の揺れの範囲） |
+| 明るさの段（`pq_chart_4000`） | 動画の白の帯を測る（下の表） | 「そのまま」は 600 nit から上が同じ値、「モニターに合わせる」は段が残る |
+| HLG・PQ の色 | `hlg_chart`・`pq_chart_1000` | 段と色が正しい。P3 / BT.2020 の緑が BT.709 より濃い |
+| 切り替え（再生中・一時停止中） | 動画をコマごとに見る | 1〜2 コマで切り替わり、黒い画面・ちらつき無し |
+| SDR ↔ HDR のファイルの開き直し、全画面の出入り | 同上 | 正常 |
+| 再生中に Windows の HDR をオン / オフ | 同上 | 信号の切り替え（約 1.7 秒。モニター側）の後、正しいモードで続く |
+| HDR ↔ SDR のモニターの間の移動 | 同上 | 自動で切り替わる。またがっている間も両方に映る |
+
+白の帯の値（カメラ、0〜255。切り替えの前後のコマ）と、計算の明るさ（最大 4000 nit の素材 → 603 nit）:
+
+| 素材の nit | 203 | 400 | 600 | 1000 | 2000 |
+|---|---|---|---|---|---|
+| そのまま（カメラ） | 200 | 222 | 235 | 235 | 234 |
+| モニターに合わせる（カメラ） | 199 | 218 | 225 | 232 | 232 |
+| モニターに合わせる（計算、nit） | 203 | 363 | 454 | 540 | 595 |
+
+速さ（16K 60fps・2×2 タイル・10bit、1x。`perf_sdr_16k_2x2` / `perf_pq_16k_2x2`、性能 HUD の平均。HDR は「モニターに合わせる」）:
+
+| 項目 | SDR | HDR |
+|---|---|---|
+| fps | 60.0 | 60.0 |
+| Convert（YUV → RGB。HDR は PQ のリニア化を含む） | 3.73 ms | 3.72 ms |
+| Display（縮小。HDR は圧縮を含む） | 2.57 ms | 2.57 ms |
+| Decompress | 1.13 ms | 1.14 ms |
+| Jitter（σ） | 0.13 ms | 0.08 ms |
+| Skipped / shown | 2 / 303 | 3 / 293 |
+
+- HDR でも重くならなかった（心配していた 1 画素 3 色ぶんの powf は、読み書きの時間に隠れているとみられる）。表引きにはしない。
+- 取りこぼしは SDR でも同じだけ出ていて、グラフの山は 1 か所。3 秒の素材が先頭へ戻る所とみられる。
+- 最後の PQ への変換はこの表に入っていない（`copy_gpu_ms` に出る。まだ測っていない）。32K の HDR も未測定。
 
 ## 2. 表示のペース（vblank に合わせて出す。PlayerController）
 
@@ -631,7 +702,7 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
   `gui_child` / `gui_child_ms`（その中で一番長かった 1 つ下の印。`tryPresent` の中の `upload` など）、`gui_other_ms`（印のない処理 =
   Qt の内部・QML のタイマー・入力などで塞がっていた時間）、`draw_sync_ms`（Qt Quick の sync = QML の変更をシーングラフへ写し終えた時刻。
   描く CPU の時間のうち sync と描画のどちらが長いかを分ける）、`ui_flushed`（この描画が写した UI の定期更新: 1 = 性能 HUD /
-  2 = 動画情報 / 4 = 推移の記録の和。0 = なし）、`copy_gpu_ms`（canvas → バックバッファのコピーの GPU の時間。D3D11 の timestamp。
+  2 = 動画情報 / 4 = 推移の記録の和。0 = なし）、`copy_gpu_ms`（canvas → バックバッファのコピー（HDR で出すときは PQ への変換）の GPU の時間。D3D11 の timestamp。
   読めなければ -1。5 秒ごとの `[present]` の行に平均・最大）。5 秒ごとの `[present] GUI スレッド:` の行に、印ごとの回数・平均・最大を出す
   （`emitPerf` / `emitInfo` / `emitSample` = その通知の QML の評価、`perfTake` = 性能 HUD の集計のうち PerfMeter::take）。
   5 秒ごとの `[present]` の行に映像のコマの内訳を出す。

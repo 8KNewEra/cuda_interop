@@ -114,12 +114,16 @@ public:
     // 10bit 経路か（全解像度の画像が RGBA16）。10bit 以上の素材のとき upload が自動で切り替える
     bool    highBitDepth()    const { return rgba16_; }
     bool    hdrSource()       const { return hdr_; }   // 今の素材を HDR（RGBA16F）で処理している
-    // HDR 素材を HDR で出すときの UI の白（nit）。0 = SDR に圧縮して出す（PresentHost が表示モードとモニターの状態から決める）。
-    //   maxNit: この明るさに収まるように圧縮する（モニターの最大）。0 = 圧縮しない（そのまま）。
+    // HDR 素材の出し方（docs/RENDER_CORE.md 1.5）。PresentHost が表示モードとモニターの状態から決めて渡す（setHdrOut）。
     //   次に描くコマから使い、止まっていれば今のコマを描き直す
-    void    setHdrOut(float uiWhiteNit, float maxNit);
-    bool    hdrOut()          const { return outHdrWhite() > 0; }
-    float   hdrOutMaxNit()    const { return hdrOut() ? hdrMaxNit_ : 0.0f; }
+    struct HdrOut {
+        float whiteNit = 0;   // HDR で出すときの UI の白。0 = SDR に圧縮して出す
+        float maxNit   = 0;   // この明るさに収まるように圧縮する（モニターの最大）。0 = 圧縮しない
+        bool  on() const { return whiteNit > 0; }
+        bool  operator==(const HdrOut& o) const { return whiteNit == o.whiteNit && maxNit == o.maxNit; }
+    };
+    void    setHdrOut(const HdrOut& out);
+    HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : HdrOut(); }   // 今の素材の出し方（SDR 素材なら off）
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
@@ -323,11 +327,8 @@ private:
     };
     ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
     ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
-    float  hdrWhite_ = 0;                 // setHdrOut の値
-    float  hdrMaxNit_ = 0;
-    float  outHdrWhite() const { return hdr_ ? hdrWhite_ : 0.0f; }   // 今の素材に使う値
-    float  renderedHdrWhite_ = 0;         // 最後に描いたコマが使った値（描き直しが要るか）
-    float  renderedHdrMax_ = 0;
+    HdrOut hdrOut_;                       // setHdrOut の値
+    HdrOut renderedHdrOut_;               // 最後に描いたコマが使ったもの（描き直しが要るか）
     int    turn_ = 0;                     // 向き（setTurn。次のファイルを開くとき PlayerController が入れ直す）
     QSize  displayCap_;                   // 組のテクスチャの大きさ（画面の大きさの最大。頼まれた大きさが超えたら広げる）
     void   updateDisplayCap(const QSize& atLeast = QSize());
@@ -447,7 +448,7 @@ private:
     bool rgba16_ = false;
     bool wantsRgba16(const VideoFrame& Frame) const;   // この素材は 10bit 経路で処理するか
     // HDR 素材（PQ / HLG。rgba16_ も true）: 入力だけ RGBA16F（リニア）、処理後は RGBA16（SDR に圧縮したもの。要るコマだけ作る）。
-    //   表示は入力から直接 SDR に圧縮する。画像処理はかけない（docs/PLAN_HDR.md）
+    //   表示は入力から直接作る（SDR に圧縮するか HDR のまま: hdrOut）。画像処理はかけない（docs/PLAN_HDR.md）
     bool hdr_ = false;
     bool sdrReady_ = false;                             // 処理後に今のコマの SDR が入っている
     bool wantsHdr(const VideoFrame& Frame) const;

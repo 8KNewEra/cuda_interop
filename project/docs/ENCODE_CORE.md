@@ -169,7 +169,7 @@ sequenceDiagram
 | RGBA16（10bit 経路） | HEVC Main 10 / AV1 Main（10bit） | P010（値は上位 10bit） | `encode_rows_rgba16_to_p010` |
 
 - 判定は `encode_out_10bit()`（設定画面と `save_encode` で共用）: 10bit 経路 × HEVC / AV1 × `output_depth = 10`。
-- 色は BT.709 limited。VUI にも BT.709 / limited を書く。HDR は非対応。デコードは素材の行列で RGB にしている（`DECODE_CORE.md` 5.4）ので、
+- 色は BT.709 limited。VUI にも BT.709 / limited を書く。HDR のままの書き出しは非対応（HDR 素材は SDR に圧縮して書き出す。`PLAN_HDR.md`）。デコードは素材の行列で RGB にしている（`DECODE_CORE.md` 5.4）ので、
   BT.601 などの素材も BT.709 として正しく書き直される。
 - ディザ（10bit → 8bit）は座標とチャンネルのハッシュで ±0.5 段階（フレーム間で同じ）。設定 `dither`。
 

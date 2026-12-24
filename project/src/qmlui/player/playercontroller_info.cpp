@@ -117,10 +117,13 @@ QVariantMap PlayerController::buildVideoInfo() const
             if (VideoInfo.color_guessed) px += tr("（推定）");
             if (VideoInfo.yuv_full_range) px += " · Full";
         }
-        if (engine_ && engine_->hdrOutMaxNit() > 0)
-            px += tr(" → HDR（モニターの %1 nit に合わせる・素材の最大 %2 nit・画像処理なし）").arg(qRound(engine_->hdrOutMaxNit())).arg(qRound(VideoInfo.hdr_peak_nit));
-        else if (engine_ && engine_->hdrOut()) px += tr(" → HDR（圧縮なし・素材の最大 %1 nit・画像処理なし）").arg(qRound(VideoInfo.hdr_peak_nit));
-        else if (engine_ && engine_->hdrSource()) px += tr(" → SDR（最大 %1 nit を圧縮・画像処理なし）").arg(qRound(VideoInfo.hdr_peak_nit));
+        if (engine_ && engine_->hdrSource()) {   // HDR 素材: どう出しているか（docs/RENDER_CORE.md 1.5）
+            const VideoEngine::HdrOut out = engine_->hdrOut();
+            const int peak = qRound(VideoInfo.hdr_peak_nit);
+            if (!out.on())           px += tr(" → SDR（最大 %1 nit を圧縮・画像処理なし）").arg(peak);
+            else if (out.maxNit > 0) px += tr(" → HDR（モニターの %1 nit に合わせる・素材の最大 %2 nit・画像処理なし）").arg(qRound(out.maxNit)).arg(peak);
+            else                     px += tr(" → HDR（圧縮なし・素材の最大 %1 nit・画像処理なし）").arg(peak);
+        }
         m["pixel"] = px;
     }
     // 音声: "AAC LC · 48 kHz · 6ch → 2ch"（ダウンミックスしているときは元と再生のチャンネル数）

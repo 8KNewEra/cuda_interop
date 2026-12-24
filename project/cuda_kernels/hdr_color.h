@@ -2,10 +2,10 @@
 // HDR 素材（PQ / HLG）の色の計算（docs/PLAN_HDR.md）
 //   全解像度の入力（RGBA16F）に入れる値: BT.2020 のリニア。1.0 = SDR の白 = 203 nit（BT.2408）、10000 nit = 49.26
 //     デコードの変換が PQ / HLG の信号からここへ直す（hdrToLinear）
-//   SDR で出すとき（hdrToSdr）: 明るさの圧縮（BT.2390 の EETF を RGB の最大値にかけ、3 色に同じ倍率）
-//     → BT.709 の色域（はみ出した色は 0..1 に切る）→ sRGB のカーブ → 0..1
-//   HDR で出すとき（hdrToExt。「モニターに合わせる」なら、その前に hdrFit でモニターの最大まで圧縮する）: BT.709 の色で、0..1 の外まで延ばした sRGB のカーブの値にする（1.0 = UI の白。DxgiSwapChain が PQ に直す）
-//   カーネル（decode_10bit / decode_cpu / display_view / hdr_view）と C++ の両方から読む。
+//   SDR で出すとき（hdrToSdr）: 1.0 まで圧縮（hdrFit）→ BT.709 の色（はみ出しは切る）→ sRGB のカーブ → 0..1
+//   HDR で出すとき（hdrToExt）: BT.709 の色 → 0..1 の外まで延ばした sRGB のカーブ。1.0 = UI の白（PQ には DxgiSwapChain が直す）。
+//     「モニターに合わせる」なら、その前に hdrFit でモニターの最大まで圧縮する（docs/RENDER_CORE.md 1.5）
+//   カーネル（decode_10bit / decode_cpu / display_view / hdr_sdr）と C++ の両方から読む。
 //   ホストでも同じ式を動かせる（Qt・FFmpeg に依存しない）
 // ==============================================================
 #ifndef HDR_COLOR_H
@@ -64,9 +64,9 @@ HDR_HD HdrRgb hdrToLinear(float r, float g, float b, int trc)
     return { pqToLinear(r) * k, pqToLinear(g) * k, pqToLinear(b) * k };
 }
 
-// BT.2390 の EETF: 明るさ v（1.0 = 203 nit）を、最大 peak の素材から最大 dst の画面へ縮める（SDR は dst = 1.0）。
+// BT.2390 の EETF: 明るさ v を、最大 peak の素材から最大 dst の画面へ縮める（どれも 1.0 = 203 nit）。
 //   peak <= dst なら dst で切るだけ。暗い所（ks まで）は変えない
-HDR_HD float hdrCompress(float v, float peak, float dst = 1.0f)
+HDR_HD float hdrCompress(float v, float peak, float dst)
 {
     if (v <= 0.0f) return 0.0f;
     if (peak <= dst) return fminf(v, dst);
@@ -81,12 +81,20 @@ HDR_HD float hdrCompress(float v, float peak, float dst = 1.0f)
     return fminf(pqToLinear(e2 * pqMax) / k, dst);
 }
 
-// モニターの最大 dst に収める（リニアのまま。RGB の最大値を圧縮し、3 色に同じ倍率）
+// 最大 dst に収める（リニアのまま。RGB の最大値を圧縮し、3 色に同じ倍率をかけて色相を保つ）。SDR は dst = 1.0
 HDR_HD HdrRgb hdrFit(HdrRgb c, float peak, float dst)
 {
     const float m = fmaxf(c.r, fmaxf(c.g, c.b));
     const float s = m > 0.0f ? hdrCompress(m, peak, dst) / m : 0.0f;
     return { c.r * s, c.g * s, c.b * s };
+}
+
+// リニアの色の原色を BT.2020 → BT.709 に。BT.709 の外の色は負の値になる
+HDR_HD HdrRgb hdr2020To709(HdrRgb c)
+{
+    return {  1.660491f * c.r - 0.587641f * c.g - 0.072850f * c.b,
+             -0.124550f * c.r + 1.132900f * c.g - 0.008349f * c.b,
+             -0.018151f * c.r - 0.100579f * c.g + 1.118730f * c.b };
 }
 
 HDR_HD float hdrSrgbCurve(float v)
@@ -107,21 +115,15 @@ HDR_HD float hdrExtCurve(float v)
 //   UI の白より明るい所は 1.0 を超え、BT.709 の外の色は負の値になる
 HDR_HD HdrRgb hdrToExt(HdrRgb c, float scale)
 {
-    const float r = c.r * scale, g = c.g * scale, b = c.b * scale;
-    return { hdrExtCurve( 1.660491f * r - 0.587641f * g - 0.072850f * b),
-             hdrExtCurve(-0.124550f * r + 1.132900f * g - 0.008349f * b),
-             hdrExtCurve(-0.018151f * r - 0.100579f * g + 1.118730f * b) };
+    const HdrRgb v = hdr2020To709({ c.r * scale, c.g * scale, c.b * scale });
+    return { hdrExtCurve(v.r), hdrExtCurve(v.g), hdrExtCurve(v.b) };
 }
 
 // BT.2020 のリニア（1.0 = 203 nit）→ SDR の値（BT.709、sRGB のカーブ、0..1）。peak: 素材の最大の明るさ ÷ 203
 HDR_HD HdrRgb hdrToSdr(HdrRgb c, float peak)
 {
-    const float m = fmaxf(c.r, fmaxf(c.g, c.b));
-    const float s = m > 0.0f ? hdrCompress(m, peak) / m : 0.0f;
-    const float r = c.r * s, g = c.g * s, b = c.b * s;
-    return { hdrSrgbCurve( 1.660491f * r - 0.587641f * g - 0.072850f * b),
-             hdrSrgbCurve(-0.124550f * r + 1.132900f * g - 0.008349f * b),
-             hdrSrgbCurve(-0.018151f * r - 0.100579f * g + 1.118730f * b) };
+    const HdrRgb v = hdr2020To709(hdrFit(c, peak, 1.0f));
+    return { hdrSrgbCurve(v.r), hdrSrgbCurve(v.g), hdrSrgbCurve(v.b) };
 }
 
 #endif // HDR_COLOR_H

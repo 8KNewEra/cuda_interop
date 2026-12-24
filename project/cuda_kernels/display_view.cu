@@ -91,15 +91,15 @@ __device__ float filteredAlpha(const SplitTex& t, float x0, float x1, float y0, 
     return s / float(nx * ny);
 }
 
-// 読んだ値 → SDR の色（0..1）。SDR（RGBA8 / RGBA16）はそのまま、HDR（RGBA16F のリニア）は SDR に圧縮する。
-//   縮小の平均はリニアのまま取り、その後で 1 回だけ圧縮する。ツールの判定（ゼブラ・タイル境界）は HDR で出すときもこの色
+// 読んだ値 → SDR の色（0..1）。SDR 素材（RGBA8 / RGBA16）はそのまま、HDR 素材（RGBA16F のリニア）は圧縮する。
+//   縮小の平均はリニアのまま取り、その後で 1 回だけ圧縮する。ツールの判定（ゼブラ・タイル境界）は、HDR で出すときもこの色で行う
 template <typename P> __device__ __forceinline__ F3 toSdr(const ViewArgs&, F3 c) { return c; }
 template <> __device__ __forceinline__ F3 toSdr<float4>(const ViewArgs& a, F3 c)
 {
     const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, a.hdrPeak);
     return { s.r, s.g, s.b };
 }
-// 読んだ値 → 画面に出す色。HDR で出すとき（hdrOutScale）は SDR にせず、モニターの最大に収める（hdrOutMax）かそのまま
+// 読んだ値 → 画面に出す色。HDR で出すとき（hdrOutScale）だけ SDR の色と違う（hdrToExt の値。1.0 を超える・負になる）
 template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, F3 c) { return toSdr<P>(a, c); }
 template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, F3 c)
 {

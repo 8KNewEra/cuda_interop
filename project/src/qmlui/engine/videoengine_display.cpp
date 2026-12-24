@@ -72,11 +72,10 @@ void VideoEngine::setTurn(int turn)
     }
 }
 
-void VideoEngine::setHdrOut(float uiWhiteNit, float maxNit)
+void VideoEngine::setHdrOut(const HdrOut& out)
 {
-    if (uiWhiteNit == hdrWhite_ && maxNit == hdrMaxNit_) return;
-    hdrWhite_ = uiWhiteNit;
-    hdrMaxNit_ = maxNit;
+    if (out == hdrOut_) return;
+    hdrOut_ = out;
     if (hdr_ && !redisplayPending_) {
         redisplayPending_ = true;
         QTimer::singleShot(0, this, [this] { redisplay(); });
@@ -123,8 +122,7 @@ bool VideoEngine::renderDisplay()
     out = out.boundedTo(texSize);   // 組のテクスチャを広げる前の組（次に回ってきたら作り直す）
     if (out.isEmpty()) return false;
     renderedView_ = view_;
-    renderedHdrWhite_ = outHdrWhite();
-    renderedHdrMax_ = hdrOutMaxNit();
+    renderedHdrOut_ = hdrOut();
 
     // 拡大表示（映す範囲が画像より狭い向き）は外側も余分に描く（kOverscan）。倍率は変えず、余白は出力の整数画素
     {
@@ -149,8 +147,10 @@ bool VideoEngine::renderDisplay()
     a.procLinear = shown.texLinear;
     a.origLinear = frames_.in().texLinear;
     a.hdrPeak = hdr_ ? hdrPeak() : 1.0f;
-    a.hdrOutScale = renderedHdrWhite_ > 0 ? kHdrWhiteNit / renderedHdrWhite_ : 0.0f;
-    a.hdrOutMax = renderedHdrMax_ / kHdrWhiteNit;
+    if (renderedHdrOut_.on()) {
+        a.hdrOutScale = kHdrWhiteNit / renderedHdrOut_.whiteNit;
+        a.hdrOutMax   = renderedHdrOut_.maxNit / kHdrWhiteNit;
+    }
     a.srcW = width_;
     a.srcH = height_;
     a.turn  = turn_;
@@ -204,7 +204,7 @@ bool VideoEngine::renderDisplay()
         back_.used = out;
         back_.view = src;
         back_.turn = turn_;
-        back_.hdrWhite = renderedHdrWhite_;
+        back_.hdrWhite = renderedHdrOut_.whiteNit;
     }
     return ok;
 }
@@ -215,7 +215,7 @@ void VideoEngine::redisplay()
     redisplayPending_ = false;
     if (!initialize_completed_flag || !frame_valid_ || !frames_.valid() || releasing_) return;
     if (encode_state != STATE_NOT_ENCODE) return;
-    if (view_ == renderedView_ && outHdrWhite() == renderedHdrWhite_ && hdrOutMaxNit() == renderedHdrMax_) return;   // 最後に描いたコマがもう今の範囲・今の出し方
+    if (view_ == renderedView_ && hdrOut() == renderedHdrOut_) return;   // 最後に描いたコマがもう今の範囲・今の出し方
     auto retryLater = [this](int ms) {
         if (redisplayPending_) return;
         redisplayPending_ = true;
