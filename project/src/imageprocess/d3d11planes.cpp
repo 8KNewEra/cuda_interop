@@ -57,7 +57,7 @@ void D3D11Planes::destroyDevice()
     devFor_ = -1;
 }
 
-bool D3D11Planes::create(int cudaDevice, int w, int h, bool rgba16, bool bindUav, QString* error)
+bool D3D11Planes::create(int cudaDevice, int w, int h, bool rgba16, bool bindUav, QString* error, bool hdrIn)
 {
     release();
     if (!splitFits(w, h)) {
@@ -69,6 +69,7 @@ bool D3D11Planes::create(int cudaDevice, int w, int h, bool rgba16, bool bindUav
 
     const SplitGrid g = splitGrid(w, h);
     for (int img = 0; img < 2; img++) {
+        const bool half = hdrIn && img == 0;   // 入力だけ RGBA16F
         for (int i = 0; i < g.count(); i++) {
             Plane& p = planes_[img][i];
             const int pw = g.planeW(i), ph = g.planeH(i);
@@ -77,7 +78,7 @@ bool D3D11Planes::create(int cudaDevice, int w, int h, bool rgba16, bool bindUav
             td.Height = UINT(ph);
             td.MipLevels = 1;
             td.ArraySize = 1;
-            td.Format = rgba16 ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+            td.Format = half ? DXGI_FORMAT_R16G16B16A16_FLOAT : rgba16 ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
             td.SampleDesc.Count = 1;
             td.Usage = D3D11_USAGE_DEFAULT;
             td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (bindUav ? D3D11_BIND_UNORDERED_ACCESS : D3D11_BIND_RENDER_TARGET);
@@ -104,7 +105,7 @@ bool D3D11Planes::create(int cudaDevice, int w, int h, bool rgba16, bool bindUav
 
             cudaExternalMemoryMipmappedArrayDesc ad{};
             ad.offset = 0;
-            ad.formatDesc = rgba16 ? cudaCreateChannelDesc<ushort4>() : cudaCreateChannelDesc<uchar4>();
+            ad.formatDesc = half ? cudaCreateChannelDescHalf4() : rgba16 ? cudaCreateChannelDesc<ushort4>() : cudaCreateChannelDesc<uchar4>();
             ad.extent = make_cudaExtent(size_t(pw), size_t(ph), 0);
             ad.flags = cudaArraySurfaceLoadStore;
             ad.numLevels = 1;

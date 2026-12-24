@@ -13,6 +13,8 @@
 //   色の行列とレンジは引数の YuvCoef（yuv_matrix.h。10bit で作ったもの。素材ごとに決める。docs/DECODE_CORE.md 5.4）。
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
+//   HDR 素材（PQ / HLG）は RGBA16F（BT.2020 のリニア。hdr_color.h）へ書く別のカーネル（*_rgba16f_*。docs/PLAN_HDR.md）
+//
 //   書き込みは SplitSurf::write（画素の座標で渡す。1 辺 16384 を超える画像は面に分かれる: split_image.h）。
 // ==============================================================
 #include <cuda_runtime.h>
@@ -22,6 +24,8 @@
 #include "decode_rows.cuh"
 #include "split_image.h"
 #include "yuv_matrix.h"
+#include "hdr_color.h"
+#include <cuda_fp16.h>
 
 // 0..1 → RGBA16 の 1 チャンネル（四捨五入）
 __device__ __forceinline__ unsigned short to_u16(float v)
@@ -34,6 +38,14 @@ __device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y,
 {
     ushort4 px = make_ushort4(to_u16(R), to_u16(G), to_u16(B), 65535);
     out.write(px, x, y);
+}
+
+// HDR: 信号（BT.2020 の R'G'B'）→ リニアにして RGBA16F へ
+__device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, int trc)
+{
+    const HdrRgb c = hdrToLinear(R, G, B, trc);
+    out.write(make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
+                           __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
 }
 
 // 10bit の Y / U / V → RGB（0..1）。BT.709 limited は以前の式・値そのまま
@@ -103,4 +115,46 @@ __global__ void decode_rows_p010_to_rgba16_kernel(
     YuvCoef c)
 {
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16{ out, c });
+}
+
+// ##############################################################
+// HDR 素材（PQ / HLG）: NVDEC の P010 タイル → RGBA16F。上の 2 本と読み方は同じで、書く値だけ違う
+// ##############################################################
+namespace {
+struct WriteRgba16f {
+    SplitSurf out;
+    YuvCoef   c;
+    int       trc;
+    __device__ void operator()(int Y, int U, int V, int x, int y) const
+    {
+        float R, G, B;
+        yuv10_to_rgb(Y, U, V, c, R, G, B);
+        write_rgba16f(out, x, y, R, G, B, trc);
+    }
+};
+}
+
+extern "C"
+__global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc)
+{
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, trc });
+}
+
+// 画素ごとの予備（先頭・pitch が 16 の倍数でないとき）
+extern "C"
+__global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc)
+{
+    const int ox = blockIdx.x * blockDim.x + threadIdx.x;
+    const int oy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (ox >= outW || oy >= outH) return;
+    const int tx = ox / t.srcW, ty = oy / t.srcH;
+    const int q  = ty * t.cols + tx;
+    if (tx >= t.cols || q >= t.count) return;
+    const int sx = ox - tx * t.srcW, sy = oy - ty * t.srcH;
+    const uint16_t* y_row  = reinterpret_cast<const uint16_t*>(t.y[q]  + sy * t.yp[q]);
+    const uint16_t* uv_row = reinterpret_cast<const uint16_t*>(t.uv[q] + (sy >> 1) * t.uvp[q]);
+    const int uv_x = sx & ~1;
+    float R, G, B;
+    yuv10_to_rgb(y_row[sx] >> 6, uv_row[uv_x] >> 6, uv_row[uv_x + 1] >> 6, c, R, G, B);
+    write_rgba16f(out, ox, oy, R, G, B, trc);
 }

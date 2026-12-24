@@ -113,6 +113,7 @@ public:
     void    setTurn(int turn);
     // 10bit 経路か（全解像度の画像が RGBA16）。10bit 以上の素材のとき upload が自動で切り替える
     bool    highBitDepth()    const { return rgba16_; }
+    bool    hdrSource()       const { return hdr_; }   // 今の素材を HDR（RGBA16F）で処理している
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
@@ -433,6 +434,13 @@ private:
     // 処理経路: false = 8bit（RGBA8）、true = 10bit（RGBA16）。全解像度の入力・処理後がこの形式
     bool rgba16_ = false;
     bool wantsRgba16(const VideoFrame& Frame) const;   // この素材は 10bit 経路で処理するか
+    // HDR 素材（PQ / HLG。rgba16_ も true）: 入力だけ RGBA16F（リニア）、処理後は RGBA16（SDR に圧縮したもの。要るコマだけ作る）。
+    //   表示は入力から直接 SDR に圧縮する。画像処理はかけない（docs/PLAN_HDR.md）
+    bool hdr_ = false;
+    bool sdrReady_ = false;                             // 処理後に今のコマの SDR が入っている
+    bool wantsHdr(const VideoFrame& Frame) const;
+    float hdrPeak() const;                              // 素材の最大の明るさ ÷ 203 nit
+    bool ensureSdr();                                   // HDR 素材なら処理後に SDR を作る（作ってあれば何もしない）。SDR 素材は何もせず true
     YuvCoef yuvCoef() const;                            // 変換の色の行列とレンジ（素材と今の経路から）
     int FrameNo = 0;
     bool frame_valid_ = false;

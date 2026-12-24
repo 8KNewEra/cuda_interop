@@ -20,7 +20,7 @@ namespace dispgpu {
 
 struct ViewArgs
 {
-    // 入力（texture object。要素は RGBA8 = uchar4 / RGBA16 = ushort4、点で読む・端は伸ばす。上の行が 0 行目）
+    // 入力（texture object。要素は RGBA8 = uchar4 / RGBA16 = ushort4 / HDR の RGBA16F = float4、点で読む・端は伸ばす。上の行が 0 行目）
     SplitTex proc;                      // 処理後
     SplitTex orig;                      // 処理前（比較表示・タイル境界）
     // 同じ画像の線形補間の texture object（0..1 の float。縮小・拡大の読み。面の継ぎ目は 4 点を読んで補間: split_image.h）
@@ -57,6 +57,9 @@ struct ViewArgs
     int   seamBand = 3;                 // 強調する帯の半幅
     float seamThr = 0.1f;               // 段差のしきい値（0..1）
     float seamColor[3] = {1.0f, 1.0f, 1.0f};
+
+    // HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う）: 素材の最大の明るさ ÷ 203 nit（hdr_color.h）
+    float hdrPeak = 1.0f;
 };
 
 // ブロックは 32×8（出力 1 画素 1 スレッド）

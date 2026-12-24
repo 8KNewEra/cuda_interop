@@ -3,14 +3,15 @@
 
 #include <QDebug>
 
-bool FrameStore::ensure(int w, int h, bool rgba16)
+bool FrameStore::ensure(int w, int h, bool rgba16, bool hdrIn)
 {
-    if (valid() && owns_ && w == grid_.w && h == grid_.h && rgba16 == rgba16_) return true;
+    if (valid() && owns_ && w == grid_.w && h == grid_.h && rgba16 == rgba16_ && hdrIn == hdrIn_) return true;
     release();
     if (w <= 0 || h <= 0 || !splitFits(w, h)) return false;
     grid_ = splitGrid(w, h);
     rgba16_ = rgba16;
-    if (!makeArrays(in_) || !makeArrays(proc_) || !makeObjects(in_) || !makeObjects(proc_)) {
+    hdrIn_ = hdrIn;
+    if (!makeArrays(in_, hdrIn) || !makeArrays(proc_, false) || !makeObjects(in_, hdrIn) || !makeObjects(proc_, false)) {
         qWarning().noquote() << QString("[FrameStore] 全解像度の画像を確保できない（%1x%2 %3 × 2、表示用 GPU のメモリ不足）")
                                     .arg(w).arg(h).arg(rgba16 ? "RGBA16" : "RGBA8");
         release();
@@ -19,19 +20,20 @@ bool FrameStore::ensure(int w, int h, bool rgba16)
     return true;
 }
 
-bool FrameStore::adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16)
+bool FrameStore::adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16, bool hdrIn)
 {
     release();
     if (!in || !proc || w <= 0 || h <= 0 || !splitFits(w, h)) return false;
     owns_ = false;
     grid_ = splitGrid(w, h);
     rgba16_ = rgba16;
+    hdrIn_ = hdrIn;
     for (int i = 0; i < grid_.count(); i++) {
         if (!in[i] || !proc[i]) { release(); return false; }
         in_.array[i] = in[i];
         proc_.array[i] = proc[i];
     }
-    if (!makeObjects(in_) || !makeObjects(proc_)) {
+    if (!makeObjects(in_, hdrIn) || !makeObjects(proc_, false)) {
         release();
         return false;
     }
@@ -44,13 +46,14 @@ void FrameStore::release()
     freePlane(proc_);
     grid_ = SplitGrid{};
     rgba16_ = false;
+    hdrIn_ = false;
     owns_ = true;
 }
 
 // 面ごとに確保する（大きさは SplitGrid の面の幅・高さ）
-bool FrameStore::makeArrays(Plane& p)
+bool FrameStore::makeArrays(Plane& p, bool half)
 {
-    const cudaChannelFormatDesc fmt = rgba16_ ? cudaCreateChannelDesc<ushort4>() : cudaCreateChannelDesc<uchar4>();
+    const cudaChannelFormatDesc fmt = half ? cudaCreateChannelDescHalf4() : rgba16_ ? cudaCreateChannelDesc<ushort4>() : cudaCreateChannelDesc<uchar4>();
     for (int i = 0; i < grid_.count(); i++) {
         if (!CUDA_OK(cudaMallocArray(&p.array[i], &fmt, size_t(grid_.planeW(i)), size_t(grid_.planeH(i)),
                                      cudaArraySurfaceLoadStore))) {
@@ -62,7 +65,7 @@ bool FrameStore::makeArrays(Plane& p)
 }
 
 // 面ごとの surface・texture object を作り、分け方と一緒に束ねる
-bool FrameStore::makeObjects(Plane& p)
+bool FrameStore::makeObjects(Plane& p, bool half)
 {
     p.surf.g = p.tex.g = p.texLinear.g = grid_;
     for (int i = 0; i < grid_.count(); i++) {
@@ -80,7 +83,7 @@ bool FrameStore::makeObjects(Plane& p)
         if (!CUDA_OK(cudaCreateTextureObject(&p.tex.t[i], &rd, &td, nullptr))) { p.tex.t[i] = 0; return false; }
 
         td.filterMode = cudaFilterModeLinear;
-        td.readMode   = cudaReadModeNormalizedFloat;
+        td.readMode   = half ? cudaReadModeElementType : cudaReadModeNormalizedFloat;   // RGBA16F はそのまま float で読める
         if (!CUDA_OK(cudaCreateTextureObject(&p.texLinear.t[i], &rd, &td, nullptr))) { p.texLinear.t[i] = 0; return false; }
     }
     return true;

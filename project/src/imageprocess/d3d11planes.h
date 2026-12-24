@@ -30,8 +30,9 @@ public:
 
     // w × h・形式（rgba16 = R16G16B16A16_UNORM、そうでなければ R8G8B8A8_UNORM）の 2 枚（それぞれ splitGrid の面の数）を作って取り込む。
     //   bindUav: UNORDERED_ACCESS を付ける（付けないときは RENDER_TARGET。圧縮のかかり方が変わるかを測る用）
+    //   hdrIn: 入力だけ R16G16B16A16_FLOAT（HDR 素材。rgba16 = true で呼ぶ）
     //   失敗したら false（理由は error）。何も持たない
-    bool create(int cudaDevice, int w, int h, bool rgba16, bool bindUav, QString* error);
+    bool create(int cudaDevice, int w, int h, bool rgba16, bool bindUav, QString* error, bool hdrIn = false);
     // 取り込みとテクスチャを放す（呼ぶ側は使っている CUDA の仕事を終え、FrameStore を先に放しておく）。
     //   D3D11 の遅延破棄を進めるため、放したら immediate context を Flush する
     void release();

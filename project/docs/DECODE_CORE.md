@@ -726,7 +726,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 - 9bit 以上・浮動小数のプレーンは必ず 10bit 経路に入る（`wantsRgba16` → `PlaneLayout::wants16`）。
 - 以前の CPU デコードの 6 本（`yuv420p_to_RGBA_8bit_surf` / `yuv422p_…` / `uyvy422_…` / `yuv420p10_to_rgba16_surf` / `yuv422p10_…` / `gbrp10_…`）は
   2026-12-17 に `cpu_to_rgba8/16_kernel` の 1 組にした（同じ値になることを確かめた。4.1）。
-- 色の行列とレンジは素材ごと（5.4）。HDR（PQ / HLG）は非対応（伝達特性・色域は変換せず SDR として扱う）。
+- 色の行列とレンジは素材ごと（5.4）。HDR（PQ / HLG）の 9bit 以上は RGBA16F（リニア）に直し、SDR に圧縮して出す（`PLAN_HDR.md`）。
 - NVDEC の本線は行ごとのカーネル（`decode_rows.cuh`）。1 ブロック = 1 タイルの Y 2 行 ＋ UV 1 行、1 スレッド 16 バイトずつ読み、
   タイルごとに読み方を切り替える（普段の NVDEC の並び / 圧縮転送の詰めた並び ＋ 差分戻し）。書き込みは共有メモリ経由でまとめる。
   タイル数によらず 1 回の起動（grid = (タイルの高さ / 2, タイル数)）。エンコード側の `encode_rows.cuh` と対。

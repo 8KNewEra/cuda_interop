@@ -347,6 +347,9 @@ struct DecodeInfo {
     int  yuv_matrix     = 0;
     bool yuv_full_range = false;
     bool color_guessed  = false;
+    // HDR 素材の伝達特性（HdrTrc、cuda_kernels/hdr_color.h。0 = SDR）と最大の明るさ（nit）。set_color_info が決める（docs/PLAN_HDR.md）
+    int   hdr_trc      = 0;
+    float hdr_peak_nit = 1000.0f;
     QString decode_mode="";
     // 色でない EXR のレイヤー（深度・法線など）: 画面の黒と白にした値（同じ = 使っていない。seqdecode が最初のコマで決める）
     double layer_lo = 0, layer_hi = 0;

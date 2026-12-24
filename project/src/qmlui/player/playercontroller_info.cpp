@@ -117,6 +117,7 @@ QVariantMap PlayerController::buildVideoInfo() const
             if (VideoInfo.color_guessed) px += tr("（推定）");
             if (VideoInfo.yuv_full_range) px += " · Full";
         }
+        if (engine_ && engine_->hdrSource()) px += tr(" → SDR（最大 %1 nit を圧縮・画像処理なし）").arg(qRound(VideoInfo.hdr_peak_nit));
         m["pixel"] = px;
     }
     // 音声: "AAC LC · 48 kHz · 6ch → 2ch"（ダウンミックスしているときは元と再生のチャンネル数）

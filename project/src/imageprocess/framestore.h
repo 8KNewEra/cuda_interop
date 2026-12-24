@@ -6,7 +6,7 @@
 //   （adopt。既定は D3D11 のテクスチャを CUDA に取り込んだもの: D3D11Planes。VideoEngine::framesOn_））
 //   入力（in）  : デコード結果を変換した画像（処理前）。変換のカーネルが surface で書く
 //   処理後（proc）: 処理パスの結果。処理パスが全部 OFF のときは作らず、入力をそのまま使う（VideoEngine::procIsInput_）
-//   どちらも上の行が 0 行目。形式は 8bit 経路 RGBA8 / 10bit 経路 RGBA16。
+//   どちらも上の行が 0 行目。形式は 8bit 経路 RGBA8 / 10bit 経路 RGBA16（HDR 素材の入力だけ RGBA16F）。
 //   1 辺が 16384 を超えたら 1 枚の画像を 2×2 などの面に分けて持つ（cuda_kernels/split_image.h。置き場の種類によらない）。
 //   カーネルへは面を束ねた SplitSurf / SplitTex で渡し、面と面の中の位置はカーネルの側で引く
 //   surface（書く・処理パス）と texture object（作ったまま持つ。コマごとに作り直さない）:
@@ -38,10 +38,11 @@ public:
 
     // w × h・形式（rgba16）の入力と処理後を用意する（同じなら何もしない）。確保できなければ false（何も持たない）。
     //   作り直すときは前のものを放す（release と同じ約束）
-    bool ensure(int w, int h, bool rgba16);
+    //   hdrIn: 入力だけ RGBA16F にする（HDR 素材。処理後は RGBA16 のまま。rgba16 = true で呼ぶ。docs/PLAN_HDR.md）
+    bool ensure(int w, int h, bool rgba16, bool hdrIn = false);
     // 外で確保した array（D3D11Planes が取り込んだものなど）を使う。面の数と並びは splitGrid(w, h) に合わせる。
     //   array を放すのは持ち主（release は object だけ消す）
-    bool adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16);
+    bool adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16, bool hdrIn = false);
     // 全部放す。呼ぶ側は、これを読み書きするストリームの仕事を終えてから呼ぶ（texture object は使用中に消せない）
     void release();
 
@@ -56,14 +57,15 @@ public:
     const Plane& proc() const { return proc_; }
 
 private:
-    bool makeArrays(Plane& p);
-    bool makeObjects(Plane& p);
+    bool makeArrays(Plane& p, bool half);    // half: RGBA16F
+    bool makeObjects(Plane& p, bool half);
     void freePlane(Plane& p);
 
     Plane in_, proc_;
     bool  owns_ = true;   // array を自分で確保した（adopt なら false）
     SplitGrid grid_;
     bool  rgba16_ = false;
+    bool  hdrIn_ = false;   // 入力が RGBA16F
 };
 
 #endif // FRAMESTORE_H

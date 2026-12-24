@@ -128,10 +128,12 @@ bool VideoEngine::renderDisplay()
     backFreeAfter_ = 0;
 
     dispgpu::ViewArgs a;
-    a.proc = procPlane().tex;
+    const FrameStore::Plane& shown = hdr_ ? frames_.in() : procPlane();   // HDR 素材は入力（リニア）から直接 SDR に圧縮する
+    a.proc = shown.tex;
     a.orig = frames_.in().tex;
-    a.procLinear = procPlane().texLinear;
+    a.procLinear = shown.texLinear;
     a.origLinear = frames_.in().texLinear;
+    a.hdrPeak = hdr_ ? hdrPeak() : 1.0f;
     a.srcW = width_;
     a.srcH = height_;
     a.turn  = turn_;
@@ -179,7 +181,7 @@ bool VideoEngine::renderDisplay()
     for (int c = 0; c < 3; ++c) a.seamColor[c] = sc[c];
 
     perf_.displayCudaBegin(interop_stream);
-    const bool ok = CUDA_IMG_Proc->display_view(a, rgba16_, interop_stream);
+    const bool ok = CUDA_IMG_Proc->display_view(a, rgba16_, hdr_, interop_stream);
     perf_.displayCudaEnd(interop_stream);
     if (ok) {
         back_.used = out;
@@ -237,7 +239,7 @@ void VideoEngine::redisplay()
 //   統計は表に入って読み出しが終わってから（frontHistogram）
 bool VideoEngine::histogramToBack()
 {
-    if (!d_hist_ || !frames_.valid()) return false;
+    if (!d_hist_ || !frames_.valid() || !ensureSdr()) return false;
     HistRead& hr = histReads_[(histSeq_ + 1) % kHistReads];
     if (!hr.host) {
         if (!CUDA_OK(cudaHostAlloc(reinterpret_cast<void**>(&hr.host), size_t(HIST10_BINS) * 3 * sizeof(unsigned int),

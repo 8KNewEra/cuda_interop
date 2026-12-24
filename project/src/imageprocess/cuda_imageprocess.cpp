@@ -56,6 +56,13 @@ extern "C"{
     // ---- display_view.cu: 表示用の縮小と表示ツール（出力は RGBA16）----
     __global__ void display_view_rgba8_kernel (dispgpu::ViewArgs a);
     __global__ void display_view_rgba16_kernel(dispgpu::ViewArgs a);
+    __global__ void display_view_rgba16f_kernel(dispgpu::ViewArgs a);   // HDR 素材
+
+    // ---- HDR 素材（RGBA16F）: decode_cpu.cu / decode_10bit.cu / hdr_sdr.cu ----
+    __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, int trc);
+    __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc);
+    __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc);
+    __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak);
 }
 
 // --------------------------------------------------------------
@@ -100,6 +107,44 @@ bool CUDA_ImageProcess::cpu_frame_to_surf(SplitSurf out, const PlanePtrs& src, c
     const void* k = out16 ? (const void*)cpu_to_rgba16_kernel : (const void*)cpu_to_rgba8_kernel;
     cudaError_t err = cudaLaunchKernel(k, plane_grid(width, height, block), block, args, 0, stream);
     return launch_check(err, out16 ? "cpu_to_rgba16_kernel" : "cpu_to_rgba8_kernel");
+}
+
+// ---- HDR 素材（RGBA16F。hdr_color.h）----
+bool CUDA_ImageProcess::cpu_frame_to_surf_hdr(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
+                                              int width, int height, const YuvCoef& c, int trc, cudaStream_t stream)
+{
+    PlanePtrs   ss = src;
+    PlaneLayout ll = L;
+    YuvCoef     cc = c;
+    void* args[] = { &out, &ss, &ll, &width, &height, &cc, &trc };
+    dim3 block(32, 8);
+    cudaError_t err = cudaLaunchKernel((const void*)cpu_to_rgba16f_kernel, plane_grid(width, height, block), block, args, 0, stream);
+    return launch_check(err, "cpu_to_rgba16f_kernel");
+}
+
+bool CUDA_ImageProcess::decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+                                               int trc, bool perPixel, cudaStream_t stream)
+{
+    P010Tiles t = tiles;
+    YuvCoef cc = c;
+    void* args[] = { &out, &t, &outW, &outH, &cc, &trc };
+    if (perPixel) {
+        dim3 block(32, 32);
+        cudaError_t err = cudaLaunchKernel((const void*)p010_tiles_to_rgba16f_surf_kernel, plane_grid(outW, outH, block), block, args, 0, stream);
+        return launch_check(err, "p010_tiles_to_rgba16f_surf_kernel");
+    }
+    dim3 block(256);
+    dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
+    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_to_rgba16f_kernel, grid, block, args, 0, stream);
+    return launch_check(err, "decode_rows_p010_to_rgba16f_kernel");
+}
+
+bool CUDA_ImageProcess::hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, cudaStream_t stream)
+{
+    void* args[] = { &in, &out, &width, &height, &peak };
+    dim3 block(32, 8);
+    cudaError_t err = cudaLaunchKernel((const void*)hdr_to_sdr16_kernel, plane_grid(width, height, block), block, args, 0, stream);
+    return launch_check(err, "hdr_to_sdr16_kernel");
 }
 
 bool CUDA_ImageProcess::alpha_opaque(uint8_t* img, size_t pitch, int width, int height, bool is16, cudaStream_t stream)
@@ -365,14 +410,15 @@ bool CUDA_ImageProcess::proc_copy(const procgpu::Image& src, const procgpu::Imag
 }
 
 // 表示用の縮小と表示ツール（出力 1 画素 1 スレッド）
-bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, cudaStream_t stream)
+bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream)
 {
     if (a.outW <= 0 || a.outH <= 0) return true;
     dispgpu::ViewArgs arg = a;
     void* args[] = { &arg };
     const dim3 block(dispgpu::kViewBX, dispgpu::kViewBY);
     const dim3 grid((a.outW + block.x - 1) / block.x, (a.outH + block.y - 1) / block.y);
-    const void* k = rgba16 ? (const void*)display_view_rgba16_kernel : (const void*)display_view_rgba8_kernel;
+    const void* k = hdr ? (const void*)display_view_rgba16f_kernel
+                  : rgba16 ? (const void*)display_view_rgba16_kernel : (const void*)display_view_rgba8_kernel;
     return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), "display_view");
 }
 

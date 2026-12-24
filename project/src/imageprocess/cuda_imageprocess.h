@@ -29,6 +29,16 @@ public:
     bool cpu_frame_to_surf(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
                         int width, int height, const YuvCoef& c, bool out16, cudaStream_t stream);
 
+    // ---- HDR 素材（PQ / HLG。hdr_color.h、docs/PLAN_HDR.md）----
+    //   デコード結果 → RGBA16F の surface（BT.2020 のリニア、1.0 = 203 nit）。trc: HdrTrc。引数は RGBA16 のものと同じ
+    bool cpu_frame_to_surf_hdr(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
+                               int width, int height, const YuvCoef& c, int trc, cudaStream_t stream);
+    //   perPixel: 画素ごとの予備（先頭・pitch が 16 の倍数でないとき。詰めたタイルは扱えない）
+    bool decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+                                int trc, bool perPixel, cudaStream_t stream);
+    //   RGBA16F の画像 → SDR の RGBA16（保存・書き出し・ヒストグラム・スポイト用）。peak: 素材の最大の明るさ ÷ 203
+    bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, cudaStream_t stream);
+
     // ---- ヒストグラム ----
     bool calc_histgram(HistData* Histdata,SplitTex texObj,int width,int height, cudaStream_t stream = 0);
 
@@ -95,9 +105,9 @@ public:
 
     // ==========================================================
     // 表示（display_view.cu）: 全解像度の処理後・処理前 → 表示の大きさの絵（RGBA16）＋ 表示ツール
-    //   引数は dispgpu::ViewArgs（cuda_kernels/display_view.h）。rgba16 は入力の形式（10bit 経路）
+    //   引数は dispgpu::ViewArgs（cuda_kernels/display_view.h）。rgba16 は入力の形式（10bit 経路）。hdr なら入力は RGBA16F（a.hdrPeak を使う）
     // ==========================================================
-    bool display_view(const dispgpu::ViewArgs& a, bool rgba16, cudaStream_t stream);
+    bool display_view(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream);
 
 private:
     // ---- 処理パスのカーネルの起動（cuda_imageprocess.cpp）----

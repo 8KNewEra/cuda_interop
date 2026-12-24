@@ -17,6 +17,7 @@
 #include "src/main/gpuworklog.h"
 #include "src/main/renderdebug.h"
 #include "src/main/apicheck.h"
+#include "cuda_kernels/hdr_color.h"
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -328,11 +329,15 @@ void VideoEngine::upload(const VideoFrame& Frame)
     const int want_w = VideoInfo.width  * VideoInfo.width_scale;
     const int want_h = VideoInfo.height * VideoInfo.height_scale;
     const bool want16 = wantsRgba16(Frame);
-    if (want_w != width_ || want_h != height_ || want16 != rgba16_ || forceInputReinit_) {
+    const bool wantHdr = wantsHdr(Frame);
+    if (want_w != width_ || want_h != height_ || want16 != rgba16_ || wantHdr != hdr_ || forceInputReinit_) {
         forceInputReinit_ = false;   // ファイルの後始末の後は同じ大きさでも作り直す（どのファイルも同じ手順で始める）
         if (want16 != rgba16_)
             RENDER_LOG << "[VideoEngine] 処理経路:" << (want16 ? "10bit（RGBA16）" : "8bit（RGBA8）");
+        if (wantHdr != hdr_)
+            RENDER_LOG << "[VideoEngine] HDR 素材:" << (wantHdr ? "入力を RGBA16F にする" : "いいえ");
         rgba16_ = want16;
+        hdr_ = wantHdr;
         width_  = want_w;
         height_ = want_h;
         initFrameStore(want_w, want_h);
@@ -408,6 +413,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
         // 透明のまま保存する要求: 元の色で変換 → 処理 → 保存へ写してから、この後でいつもの変換をやり直す
         if (shotKeepsAlpha(Frame)) shotWithAlpha(Frame, surf);
 
+        sdrReady_ = false;   // 入力を書き換える（処理後の SDR は前のコマのもの）
         perf_.convertBegin(interop_stream);   // 変換カーネルの時間（デコード完了待ちの後から測る）
         if (Frame.src_mode == SRC_NV12_TILE) sourceHasAlpha_ = alphaStored_ = false;
         const bool converted = Frame.src_mode == SRC_NV12_TILE ? nvdecTilesToSurface(Frame, surf) : cpuFrameToSurface(Frame, surf);
@@ -459,6 +465,7 @@ void VideoEngine::initFrameStore(int width, int height)
     if (interop_stream) CUDA_OK(cudaStreamSynchronize(interop_stream));
     releaseFrameStore();
     procIsInput_ = true;
+    sdrReady_ = false;
     bool ok = false;
     const char* where = "";
     switch (framesOn_) {
@@ -467,8 +474,8 @@ void VideoEngine::initFrameStore(int width, int height)
         const bool uav = framesOn_ == FramesOn::D3d11Uav;
         int dev = 0;
         QString err;
-        ok = CUDA_OK(cudaGetDevice(&dev)) && d3dPlanes_.create(dev, width, height, rgba16_, uav, &err)
-             && frames_.adopt(d3dPlanes_.arrays(0), d3dPlanes_.arrays(1), width, height, rgba16_);
+        ok = CUDA_OK(cudaGetDevice(&dev)) && d3dPlanes_.create(dev, width, height, rgba16_, uav, &err, hdr_)
+             && frames_.adopt(d3dPlanes_.arrays(0), d3dPlanes_.arrays(1), width, height, rgba16_, hdr_);
         if (!ok) {
             qWarning().noquote() << "[VideoEngine] 全解像度の画像を D3D11 のテクスチャに置けない:" << err;
             releaseFrameStore();
@@ -478,7 +485,7 @@ void VideoEngine::initFrameStore(int width, int height)
         break;
     }
     case FramesOn::Cuda:
-        ok = frames_.ensure(width, height, rgba16_);
+        ok = frames_.ensure(width, height, rgba16_, hdr_);
         where = "cudaMallocArray: CUDA_VIEWER_FRAMES=cuda";
         break;
     }
@@ -486,8 +493,8 @@ void VideoEngine::initFrameStore(int width, int height)
         const SplitGrid& g = frames_.grid();
         const QString split = g.split() ? QString("、1 枚を %1×%2 の面に分ける（左上 %3x%4）").arg(g.cols).arg(g.rows).arg(g.pw).arg(g.ph)
                                         : QString();
-        qInfo().noquote() << QString("[VideoEngine] 全解像度の画像: %1x%2 %3 × 2 = %4 GB（%5%6）")
-                              .arg(width).arg(height).arg(rgba16_ ? "RGBA16" : "RGBA8").arg(frames_.bytes() / 1e9, 0, 'f', 2)
+        qInfo().noquote() << QString("[VideoEngine] 全解像度の画像: %1x%2 %3 = %4 GB（%5%6）")
+                              .arg(width).arg(height).arg(hdr_ ? "RGBA16F + RGBA16" : rgba16_ ? "RGBA16 × 2" : "RGBA8 × 2").arg(frames_.bytes() / 1e9, 0, 'f', 2)
                               .arg(QString::fromUtf8(where), split);
     }
 }
@@ -535,6 +542,13 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
     bool aligned = false, packed = false;
     const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
     const YuvCoef c = yuvCoef();
+    if (hdr_) {
+        if (!aligned && packed) {
+            qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
+            return false;
+        }
+        return CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, VideoInfo.hdr_trc, !aligned, interop_stream);
+    }
     if (aligned)
         return rgba16_ ? CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, c, interop_stream)
                        : CUDA_IMG_Proc->decode_rows_nv12_to_rgba8 (surf, t, width_, height_, c, interop_stream);
@@ -560,6 +574,27 @@ bool VideoEngine::wantsRgba16(const VideoFrame& Frame) const
     return false;
 }
 
+// この素材を HDR（入力 RGBA16F）で処理するか。PQ / HLG の 9bit 以上だけ。浮動小数（EXR など）と透明度のある画像は今までどおり。
+//   CUDA_VIEWER_HDR=0 なら使わない（以前と同じ = PQ / HLG の値を SDR として出す）
+bool VideoEngine::wantsHdr(const VideoFrame& Frame) const
+{
+    static const bool enabled = qEnvironmentVariable("CUDA_VIEWER_HDR").trimmed() != "0";
+    if (!enabled || VideoInfo.hdr_trc == HDR_TRC_NONE || !wantsRgba16(Frame)) return false;
+    return Frame.src_mode != SRC_CPU_PLANES || (!Frame.plane_layout.is_float && !Frame.plane_layout.hasAlpha());
+}
+
+float VideoEngine::hdrPeak() const { return VideoInfo.hdr_peak_nit / kHdrWhiteNit; }
+
+// HDR 素材: 入力（RGBA16F）→ 処理後（SDR の RGBA16）。保存・書き出し・ヒストグラム・スポイトの前に呼ぶ
+bool VideoEngine::ensureSdr()
+{
+    if (!hdr_) return true;
+    if (!sdrReady_)
+        sdrReady_ = frames_.valid()
+                 && CUDA_IMG_Proc->hdr_to_sdr16(frames_.in().tex, frames_.proc().surf, width_, height_, hdrPeak(), interop_stream);
+    return sdrReady_;
+}
+
 // CPU デコードのプレーン → 全解像度の入力（画素形式によらない 1 本。読み方は Frame.plane_layout。docs/DECODE_CORE.md 4.1）
 //   YUV（と整数の GRAY）の係数は値のビット数で作る（8bit は RGBA8 の式、9bit 以上は RGBA16 の式。以前の 6 形式は同じ値）
 bool VideoEngine::cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& surf, bool keepAlpha)
@@ -577,6 +612,7 @@ bool VideoEngine::cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& su
         src.p[i]     = Frame.d_plane[i];
         src.pitch[i] = Frame.plane_pitch[i];
     }
+    if (hdr_) return CUDA_IMG_Proc->cpu_frame_to_surf_hdr(surf, src, L, width_, height_, c, VideoInfo.hdr_trc, interop_stream);
     return CUDA_IMG_Proc->cpu_frame_to_surf(surf, src, L, width_, height_, c, rgba16_, interop_stream);
 }
 
@@ -711,6 +747,11 @@ void VideoEngine::updateProcParams()
 // 処理パス: 全解像度の入力 → 処理後。ON のパスが無ければ処理後を作らず入力をそのまま使う（procIsInput_）
 bool VideoEngine::process()
 {
+    if (hdr_) {   // HDR 素材は画像処理をかけない。処理後 = SDR に圧縮したもの（保存・書き出しのコマはここで作る）
+        procIsInput_ = false;
+        procShortNotified_ = false;
+        return (screenshot_flag || encode_state == STATE_ENCODING) ? ensureSdr() : true;
+    }
     bool ok = true;
     if (CUDA_ImageProcess::proc_is_identity(procParams_)) {
         procIsInput_ = true;
@@ -883,6 +924,7 @@ void VideoEngine::pickIssue(int frameNo)
     const int x = pickX_, y = pickY_;
     const QSize disp = displaySize();
     if (pickPending_ || x < 0 || y < 0 || x >= disp.width() || y >= disp.height() || !frames_.valid()) return;
+    if (!ensureSdr()) return;
     int sx, sy;                              // 画面の位置 → デコードしたままの画像の画素
     turnToSourcePixel(turn_, width_, height_, x, y, sx, sy);
 
@@ -903,9 +945,10 @@ void VideoEngine::pickIssue(int frameNo)
     const SplitGrid& g = frames_.grid();
     const int pi = g.planeOf(sx, sy);
     const size_t lx = size_t(g.localX(sx)), ly = size_t(g.localY(sy));
+    const FrameStore::Plane& before = hdr_ ? procPlane() : frames_.in();   // HDR 素材は画像処理が無いので同じ（SDR の値）
     const bool ok = CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + 0,   bpp, procPlane().array[pi], lx * bpp, ly, bpp, 1,
                                                        cudaMemcpyDeviceToHost, interop_stream))
-                 && CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + bpp, bpp, frames_.in().array[pi], lx * bpp, ly, bpp, 1,
+                 && CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + bpp, bpp, before.array[pi], lx * bpp, ly, bpp, 1,
                                                        cudaMemcpyDeviceToHost, interop_stream))
                  && CUDA_OK(cudaEventRecord(pickEvent_, interop_stream));
     pickReqRgba16_ = rgba16_;

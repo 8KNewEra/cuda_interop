@@ -11,6 +11,7 @@
 //   1 辺 16384 を超える画像は面に分かれている（SplitTex）。線形補間が継ぎ目をまたぐ読みだけ 4 点を読んで補間する
 // ==============================================================
 #include "display_view.h"
+#include "hdr_color.h"
 #include <cuda_fp16.h>
 
 namespace dispgpu {
@@ -41,6 +42,12 @@ template <> __device__ __forceinline__ F3 fetch<ushort4>(const SplitTex& t, int 
     const ushort4 p = splitFetch<ushort4>(t, x, y);
     const float k = 1.0f / 65535.0f;
     return { p.x * k, p.y * k, p.z * k };
+}
+
+template <> __device__ __forceinline__ F3 fetch<float4>(const SplitTex& t, int x, int y)
+{
+    const float4 p = splitFetch<float4>(t, x, y);
+    return { p.x, p.y, p.z };
 }
 
 // [x0, x1) × [y0, y1)（元画像の画素）を縦横 n 等分し、各区画の中心で線形補間を読んだ平均（t は 0..1 の float の線形補間）
@@ -76,15 +83,25 @@ __device__ float filteredAlpha(const SplitTex& t, float x0, float x1, float y0, 
     return s / float(nx * ny);
 }
 
+// 読んだ値 → 表示の色（0..1）。SDR（RGBA8 / RGBA16）はそのまま、HDR（RGBA16F のリニア）は SDR に圧縮する。
+//   縮小の平均はリニアのまま取り、その後で 1 回だけ圧縮する。ツールは圧縮した後の色を見る
+template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs&, F3 c) { return c; }
+template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, F3 c)
+{
+    const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, a.hdrPeak);
+    return { s.r, s.g, s.b };
+}
+
 template <typename P> __device__ __forceinline__ float fetchAlpha(const SplitTex& t, int x, int y);
 template <> __device__ __forceinline__ float fetchAlpha<uchar4>(const SplitTex& t, int x, int y)  { return splitFetch<uchar4>(t, x, y).w * (1.0f / 255.0f); }
 template <> __device__ __forceinline__ float fetchAlpha<ushort4>(const SplitTex& t, int x, int y) { return splitFetch<ushort4>(t, x, y).w * (1.0f / 65535.0f); }
+template <> __device__ __forceinline__ float fetchAlpha<float4>(const SplitTex& t, int x, int y)  { return splitFetch<float4>(t, x, y).w; }
 
 // ---- タイル境界の段差（zebra.frag の origAt / diff3 / seamScore と同じ）----
 template <typename P>
 __device__ __forceinline__ F3 origAt(const ViewArgs& a, int x, int y)
 {
-    return fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1));
+    return toDisplay<P>(a, fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
 }
 
 __device__ __forceinline__ float diff3(F3 p, F3 q)
@@ -143,6 +160,7 @@ __device__ void viewBody(const ViewArgs& a)
     }
     F3 c = a.nearest ? fetch<P>(useOrig ? a.orig : a.proc, iu, iv)
                      : filtered(useOrig ? a.origLinear : a.procLinear, u0, u1, v0, v1, a.maxTaps);
+    c = toDisplay<P>(a, c);
     const float luma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
 
     // 1.5) 透明な所の市松模様。処理後の画像は A を持たないので、アルファは処理前から読む。チャンネル表示では足さない（値を見るため）
@@ -196,9 +214,12 @@ __device__ void viewBody(const ViewArgs& a)
 } // namespace
 } // namespace dispgpu
 
-// 8bit 経路（処理後・処理前が RGBA8）/ 10bit 経路（RGBA16）。出力はどちらも RGBA16F
+// 8bit 経路（処理後・処理前が RGBA8）/ 10bit 経路（RGBA16）/ HDR 素材（RGBA16F）。出力はどれも RGBA16F
 extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
 display_view_rgba8_kernel(dispgpu::ViewArgs a)  { dispgpu::viewBody<uchar4>(a); }
 
 extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
 display_view_rgba16_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<ushort4>(a); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_rgba16f_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<float4>(a); }

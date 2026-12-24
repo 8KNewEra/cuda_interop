@@ -164,6 +164,10 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
         abortScreenshot("画像の準備ができていません。");
         return;
     }
+    if (!ensureSdr()) {   // HDR 素材: 処理後（SDR）を作れないと、前のコマの画像を保存してしまう
+        abortScreenshot("HDR から SDR への変換に失敗しました。");
+        return;
+    }
 
     // 保存形式を先に決める。10bit 経路の PNG / TIFF は screenshot_depth が "16" なら 16bit、それ以外は 8bit
     QString ext;

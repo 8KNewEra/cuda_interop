@@ -16,8 +16,10 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/mastering_display_metadata.h>
 }
 #include "cuda_kernels/yuv_matrix.h"
+#include "cuda_kernels/hdr_color.h"
 
 #include <cmath>
 
@@ -504,6 +506,28 @@ void decode_thread::set_color_info(const AVCodecParameters* par, int fullW, int 
     VideoInfo.yuv_matrix     = m;
     VideoInfo.yuv_full_range = full;
     VideoInfo.color_guessed  = guessed;
+
+    // HDR（PQ / HLG）。最大の明るさは MaxCLL → 作ったモニターの最大 → 1000 nit の順（入れ物に情報があるときだけ）
+    int   trc  = HDR_TRC_NONE;
+    float peak = kHdrDefaultPeakNit;
+    if (par->color_trc == AVCOL_TRC_ARIB_STD_B67) trc = HDR_TRC_HLG;
+    if (par->color_trc == AVCOL_TRC_SMPTE2084) {
+        trc = HDR_TRC_PQ;
+        double nit = 0;
+        if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_CONTENT_LIGHT_LEVEL))
+            nit = reinterpret_cast<const AVContentLightMetadata*>(sd->data)->MaxCLL;
+        if (nit <= 0) {
+            if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_MASTERING_DISPLAY_METADATA)) {
+                const auto* md = reinterpret_cast<const AVMasteringDisplayMetadata*>(sd->data);
+                if (md->has_luminance && md->max_luminance.den) nit = av_q2d(md->max_luminance);
+            }
+        }
+        if (nit > 0) peak = float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit)));
+    }
+    VideoInfo.hdr_trc      = trc;
+    VideoInfo.hdr_peak_nit = peak;
+    if (trc != HDR_TRC_NONE)
+        qInfo().noquote() << QString("[decode] HDR 素材: %1、最大 %2 nit").arg(trc == HDR_TRC_PQ ? "PQ" : "HLG").arg(peak, 0, 'f', 0);
     qDebug().noquote() << "[decode] 色:" << yuvMatrixName(m) << (guessed ? "(推定)" : "")
                        << (full ? "full" : "limited") << QString("%1x%2").arg(fullW).arg(fullH);
 }
