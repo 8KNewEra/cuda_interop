@@ -124,7 +124,14 @@ def x265_args(trc, crf, sei=None):
             '-color_primaries', p, '-color_trc', t, '-colorspace', m, '-color_range', 'tv']
 
 
-def encode(path, frames, w, h, fps, trc, pix, crf=6, tiles=1, sei=None):
+def av1_args(trc, sei):                       # AV1。明るさの情報は映像の中（metadata OBU）だけ
+    p, t, m = TAGS[trc]
+    return ['-c:v', 'libsvtav1', '-preset', 8, '-crf', 8, '-g', 24, '-svtav1-params',
+            f'mastering-display=G(0.17,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.329)L({sei},0.005):content-light={sei},400',
+            '-color_primaries', p, '-color_trc', t, '-colorspace', m, '-color_range', 'tv']
+
+
+def encode(path, frames, w, h, fps, trc, pix, crf=6, tiles=1, sei=None, av1=False):
     """frames: 1 コマのバイト列を返す反復子。tiles = 2 なら 2×2 に切って映像 4 本にする"""
     if tiles > 1:                             # タイルごとに順に作ってから 1 つに入れる（同時に作るとメモリを多く使う）
         frame, tw, th, parts = next(iter(frames)), w // tiles, h // tiles, []
@@ -140,7 +147,7 @@ def encode(path, frames, w, h, fps, trc, pix, crf=6, tiles=1, sei=None):
                 if os.path.exists(p): os.remove(p)
         return
     cmd = [find_ffmpeg(), '-hide_banner', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', pix, '-s', f'{w}x{h}', '-r', fps, '-i', '-',
-           '-vf', setparams(trc), *x265_args(trc, crf, sei), '-pix_fmt', pix, path]
+           '-vf', setparams(trc), *(av1_args(trc, sei) if av1 else x265_args(trc, crf, sei)), '-pix_fmt', pix, path]
     p = subprocess.Popen([*map(str, cmd)], stdin=subprocess.PIPE)
     try:
         for f in frames:
@@ -251,12 +258,12 @@ def chart(name, trc, peak, bits=10, sub='420', w=3840, h=2160, title=''):
     return planes(sig, mat, bits, sub), dict(name=name, width=w, height=h, trc=trc, peak_nit=peak, patches=patches)
 
 
-def chart_video(name, trc, peak, box=None, sei=None, bits=10, sub='420', w=3840, h=2160, tiles=1, title='', frames=48):
+def chart_video(name, trc, peak, box=None, sei=None, bits=10, sub='420', w=3840, h=2160, tiles=1, title='', frames=48, av1=False):
     def make():
         frame, info = chart(name, trc, peak, bits, sub, w, h, title)
         path = os.path.join(OUT, name + '.mp4')
         pix = f'yuv{sub}p' + ('' if bits == 8 else f'{bits}le')
-        encode(path, (frame for _ in range(frames)), w, h, 24, trc, pix, tiles=tiles, sei=sei)
+        encode(path, (frame for _ in range(frames)), w, h, 24, trc, pix, tiles=tiles, sei=sei, av1=av1)
         if box: add_light_boxes(path, box)
         with open(os.path.join(OUT, name + '.json'), 'w', encoding='utf-8') as f:
             json.dump(info, f, ensure_ascii=False, indent=1)
@@ -344,7 +351,8 @@ ITEMS = [
     ('pq_chart_1000',   '基本。MaxCLL 1000（入れ物に記録）',            chart_video('pq_chart_1000', 'pq', 1000, box=1000, title='PQ  MaxCLL 1000')),
     ('pq_chart_4000',   'MaxCLL 4000。1000 より明部の階調が残り、全体は少し暗い', chart_video('pq_chart_4000', 'pq', 4000, box=4000, title='PQ  MaxCLL 4000')),
     ('pq_chart_noinfo', '明るさの情報なし → 1000 として扱う',            chart_video('pq_chart_noinfo', 'pq', 1000, title='PQ  no light info')),
-    ('pq_chart_sei4000', '情報が映像の中（SEI）だけ → 今は読まず 1000 として扱う', chart_video('pq_chart_sei4000', 'pq', 1000, sei=4000, title='PQ  4000 in SEI only')),
+    ('pq_chart_sei4000', '情報が映像の中（SEI）だけ。pq_chart_4000 と同じ結果になること', chart_video('pq_chart_sei4000', 'pq', 4000, sei=4000, title='PQ  4000 in SEI only')),
+    ('pq_chart_av1_4000', 'AV1。情報が映像の中だけ。pq_chart_4000 と同じ結果になること（libsvtav1 が要る）', chart_video('pq_chart_av1_4000', 'pq', 4000, sei=4000, av1=True, title='PQ  AV1  4000 in stream only')),
     ('hlg_chart',       'HLG',                                          chart_video('hlg_chart', 'hlg', 1000, title='HLG')),
     ('pq_chart_422_12bit', '4:2:2 12bit（タイルと別の変換を通る）',      chart_video('pq_chart_422_12bit', 'pq', 1000, box=1000, bits=12, sub='422', title='PQ  4:2:2 12bit')),
     ('pq_chart_8k_tiles2x2', '8K をタイル 2×2 で。継ぎ目が出ないこと',    chart_video('pq_chart_8k_tiles2x2', 'pq', 1000, box=1000, w=7680, h=4320, tiles=2, title='PQ  2x2 tiles', frames=24)),

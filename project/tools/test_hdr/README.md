@@ -19,7 +19,8 @@ HDR 対応（`docs/PLAN_HDR.md` の段階 1: HDR を SDR に圧縮して表示�
 | `pq_chart_1000` | 基本。灰色 0〜10000 nit と、BT.709 / P3 / BT.2020 の色 |
 | `pq_chart_4000` | MaxCLL 4000。情報欄が「最大 4000 nit」。400〜2000 nit の差が見え、全体は少し暗い |
 | `pq_chart_noinfo` | 明るさの情報なし。1000 nit として扱う |
-| `pq_chart_sei4000` | 情報が映像の中（SEI）だけにある。今は読まないので 1000 nit になるのが現状の動作 |
+| `pq_chart_sei4000` | 情報が映像の中（HEVC の SEI）だけにある。情報欄が「最大 4000 nit」で、`pq_chart_4000` と同じ結果になること |
+| `pq_chart_av1_4000` | 同じことを AV1 で（作るのに libsvtav1 が要る。再生は AV1 の NVDEC がある GPU） |
 | `hlg_chart` | HLG |
 | `pq_chart_422_12bit` | 4:2:2 12bit。タイルとは別の変換を通る |
 | `pq_chart_8k_tiles2x2` | 8K をタイル 2×2 で。継ぎ目に線や段差が出ないこと |

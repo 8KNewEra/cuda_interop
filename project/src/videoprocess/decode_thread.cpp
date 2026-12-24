@@ -20,6 +20,7 @@ extern "C" {
 }
 #include "cuda_kernels/yuv_matrix.h"
 #include "cuda_kernels/hdr_color.h"
+#include "src/videoprocess/common/hdr_light.h"
 
 #include <cmath>
 
@@ -507,27 +508,34 @@ void decode_thread::set_color_info(const AVCodecParameters* par, int fullW, int 
     VideoInfo.yuv_full_range = full;
     VideoInfo.color_guessed  = guessed;
 
-    // HDR（PQ / HLG）。最大の明るさは MaxCLL → 作ったモニターの最大 → 1000 nit の順（入れ物に情報があるときだけ）
+    // HDR（PQ / HLG）。最大の明るさは MaxCLL → 作ったモニターの最大 → 1000 nit の順。
+    //   どちらも、入れ物に書いてあるものを先に、無ければ映像の中のもの（read_hdr_light）を使う
     int   trc  = HDR_TRC_NONE;
     float peak = kHdrDefaultPeakNit;
+    const char* from = "情報なし";
     if (par->color_trc == AVCOL_TRC_ARIB_STD_B67) trc = HDR_TRC_HLG;
     if (par->color_trc == AVCOL_TRC_SMPTE2084) {
         trc = HDR_TRC_PQ;
         double nit = 0;
         if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_CONTENT_LIGHT_LEVEL))
             nit = reinterpret_cast<const AVContentLightMetadata*>(sd->data)->MaxCLL;
+        if (nit > 0) from = "入れ物の MaxCLL";
+        else if (hdr_sei_cll_ > 0) { nit = hdr_sei_cll_; from = "映像の中の MaxCLL"; }
         if (nit <= 0) {
             if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_MASTERING_DISPLAY_METADATA)) {
                 const auto* md = reinterpret_cast<const AVMasteringDisplayMetadata*>(sd->data);
                 if (md->has_luminance && md->max_luminance.den) nit = av_q2d(md->max_luminance);
             }
+            if (nit > 0) from = "入れ物の作ったモニターの最大";
+            else if (hdr_sei_mastering_ > 0) { nit = hdr_sei_mastering_; from = "映像の中の作ったモニターの最大"; }
         }
         if (nit > 0) peak = float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit)));
     }
     VideoInfo.hdr_trc      = trc;
     VideoInfo.hdr_peak_nit = peak;
     if (trc != HDR_TRC_NONE)
-        qInfo().noquote() << QString("[decode] HDR 素材: %1、最大 %2 nit").arg(trc == HDR_TRC_PQ ? "PQ" : "HLG").arg(peak, 0, 'f', 0);
+        qInfo().noquote() << QString("[decode] HDR 素材: %1、最大 %2 nit（%3）").arg(trc == HDR_TRC_PQ ? "PQ" : "HLG").arg(peak, 0, 'f', 0)
+                                 .arg(trc == HDR_TRC_PQ ? QString::fromUtf8(from) : QStringLiteral("HLG の基準"));
     qDebug().noquote() << "[decode] 色:" << yuvMatrixName(m) << (guessed ? "(推定)" : "")
                        << (full ? "full" : "limited") << QString("%1x%2").arg(fullW).arg(fullH);
 }
@@ -732,6 +740,37 @@ int64_t decode_thread::decode_tail_last_pts(int64_t seek_pts)
     return last;
 }
 
+void decode_thread::read_hdr_light()
+{
+    hdr_sei_cll_ = hdr_sei_mastering_ = 0;
+    const AVCodecParameters* par = fmt_ctx->streams[vd[0].stream_index]->codecpar;
+    if (par->color_trc != AVCOL_TRC_SMPTE2084) return;
+    const AVPacketSideData* cll = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
+    if (cll && reinterpret_cast<const AVContentLightMetadata*>(cll->data)->MaxCLL > 0) return;   // 入れ物に書いてある
+    hdrlight::Codec codec;
+    switch (par->codec_id) {
+    case AV_CODEC_ID_HEVC: codec = hdrlight::Codec::Hevc; break;
+    case AV_CODEC_ID_H264: codec = hdrlight::Codec::H264; break;
+    case AV_CODEC_ID_AV1:  codec = hdrlight::Codec::Av1;  break;
+    default: return;
+    }
+    // 最初の映像のパケットを読む（キーフレームを 1 つ見たら終わり。前に音声や別のタイルが並ぶことがある）
+    hdrlight::Light light;
+    for (int i = 0, seen = 0; i < 512 && seen < 8; i++) {
+        if (av_read_frame(fmt_ctx, packet) < 0) break;
+        bool done = false;
+        if (packet->stream_index == vd[0].stream_index && packet->size > 0) {
+            seen++;
+            hdrlight::read(codec, par->extradata, size_t(std::max(0, par->extradata_size)), packet->data, size_t(packet->size), light);
+            done = light.any() || (packet->flags & AV_PKT_FLAG_KEY);
+        }
+        av_packet_unref(packet);
+        if (done) break;
+    }
+    hdr_sei_cll_       = light.maxCll;
+    hdr_sei_mastering_ = light.masteringMax;
+}
+
 bool decode_thread::get_last_frame_pts()
 {
     const AVStream* st = fmt_ctx->streams[vd[0].stream_index];
@@ -751,6 +790,8 @@ bool decode_thread::get_last_frame_pts()
             if (video) break;
         }
     }
+
+    read_hdr_light();   // これも先頭のパケットから読む（シークの前に）
 
     // 1. パケットを読む
     avcodec_flush_buffers(vd[0].codec_ctx);
