@@ -61,9 +61,13 @@ extern "C"{
     // ---- HDR 素材（RGBA16F）: decode_cpu.cu / decode_10bit.cu / hdr_sdr.cu ----
     __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs);
     __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src);
+    __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, HdrWriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade);
     __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src);
     __global__ void encode_rows_rgba16f_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc);   // encode_10bit.cu
-    __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak);
+    __global__ void encode_rows_rgba16f_graded_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc, HdrGradeArgs grade);
+    __global__ void proc_color_rgba16f_kernel(SplitTex in, SplitSurf out, int width, int height, HdrGradeArgs a);   // proc_hdr.cu
+    __global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, int gradeOn, HdrGradeArgs grade);   // histogram_10bit.cu
+    __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak, int gradeOn, HdrGradeArgs grade);
 }
 
 // --------------------------------------------------------------
@@ -140,9 +144,25 @@ bool CUDA_ImageProcess::decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& t
     return launch_check(err, "decode_rows_p010_to_rgba16f_kernel");
 }
 
-bool CUDA_ImageProcess::hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, cudaStream_t stream)
+bool CUDA_ImageProcess::decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const HdrWriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+                                                      HdrSource hs, const HdrGradeArgs& grade, cudaStream_t stream)
 {
-    void* args[] = { &in, &out, &width, &height, &peak };
+    HdrWriteArea ar = area;
+    P010Tiles t = tiles;
+    YuvCoef cc = c;
+    HdrGradeArgs g = grade;
+    void* args[] = { &in, &out, &ar, &t, &outW, &outH, &cc, &hs, &g };
+    dim3 block(256);
+    dim3 grid((t.srcH + 1) / 2, t.count);
+    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_to_rgba16f_graded_kernel, grid, block, args, 0, stream);
+    return launch_check(err, "decode_rows_p010_to_rgba16f_graded_kernel");
+}
+
+bool CUDA_ImageProcess::hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const HdrGradeArgs* grade, cudaStream_t stream)
+{
+    int gradeOn = grade ? 1 : 0;
+    HdrGradeArgs g = grade ? *grade : HdrGradeArgs{};
+    void* args[] = { &in, &out, &width, &height, &peak, &gradeOn, &g };
     dim3 block(32, 8);
     cudaError_t err = cudaLaunchKernel((const void*)hdr_to_sdr16_kernel, plane_grid(width, height, block), block, args, 0, stream);
     return launch_check(err, "hdr_to_sdr16_kernel");
@@ -316,9 +336,14 @@ bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles&
 }
 
 bool CUDA_ImageProcess::encode_rows_rgba16f_to_p010(SplitTex in, const NV12Tiles& tiles,
-                                                    int srcW, int srcH, int trc, cudaStream_t stream)
+                                                    int srcW, int srcH, int trc, const HdrGradeArgs* grade, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
+    if (grade) {
+        HdrGradeArgs g = *grade;
+        void* args[] = { &in, &t, &srcW, &srcH, &trc, &g };
+        return launch_encode_rows((const void*)encode_rows_rgba16f_graded_to_p010_kernel, "encode_rows_rgba16f_graded_to_p010_kernel", args, t, stream);
+    }
     void* args[] = { &in, &t, &srcW, &srcH, &trc };
     return launch_encode_rows((const void*)encode_rows_rgba16f_to_p010_kernel, "encode_rows_rgba16f_to_p010_kernel", args, t, stream);
 }
@@ -349,6 +374,17 @@ bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, SplitTex texO
 
     cudaError_t err = cudaLaunchKernel((void*)calc_histogram_rgba16_kernel, grid, block, args, 0, stream);
     return launch_check(err, "calc_histogram_rgba16_kernel");
+}
+
+bool CUDA_ImageProcess::calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const HdrGradeArgs* grade, cudaStream_t stream)
+{
+    int gradeOn = grade ? 1 : 0;
+    HdrGradeArgs g = grade ? *grade : HdrGradeArgs{};
+    void* args[] = { &Histdata, &texObj, &width, &height, &peak, &gradeOn, &g };
+    dim3 block(32, 8);
+    dim3 grid = hist_grid((const void*)calc_histogram_rgba16f_kernel, width, height, block);
+    cudaError_t err = cudaLaunchKernel((const void*)calc_histogram_rgba16f_kernel, grid, block, args, 0, stream);
+    return launch_check(err, "calc_histogram_rgba16f_kernel");
 }
 
 
@@ -416,6 +452,23 @@ bool CUDA_ImageProcess::proc_copy(const procgpu::Image& src, const procgpu::Imag
     void* args[] = { &in, &out, &w, &h };
     const void* k = rgba16 ? (const void*)proc_copy_rgba16_kernel : (const void*)proc_copy_rgba8_kernel;
     return launch_check(cudaLaunchKernel(k, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream), "proc_copy");
+}
+
+bool CUDA_ImageProcess::hdr_grade_args(const ProcParams& p, HdrGradeArgs& out, cudaStream_t stream)
+{
+    if (!proc_upload_curve(p, stream)) return false;
+    out = p.hdrGrade();
+    out.curve = procCurve_;   // デバイスの表（p のものはホスト）
+    return true;
+}
+
+bool CUDA_ImageProcess::proc_color_hdr(SplitTex in, SplitSurf out, int w, int h, const ProcParams& p, cudaStream_t stream)
+{
+    HdrGradeArgs a;
+    if (!hdr_grade_args(p, a, stream)) return false;
+    void* args[] = { &in, &out, &w, &h, &a };
+    return launch_check(cudaLaunchKernel((const void*)proc_color_rgba16f_kernel, proc_pixel_grid(w, h), dim3(32, 8), args, 0, stream),
+                        "proc_color_rgba16f_kernel");
 }
 
 // 表示用の縮小と表示ツール（出力 1 画素 1 スレッド）

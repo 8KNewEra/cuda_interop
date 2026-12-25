@@ -7,6 +7,7 @@
 //   （CUDA_ImageProcess::proc_run が使う）。式は docs/IMG_PROCESS_CORE.md 6 節
 // ==============================================================
 
+#include "cuda_kernels/hdr_grade.h"
 #include <QString>
 #include <QtGlobal>
 #include <vector>
@@ -49,13 +50,21 @@ struct ProcParams
 
     bool colorPass() const { return toneOn || rgbOn || curveOn; }
 
-    // 設定と係数から全部作る（設定・係数が変わったとき。トーンカーブの表は文字列が変わったときだけ作り直す）
-    void update(const AppSettings& a, const FilterTaps& gauss, const FilterTaps& avg);
+    // ---- HDR 素材の補正（上と同じ設定から、hdr_grade.h の値を作る。docs/IMG_PROCESS_CORE.md 5.5）----
+    HdrGradeArgs hdrGrade() const;     // curve は curve.data()（ホスト）。ON/OFF は今のもの
+
+    // 設定と係数から全部作る（hdr: HDR 素材。トーンカーブは HDR 用のもの。設定・係数が変わったとき。トーンカーブの表は文字列が変わったときだけ作り直す）
+    void update(const AppSettings& a, const FilterTaps& gauss, const FilterTaps& avg, bool hdr);
     // ON/OFF だけ読み直す（毎フレーム。処理パスの並びは設定をそのまま見る）
     void readSwitches(const AppSettings& a);
 
 private:
+    int   hdrScale_ = kHdrGradeDefault;   // HdrGradeScale
+    float hdrWb_[3] = {1, 1, 1};          // 色温度・ティント（リニア）
     QString curveKey_;                 // curve を作った元の文字列（4 本をつないだもの）
 };
+
+// HDR 素材の補正の目盛り（HdrGradeScale）。設定の値。環境変数 CUDA_VIEWER_HDR_GRADE（pq / log）があればそれ（比べる用。設定は変えない）
+int hdrGradeScale(const AppSettings& a);
 
 #endif // PROCPARAMS_H

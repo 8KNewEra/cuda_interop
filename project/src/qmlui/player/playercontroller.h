@@ -231,6 +231,9 @@ public:
     bool toneCurve() const    { return g_AppSettings.curveEnabled; }
     void setToneCurve(bool on);
     QVariantList curves() const;
+    // HDR 素材のトーンカーブの横軸・縦軸（0..255）と明るさ（nit）の対応。目盛り（PQ / ログ）は今の設定のもの
+    Q_INVOKABLE double curveNit(double v) const;
+    Q_INVOKABLE double curvePosOfNit(double nit) const;
     Q_INVOKABLE void setCurvePoints(int ch, const QVariantList& pts);   // [{x,y},...]
     Q_INVOKABLE void resetCurve(int ch);
     Q_INVOKABLE void resetAllCurves();
@@ -591,6 +594,8 @@ private:
     // 開いたファイルの映像・音声の概要（動画情報に出す。probeSource で読む）
     QString srcPixel_;          // "10bit 4:2:0 · PQ" など
     bool    hdrMonitor_ = false;   // setHdrMonitor
+    bool    curveHdr_ = false;     // トーンカーブの欄が HDR 用のものか（hdrSource に合わせる）
+    QString* activeCurve() const { return curveHdr_ ? g_AppSettings.curve_pts_hdr : g_AppSettings.curve_pts; }
     int     hdrMaxNit_ = 0;
     int     displayBits_ = 0;   // ウィンドウの色バッファの深さ（setDisplayBits。0 = まだ分からない）
     int     outputBits_  = 0;   // モニターへの出力の深さ（setOutputBits。0 = 取れない）

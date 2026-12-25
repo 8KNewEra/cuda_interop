@@ -58,19 +58,32 @@ template <> __device__ __forceinline__ F3 fetch<float4>(const SplitTex& t, int x
     return { p.x, p.y, p.z };
 }
 
-// [x0, x1) × [y0, y1)（元画像の画素）を縦横 n 等分し、各区画の中心で線形補間を読んだ平均（t は 0..1 の float の線形補間）
-__device__ F3 filtered(const SplitTex& t, float x0, float x1, float y0, float y1, int maxTaps)
+// 読んだ値に HDR 素材の補正をかける（SDR 素材の処理後はもうかけてあるので何もしない）
+template <typename P> __device__ __forceinline__ F3 graded(const ViewArgs&, bool, F3 c) { return c; }
+template <> __device__ __forceinline__ F3 graded<float4>(const ViewArgs& a, bool orig, F3 c)
 {
+    if (orig || !a.gradeOn) return c;
+    const HdrRgb v = hdrGrade({ c.r, c.g, c.b }, a.grade);
+    return { v.r, v.g, v.b };
+}
+
+// [x0, x1) × [y0, y1)（元画像の画素）を縦横 n 等分し、各区画の中心で線形補間を読んだ平均（t は 0..1 の float の線形補間）
+//   補正は平均する前に 1 読みごとにかける（全解像度にかけてから縮めるのとほぼ同じ。違うのは 1 読みの中の 2×2 画素の平均との順番だけ）
+template <typename P>
+__device__ F3 filtered(const ViewArgs& a, bool orig, float x0, float x1, float y0, float y1)
+{
+    const SplitTex& t = orig ? a.origLinear : a.procLinear;
     const float fw = x1 - x0, fh = y1 - y0;
-    const int nx = min(maxTaps, max(1, int(ceilf(fw * 0.5f))));
-    const int ny = min(maxTaps, max(1, int(ceilf(fh * 0.5f))));
+    const int nx = min(a.maxTaps, max(1, int(ceilf(fw * 0.5f))));
+    const int ny = min(a.maxTaps, max(1, int(ceilf(fh * 0.5f))));
     const float sx = fw / float(nx), sy = fh / float(ny);
     float r = 0.0f, g = 0.0f, b = 0.0f;
     for (int j = 0; j < ny; ++j) {
         const float ty = y0 + (float(j) + 0.5f) * sy;   // 画素 i の中心は i + 0.5（線形補間の座標と同じ）
         for (int i = 0; i < nx; ++i) {
-            const float4 c = splitLinear(t, x0 + (float(i) + 0.5f) * sx, ty);
-            r += c.x; g += c.y; b += c.z;
+            const float4 v = splitLinear(t, x0 + (float(i) + 0.5f) * sx, ty);
+            const F3 c = graded<P>(a, orig, { v.x, v.y, v.z });
+            r += c.r; g += c.g; b += c.b;
         }
     }
     const float inv = 1.0f / float(nx * ny);
@@ -93,28 +106,29 @@ __device__ float filteredAlpha(const SplitTex& t, float x0, float x1, float y0, 
 
 // 読んだ値 → SDR の色（0..1）。SDR 素材（RGBA8 / RGBA16）はそのまま、HDR 素材（RGBA16F のリニア）は圧縮する。
 //   縮小の平均はリニアのまま取り、その後で 1 回だけ圧縮する。ツールの判定（ゼブラ・タイル境界）は、HDR で出すときもこの色で行う
-template <typename P> __device__ __forceinline__ F3 toSdr(const ViewArgs&, F3 c) { return c; }
-template <> __device__ __forceinline__ F3 toSdr<float4>(const ViewArgs& a, F3 c)
+//   peak: その画像（処理後 / 処理前）の最大の明るさ
+template <typename P> __device__ __forceinline__ F3 toSdr(float, F3 c) { return c; }
+template <> __device__ __forceinline__ F3 toSdr<float4>(float peak, F3 c)
 {
-    const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, a.hdrPeak);
+    const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, peak);
     return { s.r, s.g, s.b };
 }
 // 読んだ値 → 画面に出す色。HDR で出すとき（hdrOutScale）だけ SDR の色と違う（hdrToExt の値。1.0 を超える・負になる）
-template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, F3 c) { return toSdr<P>(a, c); }
-template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, F3 c)
+template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs&, float peak, F3 c) { return toSdr<P>(peak, c); }
+template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, float peak, F3 c)
 {
-    if (a.hdrOutScale <= 0.0f) return toSdr<float4>(a, c);
+    if (a.hdrOutScale <= 0.0f) return toSdr<float4>(peak, c);
     HdrRgb v = { c.r, c.g, c.b };
-    if (a.hdrOutMax > 0.0f) v = hdrFit(v, a.hdrPeak, a.hdrOutMax);
+    if (a.hdrOutMax > 0.0f) v = hdrFit(v, peak, a.hdrOutMax);
     const HdrRgb s = hdrToExt(v, a.hdrOutScale);
     return { s.r, s.g, s.b };
 }
 // ゼブラの判定に使う輝度。shown は画面に出す色の輝度
-template <typename P> __device__ __forceinline__ float judgeLuma(const ViewArgs&, F3, float shown) { return shown; }
-template <> __device__ __forceinline__ float judgeLuma<float4>(const ViewArgs& a, F3 src, float shown)
+template <typename P> __device__ __forceinline__ float judgeLuma(const ViewArgs&, float, F3, float shown) { return shown; }
+template <> __device__ __forceinline__ float judgeLuma<float4>(const ViewArgs& a, float peak, F3 src, float shown)
 {
     if (a.hdrOutScale <= 0.0f || !a.zebraOn) return shown;
-    const F3 s = toSdr<float4>(a, src);
+    const F3 s = toSdr<float4>(peak, src);
     return 0.2126f * s.r + 0.7152f * s.g + 0.0722f * s.b;
 }
 
@@ -127,7 +141,7 @@ template <> __device__ __forceinline__ float fetchAlpha<float4>(const SplitTex& 
 template <typename P>
 __device__ __forceinline__ F3 origAt(const ViewArgs& a, int x, int y)
 {
-    return toSdr<P>(a, fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
+    return toSdr<P>(a.hdrPeakOrig, fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
 }
 
 __device__ __forceinline__ float diff3(F3 p, F3 q)
@@ -184,12 +198,13 @@ __device__ void viewBody(const ViewArgs& a)
         }
         useOrig = d < cut;
     }
-    F3 c = a.nearest ? fetch<P>(useOrig ? a.orig : a.proc, iu, iv)
-                     : filtered(useOrig ? a.origLinear : a.procLinear, u0, u1, v0, v1, a.maxTaps);
+    F3 c = a.nearest ? graded<P>(a, useOrig, fetch<P>(useOrig ? a.orig : a.proc, iu, iv))
+                     : filtered<P>(a, useOrig, u0, u1, v0, v1);
     const F3 src = c;
-    c = toDisplay<P>(a, c);
+    const float peak = useOrig ? a.hdrPeakOrig : a.hdrPeak;
+    c = toDisplay<P>(a, peak, c);
     const float luma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
-    const float zl = judgeLuma<P>(a, src, luma);
+    const float zl = judgeLuma<P>(a, peak, src, luma);
 
     // 1.5) 透明な所の市松模様。処理後の画像は A を持たないので、アルファは処理前から読む。チャンネル表示では足さない（値を見るため）
     bool clear = false;

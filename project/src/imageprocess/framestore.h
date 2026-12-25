@@ -6,7 +6,8 @@
 //   （adopt。既定は D3D11 のテクスチャを CUDA に取り込んだもの: D3D11Planes。VideoEngine::framesOn_））
 //   入力（in）  : デコード結果を変換した画像（処理前）。変換のカーネルが surface で書く
 //   処理後（proc）: 処理パスの結果。処理パスが全部 OFF のときは作らず、入力をそのまま使う（VideoEngine::procIsInput_）
-//   どちらも上の行が 0 行目。形式は 8bit 経路 RGBA8 / 10bit 経路 RGBA16（HDR 素材の入力だけ RGBA16F）。
+//   どちらも上の行が 0 行目。形式は 8bit 経路 RGBA8 / 10bit 経路 RGBA16 / HDR 素材 RGBA16F。
+//   SDR（sdr） : HDR 素材の処理後を SDR に圧縮した RGBA16。画像保存と SDR での書き出しの間だけ持つ（ensureSdr / releaseSdr）
 //   1 辺が 16384 を超えたら 1 枚の画像を 2×2 などの面に分けて持つ（cuda_kernels/split_image.h。置き場の種類によらない）。
 //   カーネルへは面を束ねた SplitSurf / SplitTex で渡し、面と面の中の位置はカーネルの側で引く
 //   surface（書く・処理パス）と texture object（作ったまま持つ。コマごとに作り直さない）:
@@ -38,11 +39,15 @@ public:
 
     // w × h・形式（rgba16）の入力と処理後を用意する（同じなら何もしない）。確保できなければ false（何も持たない）。
     //   作り直すときは前のものを放す（release と同じ約束）
-    //   hdrIn: 入力だけ RGBA16F にする（HDR 素材。処理後は RGBA16 のまま。rgba16 = true で呼ぶ。docs/PLAN_HDR.md）
-    bool ensure(int w, int h, bool rgba16, bool hdrIn = false);
+    //   hdr: どちらも RGBA16F にする（HDR 素材。rgba16 = true で呼ぶ。docs/PLAN_HDR.md）
+    bool ensure(int w, int h, bool rgba16, bool hdr = false);
     // 外で確保した array（D3D11Planes が取り込んだものなど）を使う。面の数と並びは splitGrid(w, h) に合わせる。
     //   array を放すのは持ち主（release は object だけ消す）
-    bool adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16, bool hdrIn = false);
+    bool adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16, bool hdr = false);
+    // SDR の画像を用意する（あれば何もしない）/ 放す（読み書きする仕事を終えてから）。release でも放す
+    bool ensureSdr();
+    void releaseSdr() { freePlane(sdr_, true); }
+    bool hasSdr() const { return sdr_.array[0]; }
     // 全部放す。呼ぶ側は、これを読み書きするストリームの仕事を終えてから呼ぶ（texture object は使用中に消せない）
     void release();
 
@@ -51,21 +56,23 @@ public:
     int    height()  const { return grid_.h; }
     bool   rgba16()  const { return rgba16_; }
     const SplitGrid& grid() const { return grid_; }
-    qint64 bytes()   const { return valid() ? 2LL * grid_.w * grid_.h * (rgba16_ ? 8 : 4) : 0; }
+    qint64 planeBytes() const { return 1LL * grid_.w * grid_.h * (rgba16_ ? 8 : 4); }   // 1 枚ぶん
+    qint64 bytes()   const { return valid() ? 2 * planeBytes() : 0; }                    // 入力と処理後（SDR の画像は一時的なので数えない）
 
     const Plane& in()   const { return in_; }
     const Plane& proc() const { return proc_; }
+    const Plane& sdr()  const { return sdr_; }
 
 private:
     bool makeArrays(Plane& p, bool half);    // half: RGBA16F
     bool makeObjects(Plane& p, bool half);
-    void freePlane(Plane& p);
+    static void freePlane(Plane& p, bool owned);   // owned: array も放す
 
-    Plane in_, proc_;
+    Plane in_, proc_, sdr_;
     bool  owns_ = true;   // array を自分で確保した（adopt なら false）
     SplitGrid grid_;
     bool  rgba16_ = false;
-    bool  hdrIn_ = false;   // 入力が RGBA16F
+    bool  hdr_ = false;     // 入力と処理後が RGBA16F
 };
 
 #endif // FRAMESTORE_H

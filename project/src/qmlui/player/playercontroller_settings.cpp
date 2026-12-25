@@ -7,6 +7,7 @@
 #include "src/qmlui/settings/screenshotsettings.h"
 #include "src/qmlui/settings/decodesettings.h"
 #include "src/qmlui/settings/tonecurve.h"
+#include "src/imageprocess/procparams.h"   // hdrGradeScale
 
 #include <algorithm>
 #include <cmath>
@@ -222,11 +223,23 @@ QVariantList PlayerController::curves() const
     QVariantList all;
     for (int i = 0; i < 4; ++i) {
         QVariantList pts;
-        for (const QPoint& p : ToneCurve::parse(g_AppSettings.curve_pts[i]))
+        for (const QPoint& p : ToneCurve::parse(activeCurve()[i]))
             pts << QVariantMap{ {"x", p.x()}, {"y", p.y()} };
         all << QVariant(pts);
     }
     return all;
+}
+
+double PlayerController::curveNit(double v) const
+{
+    const HdrGradeArgs a = hdrGradeInit(hdrGradeScale(g_AppSettings));
+    return hdrFromGrade(float(v / 255.0) * a.top, a) * kHdrWhiteNit;
+}
+
+double PlayerController::curvePosOfNit(double nit) const
+{
+    const HdrGradeArgs a = hdrGradeInit(hdrGradeScale(g_AppSettings));
+    return hdrToGrade(float(nit) / kHdrWhiteNit, a) / a.top * 255.0;
 }
 
 void PlayerController::setCurvePoints(int ch, const QVariantList& list)
@@ -238,8 +251,8 @@ void PlayerController::setCurvePoints(int ch, const QVariantList& list)
         pts << QPoint(qRound(m.value("x").toDouble()), qRound(m.value("y").toDouble()));
     }
     const QString s = ToneCurve::serialize(ToneCurve::normalize(pts));
-    if (s == g_AppSettings.curve_pts[ch]) return;
-    g_AppSettings.curve_pts[ch] = s;
+    if (s == activeCurve()[ch]) return;
+    activeCurve()[ch] = s;
     if (engine_) engine_->filter_change_flag = true;
     emit filterChanged();
 }
@@ -247,14 +260,14 @@ void PlayerController::setCurvePoints(int ch, const QVariantList& list)
 void PlayerController::resetCurve(int ch)
 {
     if (ch < 0 || ch > 3) return;
-    g_AppSettings.curve_pts[ch] = ToneCurve::serialize(ToneCurve::identity());
+    activeCurve()[ch] = ToneCurve::serialize(ToneCurve::identity());
     if (engine_) engine_->filter_change_flag = true;
     emit filterChanged();
 }
 
 void PlayerController::resetAllCurves()
 {
-    for (int i = 0; i < 4; ++i) g_AppSettings.curve_pts[i] = ToneCurve::serialize(ToneCurve::identity());
+    for (int i = 0; i < 4; ++i) activeCurve()[i] = ToneCurve::serialize(ToneCurve::identity());
     if (engine_) engine_->filter_change_flag = true;
     emit filterChanged();
 }
@@ -263,7 +276,7 @@ QVariantList PlayerController::curveLut(int ch) const
 {
     QVariantList out;
     if (ch < 0 || ch > 3) return out;
-    const auto l = ToneCurve::lut(ToneCurve::parse(g_AppSettings.curve_pts[ch]));
+    const auto l = ToneCurve::lut(ToneCurve::parse(activeCurve()[ch]));
     for (float v : l) out << double(v * 255.0f);
     return out;
 }

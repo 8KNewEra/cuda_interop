@@ -1,7 +1,7 @@
 // ==============================================================
 // CUDA_ImageProcess の処理パス（並び・パスの間のバッファ・トーンカーブの表）
 //   カーネルの起動は cuda_imageprocess.cpp の proc_color / proc_convolve / proc_sobel / proc_copy、
-//   カーネルは cuda_kernels/proc_filters.cu。使う VideoEngine の流れは docs/IMG_PROCESS_CORE.md 5.5
+//   カーネルは cuda_kernels/proc_filters.cu。使う VideoEngine の流れは docs/IMG_PROCESS_CORE.md 5
 // ==============================================================
 #include "src/imageprocess/cuda_imageprocess.h"
 #include "src/main/apicheck.h"

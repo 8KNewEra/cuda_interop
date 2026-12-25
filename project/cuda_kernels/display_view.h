@@ -15,6 +15,7 @@
 #include <cuda_runtime.h>
 #include "split_image.h"   // SplitTex（1 辺 16384 を超える画像は面に分かれる）
 #include "orientation.h"   // 向き（回転・反転）
+#include "hdr_grade.h"     // HdrGradeArgs
 
 namespace dispgpu {
 
@@ -59,7 +60,10 @@ struct ViewArgs
     float seamColor[3] = {1.0f, 1.0f, 1.0f};
 
     // ---- HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う。式は hdr_color.h）----
-    float hdrPeak = 1.0f;               // 素材の最大の明るさ ÷ 203 nit
+    float hdrPeak = 1.0f;               // 処理後の最大の明るさ ÷ 203 nit（補正していなければ素材のもの）
+    int   gradeOn = 0;                  // proc は補正前（入力）。読むたびに grade をかける（全解像度の処理後を作らない: IMG_PROCESS_CORE.md 5.5）
+    HdrGradeArgs grade = {};
+    float hdrPeakOrig = 1.0f;           // 処理前（素材）の最大の明るさ ÷ 203 nit
     float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す
     float hdrOutMax = 0.0f;             // HDR で出すとき: この明るさ（÷ 203 nit）に収まるように圧縮する。0 = 圧縮しない
 };

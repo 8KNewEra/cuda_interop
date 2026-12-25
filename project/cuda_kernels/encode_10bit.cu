@@ -5,6 +5,7 @@
 //                                   : エンコード入力の NV12（8bit 出力）/ P010（10bit 出力。HEVC Main10 / AV1 10bit）へ。
 //                                     行ごと（encode_rows.cuh）、タイル分割共通。圧縮転送のタイルは詰めた並びへ直接書く
 //   encode_rows_rgba16f_to_p010_kernel : HDR 素材の入力（RGBA16F）→ BT.2020 の PQ / HLG の P010（HDR のまま書き出すとき）
+//   encode_rows_rgba16f_graded_to_p010_kernel : 同じものを、補正（hdr_grade.h）をかけながら
 //   rgba16_to_rgba8_tex_kernel      : 画像保存用の RGBA8 へ（JPEG / BMP、8bit を選んだ PNG / TIFF）
 //
 //   8bit に落とす 2 本（NV12 / RGBA8）は dither != 0 のとき、四捨五入の前に ±0.5 段階のノイズを足す
@@ -21,7 +22,7 @@
 #include <stdint.h>
 #include "tiles_10bit.h"   // NV12Tiles
 #include "encode_rows.cuh"
-#include "hdr_color.h"     // hdrFromLinear
+#include "hdr_grade.h"     // hdrFromLinear / hdrGradeToSignal
 #include "split_image.h"   // SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 
 // テクスチャから 1 画素読み、0..255 の float にする（unnormalized / point sampling）
@@ -119,6 +120,16 @@ struct ConvRgba16fToP010 {
         v = round10(512.0f + 896.0f * (a.x - ya) / 1.4746f);   // Cr
     }
 };
+struct ConvRgba16fGradedToP010 : ConvRgba16fToP010 {
+    HdrGradeArgs grade;
+    __device__ ConvRgba16fGradedToP010(const SplitTex& t, int c, const HdrGradeArgs& g) : ConvRgba16fToP010{ t, c }, grade(g) {}
+    __device__ float3 fetch(int x, int fy) const
+    {
+        const float4 p = splitFetch<float4>(in, x, fy);
+        const HdrRgb s = hdrGradeToSignal({ p.x, p.y, p.z }, grade, trc);
+        return make_float3(s.r, s.g, s.b);
+    }
+};
 }
 
 extern "C"
@@ -140,6 +151,13 @@ __global__ void encode_rows_rgba16f_to_p010_kernel(
     SplitTex In, NV12Tiles t, int srcW, int srcH, int trc)
 {
     encode_rows::convert(t, srcW, srcH, ConvRgba16fToP010{ In, trc });
+}
+
+extern "C"
+__global__ void encode_rows_rgba16f_graded_to_p010_kernel(
+    SplitTex In, NV12Tiles t, int srcW, int srcH, int trc, HdrGradeArgs grade)
+{
+    encode_rows::convert(t, srcW, srcH, ConvRgba16fGradedToP010(In, trc, grade));
 }
 
 // RGBA16 → RGBA8（画像保存用。上下はそのまま。保存側で反転する）

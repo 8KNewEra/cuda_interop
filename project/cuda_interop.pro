@@ -242,7 +242,9 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       display_view.cu    : 表示用の縮小（面積平均）と表示ツール（比較・チャンネル・ゼブラ・タイル境界）。
 #                            全解像度 → 表示の大きさの組のテクスチャ（RGBA16F）。引数の構造体は display_view.h
 #       hdr_color.h        : HDR 素材（PQ / HLG）の色の計算（リニア化・SDR への圧縮。カーネルとホストで共用。docs/PLAN_HDR.md）
-#       hdr_sdr.cu         : HDR 素材の入力（RGBA16F）→ SDR の RGBA16（保存・書き出し・ヒストグラム・スポイトのときだけ）
+#       hdr_grade.h        : HDR 素材の補正（画像補正・色補正・トーンカーブ）の式と補正の目盛り（カーネルとホストで共用）
+#       proc_hdr.cu        : HDR 素材の処理パス（RGBA16F → RGBA16F）
+#       hdr_sdr.cu         : HDR 素材の処理後（RGBA16F）→ SDR の RGBA16（保存・SDR での書き出しのときだけ）
 #     起動口は src/imageprocess/cuda_imageprocess.cpp
 #   ・.cu を変更しただけなら通常のビルドで、変わったものだけ再コンパイルされる
 #   ・cuda_kernels/ の .cuh / .h を変えると、全カーネルを再コンパイルする
@@ -260,6 +262,7 @@ CUDA_SOURCES = \
     $$PWD/cuda_kernels/xfer_compress.cu \
     $$PWD/cuda_kernels/proc_filters.cu \
     $$PWD/cuda_kernels/display_view.cu \
+    $$PWD/cuda_kernels/proc_hdr.cu \
     $$PWD/cuda_kernels/hdr_sdr.cu
 CUDA_HEADERS = $$files($$PWD/cuda_kernels/*.cuh) $$files($$PWD/cuda_kernels/*.h)
 CUDA_ARCHS   = 75 86 89 90 120

@@ -69,8 +69,14 @@ void logfile_control::load_inifile()
     g_AppSettings.curveEnabled = settings.value("Filter/curveEnabled", g_AppSettings.curveEnabled).toBool();
     {
         static const char* kCurveKey[4] = { "Filter/curve_master", "Filter/curve_r", "Filter/curve_g", "Filter/curve_b" };
-        for (int i = 0; i < 4; ++i)
+        static const char* kCurveHdrKey[4] = { "Filter/hdr_curve_master", "Filter/hdr_curve_r", "Filter/hdr_curve_g", "Filter/hdr_curve_b" };
+        for (int i = 0; i < 4; ++i) {
             g_AppSettings.curve_pts[i] = settings.value(kCurveKey[i], g_AppSettings.curve_pts[i]).toString();
+            g_AppSettings.curve_pts_hdr[i] = settings.value(kCurveHdrKey[i], g_AppSettings.curve_pts_hdr[i]).toString();
+        }
+        const QString scale = settings.value("Filter/hdr_scale").toString();
+        if (scale == "pq")  g_AppSettings.hdr_grade_scale = HDR_GRADE_PQ;
+        if (scale == "log") g_AppSettings.hdr_grade_scale = HDR_GRADE_LOG;
     }
     g_AppSettings.gaussian_mode = settings.value("Filter/gaussian_mode", g_AppSettings.gaussian_mode).toInt();
     g_AppSettings.sharpen_amount = settings.value("Filter/sharpen_amount", g_AppSettings.sharpen_amount).toInt();
@@ -221,8 +227,12 @@ void logfile_control::save_inifile(){
     settings.setValue("Filter/curveEnabled", g_AppSettings.curveEnabled);
     {
         static const char* kCurveKey[4] = { "Filter/curve_master", "Filter/curve_r", "Filter/curve_g", "Filter/curve_b" };
-        for (int i = 0; i < 4; ++i)
+        static const char* kCurveHdrKey[4] = { "Filter/hdr_curve_master", "Filter/hdr_curve_r", "Filter/hdr_curve_g", "Filter/hdr_curve_b" };
+        for (int i = 0; i < 4; ++i) {
             settings.setValue(kCurveKey[i], g_AppSettings.curve_pts[i]);
+            settings.setValue(kCurveHdrKey[i], g_AppSettings.curve_pts_hdr[i]);
+        }
+        settings.setValue("Filter/hdr_scale", g_AppSettings.hdr_grade_scale == HDR_GRADE_LOG ? "log" : "pq");
     }
     settings.setValue("Filter/gaussian_mode", g_AppSettings.gaussian_mode);
     settings.setValue("Filter/sharpen_amount", g_AppSettings.sharpen_amount);

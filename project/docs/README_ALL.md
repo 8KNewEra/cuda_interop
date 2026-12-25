@@ -38,7 +38,7 @@ Windows 専用・NVIDIA の GPU 専用（Turing 以降。マルチ GPU 対応）
 | 再生 | 逆再生・コマ送り・ジャンプ・範囲の繰り返し・速度 0.25〜4 倍・高精度シーク・音声 |
 | 連番・画像 | 1 枚選ぶと同じ並びを連番として開く / 1 枚の画像は前後の画像へ移動。透明度（市松・黒・白の背景）、EXR のレイヤーの切り替え（深度・法線なども） |
 | 表示 | 拡大・パン（1 画素が 32px まで）、回転・反転（ファイルの向きを自動で反映）、全画面、動画情報・ヒストグラム・性能 HUD |
-| HDR | PQ / HLG の動画を HDR モニターへ（モニターに合わせる・そのまま・SDR で表示）。書き出しは HDR のままか SDR。画像処理はかからない |
+| HDR | PQ / HLG の動画を HDR モニターへ（モニターに合わせる・そのまま・SDR で表示）。書き出しは HDR のままか SDR。画像処理は補正だけ（ぼかし・輪郭はまだ） |
 | 画像処理 | 画像補正・色補正・トーンカーブ・ぼかし / シャープ・輪郭 / ピーキング・平均化（書き出しと画像保存に入る） |
 | 表示ツール | 比較・チャンネル・タイル境界・スポイト・ゼブラ（画面だけ） |
 | 画像保存 | PNG・TIFF（8 / 16bit、透明も）・JPEG・BMP |
@@ -206,6 +206,8 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 | `CUDA_VIEWER_DISPLAY_PRIO=0` / `_DISPLAY_BITS=8` | 変換のストリームの優先度を既定に / 画面を 8bit に |
 | `CUDA_VIEWER_FRAMES=d3duav` / `cuda` | 全解像度の画像の置き場（`IMG_PROCESS_CORE.md` 3.2） |
 | `CUDA_VIEWER_VIEW_TAPS=1..4` | 縮小表示の読みの数（`IMG_PROCESS_CORE.md` 8） |
+| `CUDA_VIEWER_HDR_GRADE=pq / log` | HDR 素材の補正の目盛りを替える（比べる用。`IMG_PROCESS_CORE.md` 5.5） |
+| `CUDA_VIEWER_PROC=fast` | HDR 素材の補正を、全画素ではなく表示で読む分だけにかける（比べる用。`IMG_PROCESS_CORE.md` 5.5） |
 | `CUDA_VIEWER_HDR=0` | PQ / HLG を HDR として扱わない（`PLAN_HDR.md` 4） |
 | `CUDA_VIEWER_NVDEC_EXT=0` | 4:4:4・4:2:2 などを NVDEC で試さない（`DECODE_CORE.md` 3.1） |
 | `CUDA_VIEWER_SEQ_GPU=0` / `_SEQ_SPLIT=0` / `_SEQ_GPU_WORKERS=n` | 連番: gpuimg を使わない / PNG を 1 段で / 作業スレッドの上限（`DECODE_CORE.md` 4.6.9） |
@@ -227,6 +229,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 
 | 日付 | したこと | 詳しくは |
 |---|---|---|
+| 12-26 | HDR 素材の補正（画像補正・色補正・トーンカーブ）。実機は未確認 | `IMG_PROCESS_CORE.md` 5.5 |
 | 12-26 | HDR のままの書き出し（PQ / HLG、HEVC・AV1 の 10bit）、素材の原色を読む。実機で確認 | `ENCODE_CORE.md` 4.1.1 |
 | 12-25 | HDR モニターへの出力（3 つの表示モード）。実機で確認、16K 60fps でも SDR と同じ速さ | `RENDER_CORE.md` 1.5 |
 | 12-24 | HDR の動画（PQ / HLG）を RGBA16F で読み、SDR に圧縮して表示・保存・書き出し | `PLAN_HDR.md` |
@@ -256,7 +259,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 | HEIC（iPhone の写真） | そのまま開きたい | 中（1 枚が小さな HEVC に分かれているのを NVDEC で読んで並べる） |
 | タイル分割動画の 4:4:4 / 4:2:2 | 高画質のタイル素材 | 1 GPU は小〜中、マルチ GPU は中、圧縮転送は大 |
 | 色のプロファイル（ICC）と広色域 | 広色域の写真・モニターで正確な色 | 中〜大 |
-| HDR 素材の画像処理、印の無い HDR を手動で開く、EXR の HDR 表示 | HDR のまま補正する・HDR の画像を見る | `PLAN_HDR.md` 6 |
+| HDR 素材のぼかし・シャープ・輪郭、印の無い HDR を手動で開く、EXR の HDR 表示 | HDR のまま補正する・HDR の画像を見る | `PLAN_HDR.md` 6 |
 | カメラの RAW | 現像せずに見る | 大（LibRaw など） |
 | 絵も回して書き出す | 回転の印を見ないソフトに渡す | 小〜中（印は Windows 標準・MPC-BE で効くので、今は要らない） |
 

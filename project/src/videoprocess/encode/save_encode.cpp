@@ -16,7 +16,7 @@ extern "C" {
 //   返さないと、失敗するたびに VRAM・CUDA のストリーム・イベント・FFmpeg のコンテキストが残り続ける）
 //   init の途中のどこで止まっても release_all が後始末できるよう、メンバは全て nullptr / 空から始め、確保したらすぐメンバへ置く
 // ==============================================================
-save_encode::save_encode(int h,int w,bool srcRgba16_, bool srcHdr, int turn) : turn_(turn) {
+save_encode::save_encode(int h,int w,bool srcRgba16_, bool srcHdr, bool hdrGraded, int turn) : turn_(turn), hdrGraded_(hdrGraded) {
     try {
         init(h, w, srcRgba16_, srcHdr);
     } catch (...) {
@@ -540,8 +540,9 @@ void save_encode::set_color_tags(AVCodecContext* c) const
     c->color_trc       = VideoInfo.hdr_trc == HDR_TRC_HLG ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
 
     // 素材にあった明るさの情報を引き継ぐ（NVENC が映像の中に書く。入れ物には copy_light_info）。書けなくても続ける
+    //   補正をかけたら MaxCLL / MaxFALL は書かない（書き終わるまで正しい値が分からない）。作ったモニターの情報は残す
     const hdrlight::Light& l = VideoInfo.hdr_light;
-    if (l.maxCll > 0) {
+    if (l.maxCll > 0 && !hdrGraded_) {
         if (AVFrameSideData* sd = av_frame_side_data_new(&c->decoded_side_data, &c->nb_decoded_side_data,
                                                          AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, sizeof(AVContentLightMetadata), 0)) {
             auto* m = reinterpret_cast<AVContentLightMetadata*>(sd->data);
@@ -764,7 +765,7 @@ void save_encode::initialized_ffmpeg_hardware_context(int i)
 
 //エンコード
 void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
-                         cudaEvent_t inputReady, cudaEvent_t* convertDone)
+                         cudaEvent_t inputReady, cudaEvent_t* convertDone, const HdrGradeArgs* grade)
 {
     if (!Frame.audio_pcm.isEmpty() && audio_on_)
     {
@@ -784,12 +785,12 @@ void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
         audioCV.notify_one();
     }
 
-    encode_video(Frame, srcTex, inputReady, convertDone);
+    encode_video(Frame, srcTex, inputReady, convertDone, grade);
 }
 
 //映像エンコード（メインスレッド側 = 変換と発行のみ。CPUはブロックしない）
 void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
-                               cudaEvent_t inputReady, cudaEvent_t* convertDone)
+                               cudaEvent_t inputReady, cudaEvent_t* convertDone, const HdrGradeArgs* grade)
 {
     if (convertDone) *convertDone = nullptr;
 
@@ -846,7 +847,7 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
         const NV12Tiles t = encodeRowsTiles(slot);
         bool ok;
         if (hdrOut)
-            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.hdr_trc, st);
+            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.hdr_trc, grade, st);
         else if (!srcRgba16)
             ok = CUDA_IMG_Proc->encode_rows_rgba8_to_nv12(srcTex, t, texW_, texH_, st);
         else if (out10)

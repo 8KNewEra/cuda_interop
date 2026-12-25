@@ -112,9 +112,10 @@ class save_encode
 {
 public:
     // 入力は VideoEngine の全解像度の処理後（上の行が 0 行目）。srcRgba16: RGBA16 か（10bit 経路）
-    // srcHdr: HDR 素材か。設定が「元の動画に合わせる」なら、処理後ではなく入力（RGBA16F）を渡してもらい HDR のまま書く（hdrOut）
+    // srcHdr: HDR 素材か。設定が「元の動画に合わせる」なら、処理後（RGBA16F）を渡してもらい HDR のまま書く（hdrOut）
+    // hdrGraded: 補正（画像補正・色補正・トーンカーブ）をかけたもの。素材の MaxCLL / MaxFALL は正しくなくなるので書かない
     // turn: 見えている向き（orientation.h）。絵はそのまま書き、表示行列（再生するときに回す印）をファイルに付ける
-    save_encode(int h, int w, bool srcRgba16, bool srcHdr, int turn = 0);
+    save_encode(int h, int w, bool srcRgba16, bool srcHdr, bool hdrGraded, int turn = 0);
     ~save_encode();
 
     // ★ ゼロコピー化 + 完全非同期化
@@ -130,7 +131,8 @@ public:
     void encode(VideoFrame Frame,
                 const SplitTex& srcTex,
                 cudaEvent_t  inputReady = nullptr,
-                cudaEvent_t* convertDone = nullptr);
+                cudaEvent_t* convertDone = nullptr,
+                const HdrGradeArgs* grade = nullptr);   // HDR のまま書くとき、変換しながらかける補正（null なら無し）
 
     // 入力（srcTex）が RGBA16 か（10bit 経路）。false なら RGBA8（8bit 経路）。コンストラクタで決まる
     bool srcRgba16 = false;
@@ -150,6 +152,7 @@ public:
 
 private:
     int turn_ = 0;
+    bool hdrGraded_ = false;
     void init(int h, int w, bool srcRgba16, bool srcHdr);    // コンストラクタの本体（失敗したらコンストラクタが release_all して投げ直す）
     void release_all(bool finalize);            // 全部の解放（デストラクタ / 初期化の失敗）。途中まで確保した状態でも動く
     std::vector<QString> openedPaths_;          // avio_open したファイル（初期化に失敗したら消す）
@@ -171,7 +174,7 @@ private:
     void encode_video(VideoFrame Frame,
                       const SplitTex& srcTex,
                       cudaEvent_t  inputReady,
-                      cudaEvent_t* convertDone);
+                      cudaEvent_t* convertDone, const HdrGradeArgs* grade);
 
     // --- FFmpeg 関連 ---
     std::vector<std::unique_ptr<VideoEncoder>> ve;   // デフォルトコンストラクタで N 個作成

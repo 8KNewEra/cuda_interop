@@ -120,9 +120,9 @@ QVariantMap PlayerController::buildVideoInfo() const
         if (engine_ && engine_->hdrSource()) {   // HDR 素材: どう出しているか（docs/RENDER_CORE.md 1.5）
             const VideoEngine::HdrOut out = engine_->hdrOut();
             const int peak = qRound(VideoInfo.hdr_peak_nit);
-            if (!out.on())           px += tr(" → SDR（最大 %1 nit を圧縮・画像処理なし）").arg(peak);
-            else if (out.maxNit > 0) px += tr(" → HDR（モニターの %1 nit に合わせる・素材の最大 %2 nit・画像処理なし）").arg(qRound(out.maxNit)).arg(peak);
-            else                     px += tr(" → HDR（圧縮なし・素材の最大 %1 nit・画像処理なし）").arg(peak);
+            if (!out.on())           px += tr(" → SDR（最大 %1 nit を圧縮・ぼかし／輪郭／平均化なし）").arg(peak);
+            else if (out.maxNit > 0) px += tr(" → HDR（モニターの %1 nit に合わせる・素材の最大 %2 nit・ぼかし／輪郭／平均化なし）").arg(qRound(out.maxNit)).arg(peak);
+            else                     px += tr(" → HDR（圧縮なし・素材の最大 %1 nit・ぼかし／輪郭／平均化なし）").arg(peak);
         }
         m["pixel"] = px;
     }

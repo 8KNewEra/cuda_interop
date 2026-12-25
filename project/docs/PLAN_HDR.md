@@ -10,7 +10,8 @@
 | 1 | PQ / HLG の動画を RGBA16F（リニア）で持ち、SDR に圧縮して表示・保存・書き出し | 済み（2026-12-24） |
 | 2 | HDR モニターへの出力（「モニターに合わせる」「そのまま」「SDR で表示」） | 済み（2026-12-25） |
 | 3 | HDR のままの書き出し（PQ は PQ、HLG は HLG。`ENCODE_CORE.md` 4.1.1） | 済み（2026-12-26） |
-| 4 | HDR 素材の画像処理 | 未着手（次） |
+| 4a | HDR 素材の画像処理: 補正（画像補正・色補正・トーンカーブ）。表示・保存・書き出し・ヒストグラム・スポイト・比較表示に入る | 実装済み（2026-12-26）。実機は未確認 |
+| 4b | 同: ガウシアン（ぼかし・シャープ化）・ソーベル・平均化 | 未着手（次） |
 | 5 | EXR などの浮動小数を RGBA16F で持つ。露出調整 | 未着手 |
 
 ## 2. 作り
@@ -18,15 +19,16 @@
 ```
 デコード（P010 / CPU のプレーン）
  → 入力  frames_.in()   RGBA16F（BT.2020 のリニア、1.0 = 203 nit）
+ → 処理後 frames_.proc() RGBA16F（変換しながら補正をかけて書く。書き出しのときは作らず、変換が読むときにかける。IMG_PROCESS_CORE.md 5.5）
      ├ 書き出し（元の動画に合わせる）: encode_rows_rgba16f_to_p010_kernel（PQ / HLG に戻す）→ NVENC
      ├ 表示: display_view_rgba16f_kernel（縮小 → SDR に圧縮するか HDR 用の値にする → 表示ツール）
-     └ 要るコマだけ: hdr_to_sdr16_kernel → 処理後 frames_.proc()  RGBA16（SDR）
-          → 画像保存・書き出し（SDR にする）・ヒストグラム・スポイト（SDR の 10bit 経路のカーネルをそのまま使う）
+     ├ ヒストグラム: calc_histogram_rgba16f_kernel、スポイト: 1 画素を CPU で（どちらも SDR に圧縮した値）
+     └ 画像保存・書き出し（SDR にする）のコマだけ: hdr_to_sdr16_kernel → frames_.sdr() RGBA16（終わったら放す）
 ```
 
 - 色の計算は `cuda_kernels/hdr_color.h` の 1 か所。カーネルとホストで共用する。
 - HDR と見なす条件（`VideoEngine::wantsHdr`）: 伝達特性が PQ か HLG、9bit 以上、浮動小数でない、透明度が無い。
-- 処理後を RGBA16 のまま残すので、`bool rgba16_` は HDR 素材でも true（後段から見れば 10bit 経路）。違うのは入力の形式だけ（`hdr_`）。
+- `bool rgba16_` は HDR 素材でも true（1 画素 8 バイトの 10bit 経路）。画素の読み方が違う所は `hdr_` で分ける。
 - 圧縮（`hdrFit`）: BT.2390 の EETF を RGB の最大値にかけ、3 色に同じ倍率（色相を保つ）。縮める先は、SDR なら 203 nit、
   「モニターに合わせる」ならモニターの最大。その後 BT.709 の色へ直す（SDR でははみ出しを切り、HDR では負の値のまま残す）。
 - 素材の最大の明るさ: MaxCLL → 作ったモニターの最大 → 1000 nit の順。どちらも入れ物（mp4 / mkv）のものを先に、無ければ映像の中のもの
@@ -34,12 +36,13 @@
   自分で読む（`src/videoprocess/common/hdr_light.h`、`decode_thread::read_hdr_light`）。HLG は 1000 nit。
   どこから取ったかはログの `[decode] HDR 素材` に出る。
 - 原色: 素材の印に従い、P3・BT.709 なら読み込むときにリニアで BT.2020 へ直す（`hdrPrimTo2020`）。印が無ければ BT.2020 とみなす。
-- VRAM は 10bit の SDR と同じ（1 画素 8 バイト × 2 枚）。
+- VRAM は 10bit の SDR と同じ（1 画素 8 バイト × 2 枚）。画像保存と SDR での書き出しの間だけ 1 枚増える。
 
 | コード | 役割 |
 |---|---|
 | `cuda_kernels/hdr_color.h` | 色の式（リニア化・圧縮・SDR / HDR の値） |
-| `cuda_kernels/hdr_sdr.cu`、`decode_10bit.cu`・`decode_cpu.cu`・`display_view.cu` の `*_rgba16f_*` | 上の図のカーネル |
+| `cuda_kernels/hdr_grade.h`・`proc_hdr.cu`、`ProcParams::hdrGrade` | 補正の式とカーネル |
+| `cuda_kernels/hdr_sdr.cu`、`histogram_10bit.cu`、`decode_10bit.cu`・`decode_cpu.cu`・`display_view.cu` の `*_rgba16f_*` | 上の図のカーネル |
 | `src/videoprocess/common/hdr_light.h`、`decode_thread::set_hdr_info` | 素材が HDR か・原色・明るさの情報 |
 | `src/videoprocess/encode/save_encode.cpp`（`set_color_tags`・`copy_light_info`） | 書き出す動画の印と明るさの情報 |
 | `src/qmlui/engine/videoengine*`（`wantsHdr`・`ensureSdr`・`setHdrOut`） | どの道を通すか・出し方 |
@@ -58,7 +61,8 @@
 | PQ / HLG の印が無いファイル | SDR と見なすので眠い絵になる |
 | Log 素材（S-Log3 など）、透明度つきの PQ / HLG | HDR として扱わない |
 
-- 画像処理（補正・ぼかし・ソーベル）は HDR 素材にはかからない。情報欄の画素形式に「画像処理なし」と出る。
+- 画像処理は補正だけかかる。ぼかし・シャープ・輪郭・平均化はかからない（情報欄の画素形式に「ぼかし／輪郭／平均化なし」と出る）。
+- 補正して HDR のまま書き出すと、MaxCLL / MaxFALL は書かない（素材の値は正しくなくなる）。作ったモニターの情報は残す。
 - 書き出しは HDR のまま（既定）か SDR。HDR のままは HEVC / AV1 の 10bit だけ（`ENCODE_CORE.md` 4.1.1）。
 - スポイト・ヒストグラム・ゼブラは圧縮した後の SDR の値。
 - 扱う原色は BT.2020・P3・BT.709。劇場用の P3（SMPTE 431。白が違う）は普通の P3 として扱い、ほかの原色は BT.2020 とみなす。
@@ -75,8 +79,15 @@
 - SDR 用のカーネルは、HDR 対応の前と同じ PTX。
 - モニターへの出力・切り替え・16K の速さ: `RENDER_CORE.md` 1.5。
 - 書き出し（HDR のまま・SDR にする）: `ENCODE_CORE.md` 4.1.1。
+- 補正（計算だけ、2026-12-26）: 何もしない補正を目盛りに通した往復のずれは 10bit PQ の 0.02 段（ログは 0.1 段）。
+  スライダーを ±20〜50 動かしたとき、43 nit の動きは SDR とほぼ同じ。灰色の明暗は逆転しない。
+- 補正（実機、2026-12-26）: `pq_chart_4000` を補正して AV1 で書き出し、期待値と比べた差は、初期値のままで 0.34、
+  明るさ 20・コントラスト 20・彩度 120 で 0.52（1023 段）。3 つの表示モードの見え方も正常。
+  16K 60fps の再生と、16K の書き出しも 60fps 以上（`IMG_PROCESS_CORE.md` 5.5、`ENCODE_CORE.md` 10）。
+- 読みながらかける形にした後の書き出しも、期待値との差は同じ 0.52。SDR 10bit の補正は、画面の画素が期待値と 0.7 / 255 以内（2026-12-26）。
+- 変換しながら全画素に補正する形（品質）で、16K 60fps を保つ。比較表示も ON で同じ（2026-12-26。`IMG_PROCESS_CORE.md` 5.5）。
 
-まだ: HDR の書き出しのマルチ GPU・大きい解像度、P3 の原色の素材、市販のカメラ・スマートフォン・配信の HDR 動画、32K の HDR の速さ。
+まだ: トーンカーブの実機確認、HDR の書き出しのマルチ GPU・大きい解像度、P3 の原色の素材、市販のカメラ・スマートフォン・配信の HDR 動画、32K の HDR の速さ。
 
 ## 6. 候補
 
@@ -86,6 +97,6 @@
 | Dolby Vision プロファイル 5 を見分けて知らせる | 崩れた色を黙って出さない | 小 |
 | UI の白・モニターの最大を手で決める | Windows の値が合わないモニター | 小 |
 | 「そのまま」のときだけパネルを濃くする | 明るい映像の上の文字 | 小 |
-| 段階 4（HDR 素材の画像処理） | 補正してから HDR のまま書き出す | 中〜大 |
+| 段階 4b（ぼかし・シャープ・輪郭） | 補正してから HDR のまま書き出す | 中 |
 | P3 などの SDR 素材を画面で正しい色に | スマートフォンの写真・動画 | 中 |
 | 段階 5（EXR など） | CG・HDR 画像 | 中 |

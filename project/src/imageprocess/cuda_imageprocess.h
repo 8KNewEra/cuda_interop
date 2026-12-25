@@ -6,6 +6,7 @@
 #include <QDebug>
 #include "src/main/__global__.h"
 #include "cuda_kernels/hdr_color.h"        // HdrSource
+#include "cuda_kernels/hdr_grade.h"        // HdrGradeArgs
 #include "cuda_kernels/tiles_10bit.h"      // P010Tiles / NV12Tiles（10bit 経路の引数）
 #include "cuda_kernels/split_image.h"      // SplitSurf / SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 #include "cuda_kernels/yuv_matrix.h"       // YuvCoef（デコードの変換の色の行列とレンジ）
@@ -37,8 +38,11 @@ public:
     //   perPixel: 画素ごとの予備（先頭・pitch が 16 の倍数でないとき。詰めたタイルは扱えない）
     bool decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
                                 HdrSource hs, bool perPixel, cudaStream_t stream);
-    //   RGBA16F の画像 → SDR の RGBA16（保存・書き出し・ヒストグラム・スポイト用）。peak: 素材の最大の明るさ ÷ 203
-    bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, cudaStream_t stream);
+    //   変換しながら補正をかけて out（処理後）へ。補正前が要る所は in へも（area）。行ごとのカーネルだけ
+    bool decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const HdrWriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+                                       HdrSource hs, const HdrGradeArgs& grade, cudaStream_t stream);
+    //   RGBA16F の画像 → SDR の RGBA16（保存・SDR での書き出し用）。peak: 処理後の最大の明るさ ÷ 203。grade があれば補正をかけてから（in は補正前）
+    bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const HdrGradeArgs* grade, cudaStream_t stream);
 
     // ---- ヒストグラム ----
     bool calc_histgram(HistData* Histdata,SplitTex texObj,int width,int height, cudaStream_t stream = 0);
@@ -78,16 +82,18 @@ public:
                                     int srcW, int srcH, bool dither, cudaStream_t stream);
     bool encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles& tiles,
                                     int srcW, int srcH, cudaStream_t stream);
-    //   HDR 素材の入力（RGBA16F）→ PQ / HLG の P010。trc: HdrTrc
+    //   HDR 素材の入力（RGBA16F）→ PQ / HLG の P010。trc: HdrTrc。grade があれば補正をかけながら
     bool encode_rows_rgba16f_to_p010(SplitTex in, const NV12Tiles& tiles,
-                                     int srcW, int srcH, int trc, cudaStream_t stream);
+                                     int srcW, int srcH, int trc, const HdrGradeArgs* grade, cudaStream_t stream);
     // RGBA16 の画像 からヒストグラム（1024 段 = 10bit の値ごと）。統計の値は 0..1023
     bool calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream = 0);
+    //   HDR 素材（RGBA16F）。SDR に圧縮した値で数える。grade があれば、補正をかけてから（texObj は補正前）
+    bool calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const HdrGradeArgs* grade, cudaStream_t stream);
 
 
     // ==========================================================
     // 処理パス（画像補正・色補正・トーンカーブ → ガウシアン → ソーベル → 平均化。8bit / 10bit 経路共通）
-    //   値は ProcParams。docs/IMG_PROCESS_CORE.md 5.5
+    //   値は ProcParams。docs/IMG_PROCESS_CORE.md 5
     //   入力・出力は procgpu::Image（CUDA の array の surface か線形バッファ）。パスの間は自前の線形バッファを交互に使い、
     //   最後のパスが出力へ書く。補正の後に畳み込み・ソーベルが続くときは、補正をそのパスにまとめる
     //   カーネルは proc_filters.cu、パスの並び・バッファは cuda_imageprocess_filters.cpp
@@ -95,6 +101,10 @@ public:
     // src → dst へ処理パスを全部かける（ON のものが無ければ素通し）。積むだけで待たない
     bool proc_run(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
                   const ProcParams& p, cudaStream_t stream);
+    // HDR 素材の補正（RGBA16F → RGBA16F。proc_hdr.cu。変換と一緒にかけられないコマ用）。値は p.hdrGrade()。トーンカーブの表はここで送る
+    bool proc_color_hdr(SplitTex in, SplitSurf out, int w, int h, const ProcParams& p, cudaStream_t stream);
+    //   表示・ヒストグラム・書き出し・SDR への圧縮のカーネルが読みながらかけるときの引数（トーンカーブの表を送り、デバイスの表を指す）
+    bool hdr_grade_args(const ProcParams& p, HdrGradeArgs& out, cudaStream_t stream);
     // パスの間のバッファとトーンカーブの表を放す（呼ぶ側はストリームの仕事を終えてから）
     void proc_release();
     // ON のパスが 1 つも無い（素通し。呼ぶ側は処理後の画像を作らず処理前をそのまま使う）

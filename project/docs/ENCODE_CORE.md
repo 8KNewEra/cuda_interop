@@ -167,7 +167,7 @@ sequenceDiagram
 | RGBA8（8bit 経路） | すべて | NV12 | `encode_rows_rgba8_to_nv12` |
 | RGBA16（10bit 経路） | H.264、または HEVC / AV1 の 8bit | NV12（ディザあり / なし） | `encode_rows_rgba16_to_nv12` |
 | RGBA16（10bit 経路） | HEVC Main 10 / AV1 Main（10bit） | P010（値は上位 10bit） | `encode_rows_rgba16_to_p010` |
-| RGBA16F（HDR 素材の**入力**。4.1.1） | HEVC Main 10 / AV1 Main（10bit） | P010（BT.2020 の PQ / HLG） | `encode_rows_rgba16f_to_p010` |
+| RGBA16F（HDR 素材。4.1.1） | HEVC Main 10 / AV1 Main（10bit） | P010（BT.2020 の PQ / HLG） | `encode_rows_rgba16f_to_p010` |
 
 - 判定は `encode_out_10bit()`（設定画面と `save_encode` で共用）: 10bit 経路 × HEVC / AV1 × `output_depth = 10`。
 - SDR の書き出しの行列とレンジは BT.709 limited で、VUI にもそう書く。原色の印だけは素材と同じにする（P3 や BT.2020 の SDR 素材。値を変えていないので。
@@ -181,17 +181,19 @@ HDR 素材（PQ / HLG。`PLAN_HDR.md`）のときだけ、設定に「色」が�
 
 | 色 | 出力 | 入力にする画像 |
 |---|---|---|
-| 元の動画に合わせる（既定） | PQ は PQ、HLG は HLG のまま。BT.2020・limited・10bit。圧縮しない | 入力（`frames_.in()`、RGBA16F） |
-| SDR にする | BT.709。8bit / 10bit を選べる | 処理後（`ensureSdr` が圧縮した RGBA16） |
+| 元の動画に合わせる（既定） | PQ は PQ、HLG は HLG のまま。BT.2020・limited・10bit。圧縮しない | 処理後（`procPlane()`、RGBA16F） |
+| SDR にする | BT.709。8bit / 10bit を選べる | SDR の画像（`frames_.sdr()`。`ensureSdr` が処理後を圧縮した RGBA16） |
 
 - 判定は `encode_keep_hdr()`（設定画面と `save_encode` で共用。結果は `save_encode::hdrOut`）。表示モード（モニターに合わせる・そのまま・SDR で表示）には左右されない。
 - NVENC の H.264 は 8bit だけなので選べない。H.264 を選んであったら HEVC に替え、SDR に戻したら元に戻す（`codecBeforeHdr_`）。
 - 式は `hdr_color.h` の `hdrFromLinear`（読み込みの `hdrToLinear` の逆）。原色が BT.2020 でない素材は読み込みで BT.2020 に直してあるので、出力はいつも BT.2020。
 - 明るさの情報（MaxCLL / MaxFALL・作ったモニター）は素材のものを引き継ぐ。無ければ書かない。範囲を切り出しても測り直さない。
+  補正（画像補正・色補正・トーンカーブ）をかけたときは MaxCLL / MaxFALL を書かない（`hdrGraded_`。測り終わるのが書き出しの後になる）。
   - 映像の中: `decoded_side_data` に入れると NVENC が書く（`set_color_tags`）。入れ物（mp4 / mov / mkv）: `coded_side_data`（`copy_light_info`）。タイルごとに同じものを書く。
 - 転送の圧縮・タイル分割・マルチ GPU は SDR の 10bit と同じ道（違うのは変換カーネルと印だけ）。
-- 引き継がないもの: HDR10+ と Dolby Vision のコマごとの情報（HDR10 / HLG の動画になる）。画像処理も入らない。
+- 引き継がないもの: HDR10+ と Dolby Vision のコマごとの情報（HDR10 / HLG の動画になる）。画像処理は補正だけ入る（`IMG_PROCESS_CORE.md` 5.5）。
 - 確かめ方: `tools/test_hdr/check_export.bat` に書き出した動画を落とす（色の印・明るさの情報・色見本の値を元の素材と比べる）。
+  補正をかけたものは、かけた値を渡すと、同じ式で計算した期待値と比べる（`--grade`）。
 - 実機で確かめたこと（2026-12-26、RTX 5000 Ada。`tools/test_hdr` の素材）:
 
 | 書き出し | 見たもの | 結果 |
@@ -359,6 +361,17 @@ GPU ごとの重みは ini の GPU グループ（`tile_weight`）。
 - ANS で圧縮 0.9ms / 送出 0.84ms / 展開 1.05ms・圧縮率 7〜9。転送はネックではなく、残りは表示用 GPU の負荷。
 - 10bit（P010）も圧縮転送を通して 10bit の段が残ることを確認済み（ramp10 系のテスト素材）。
 - 奇数サイズ（1365×767 → 1364×766）で、右端の列・下端の行が除かれ、内側の色に漏れが無いことを確認済み。
+
+**HDR（PQ）の 16K の書き出し（2026-12-26。RTX 5000 Ada ×4、`perf_pq_16k_2x2` を 10 回つないだ 1800 コマ → AV1 10bit、2×2、p1 / ull、CQP 19）**
+
+| 補正 | 処理時間 | 平均 |
+|---|---|---|
+| オフ | 28.35 秒 | 63.5fps |
+| 画像補正・色補正・トーンカーブをオン | 29.35 秒 | 61.3fps |
+
+- 平均には、エンコーダを作る時間とファイルを閉じる時間（合わせて約 3 秒）が入る。同じ設定の 180 コマでは 33fps と出るので、速さは長い動画で測る。
+  180 コマとの差から出した、書き出しだけの速さは約 70fps。
+- 一番忙しい GPU は、3D（CUDA）も Video Encode も 90% 台（タスクマネージャー）。どちらも上限に近い。
 
 **1 台で 16K の連番を 4 タイルに（2026-12-23。RTX 4080 SUPER 16GB、16384×12288 の PNG 8bit RGBA → HEVC 8bit 2×2、8192×6144 × 4、1 本 100Mbps）**
 

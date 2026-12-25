@@ -3,50 +3,60 @@
 
 #include <QDebug>
 
-bool FrameStore::ensure(int w, int h, bool rgba16, bool hdrIn)
+bool FrameStore::ensure(int w, int h, bool rgba16, bool hdr)
 {
-    if (valid() && owns_ && w == grid_.w && h == grid_.h && rgba16 == rgba16_ && hdrIn == hdrIn_) return true;
+    if (valid() && owns_ && w == grid_.w && h == grid_.h && rgba16 == rgba16_ && hdr == hdr_) return true;
     release();
     if (w <= 0 || h <= 0 || !splitFits(w, h)) return false;
     grid_ = splitGrid(w, h);
     rgba16_ = rgba16;
-    hdrIn_ = hdrIn;
-    if (!makeArrays(in_, hdrIn) || !makeArrays(proc_, false) || !makeObjects(in_, hdrIn) || !makeObjects(proc_, false)) {
+    hdr_ = hdr;
+    if (!makeArrays(in_, hdr) || !makeArrays(proc_, hdr) || !makeObjects(in_, hdr) || !makeObjects(proc_, hdr)) {
         qWarning().noquote() << QString("[FrameStore] 全解像度の画像を確保できない（%1x%2 %3 × 2、表示用 GPU のメモリ不足）")
-                                    .arg(w).arg(h).arg(rgba16 ? "RGBA16" : "RGBA8");
+                                    .arg(w).arg(h).arg(hdr ? "RGBA16F" : rgba16 ? "RGBA16" : "RGBA8");
         release();
         return false;
     }
     return true;
 }
 
-bool FrameStore::adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16, bool hdrIn)
+bool FrameStore::adopt(const cudaArray_t* in, const cudaArray_t* proc, int w, int h, bool rgba16, bool hdr)
 {
     release();
     if (!in || !proc || w <= 0 || h <= 0 || !splitFits(w, h)) return false;
     owns_ = false;
     grid_ = splitGrid(w, h);
     rgba16_ = rgba16;
-    hdrIn_ = hdrIn;
+    hdr_ = hdr;
     for (int i = 0; i < grid_.count(); i++) {
         if (!in[i] || !proc[i]) { release(); return false; }
         in_.array[i] = in[i];
         proc_.array[i] = proc[i];
     }
-    if (!makeObjects(in_, hdrIn) || !makeObjects(proc_, false)) {
+    if (!makeObjects(in_, hdr) || !makeObjects(proc_, hdr)) {
         release();
         return false;
     }
     return true;
 }
 
+bool FrameStore::ensureSdr()
+{
+    if (hasSdr()) return true;
+    if (!valid()) return false;
+    if (makeArrays(sdr_, false) && makeObjects(sdr_, false)) return true;
+    releaseSdr();
+    return false;
+}
+
 void FrameStore::release()
 {
-    freePlane(in_);
-    freePlane(proc_);
+    freePlane(in_, owns_);
+    freePlane(proc_, owns_);
+    releaseSdr();
     grid_ = SplitGrid{};
     rgba16_ = false;
-    hdrIn_ = false;
+    hdr_ = false;
     owns_ = true;
 }
 
@@ -89,13 +99,13 @@ bool FrameStore::makeObjects(Plane& p, bool half)
     return true;
 }
 
-void FrameStore::freePlane(Plane& p)
+void FrameStore::freePlane(Plane& p, bool owned)
 {
     for (int i = 0; i < kSplitMaxPlanes; i++) {
         if (p.texLinear.t[i]) CUDA_OK(cudaDestroyTextureObject(p.texLinear.t[i]));
         if (p.tex.t[i])       CUDA_OK(cudaDestroyTextureObject(p.tex.t[i]));
         if (p.surf.s[i])      CUDA_OK(cudaDestroySurfaceObject(p.surf.s[i]));
-        if (p.array[i] && owns_) CUDA_OK(cudaFreeArray(p.array[i]));
+        if (p.array[i] && owned) CUDA_OK(cudaFreeArray(p.array[i]));
     }
     p = Plane{};
 }

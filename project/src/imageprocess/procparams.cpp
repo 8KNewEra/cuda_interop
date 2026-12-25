@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace {
 // ピーキングの色（QML の Theme と同じ順: 赤・緑・青・黄・白）
@@ -28,6 +29,50 @@ std::vector<float> buildCurve(const QString pts[4])
 }
 } // namespace
 
+int hdrGradeScale(const AppSettings& a)
+{
+    static const QString env = qEnvironmentVariable("CUDA_VIEWER_HDR_GRADE").trimmed().toLower();
+    if (env == "log") return HDR_GRADE_LOG;
+    if (env == "pq")  return HDR_GRADE_PQ;
+    return a.hdr_grade_scale == HDR_GRADE_LOG ? HDR_GRADE_LOG : HDR_GRADE_PQ;
+}
+
+// SDR と同じスライダーの値で、中間の明るさ（SDR の 0.5）の動く量が近くなるようにする
+//   掛けるもの: SDR は 2.2 乗のカーブの上で掛けているので、リニアでは 2.2 乗。明るさは足し算なので段（2 倍）に直す（±0.5 → ±2 段）
+//   足すもの  : 補正の目盛りは SDR の値より同じ量で大きく動く（PQ・ログとも約 1.5 倍）ので kAdd を掛ける
+HdrGradeArgs ProcParams::hdrGrade() const
+{
+    constexpr float kPow = 2.2f, kAdd = 0.67f, kStops = 4.0f;
+    HdrGradeArgs a = hdrGradeInit(hdrScale_);
+    const float ev = toneOn ? std::exp2(brightness * kStops) : 1.0f;
+    for (int i = 0; i < 3; ++i) {
+        a.gain[i] = ev * (rgbOn ? hdrWb_[i] * std::pow(gain[i], kPow) : 1.0f);
+        if (std::fabs(a.gain[i] - 1.0f) < 1e-6f) a.gain[i] = 1.0f;   // 色温度などが初期値のときの丸めの誤差
+        else a.gainOn = 1;
+    }
+    if (toneOn) {
+        a.contrast   = contrast;
+        a.shadows    = shadows * 0.35f * kAdd;
+        a.highlights = highlights * 0.35f * kAdd;
+        a.gamma      = gamma;
+        a.gradeOn    = contrast != 1.0f || shadows != 0.0f || highlights != 0.0f || gamma != 1.0f;
+    }
+    if (rgbOn) {
+        for (int i = 0; i < 3; ++i) {
+            a.offset[i]   = offset[i] * kAdd;
+            a.rgbGamma[i] = rgbGamma[i];
+            if (offset[i] != 0.0f || rgbGamma[i] != 1.0f) a.gradeOn = 1;
+        }
+        a.saturation = saturation;
+        if (saturation != 1.0f) a.gradeOn = 1;
+    }
+    if (curveOn && curve.size() == 256 * 3) {
+        a.curveOn = a.gradeOn = 1;
+        a.curve   = curve.data();
+    }
+    return a;
+}
+
 void ProcParams::readSwitches(const AppSettings& a)
 {
     toneOn      = a.colorEnabled;
@@ -38,7 +83,7 @@ void ProcParams::readSwitches(const AppSettings& a)
     averagingOn = a.averagingfilterEnabled;
 }
 
-void ProcParams::update(const AppSettings& a, const FilterTaps& gauss, const FilterTaps& avg)
+void ProcParams::update(const AppSettings& a, const FilterTaps& gauss, const FilterTaps& avg, bool hdr)
 {
     readSwitches(a);
 
@@ -63,13 +108,19 @@ void ProcParams::update(const AppSettings& a, const FilterTaps& gauss, const Fil
     wb[1] = 1.0f - 0.25f * m;
     wb[2] = 1.0f - 0.25f * t;
     const float y = 0.2126f * wb[0] + 0.7152f * wb[1] + 0.0722f * wb[2];
+    //   HDR 用: リニアの倍率（2.2 乗）にして、BT.2020 の輝度で割る
+    for (int i = 0; i < 3; ++i) hdrWb_[i] = std::pow(wb[i], 2.2f);
+    const float yh = hdrGradeLuma({ hdrWb_[0], hdrWb_[1], hdrWb_[2] });
+    for (float& v : hdrWb_) v /= yh;
     for (float& v : wb) v /= y;
+    hdrScale_ = hdrGradeScale(a);
 
     // トーンカーブ（文字列が変わったときだけ作り直す）
     if (a.curveEnabled) {
-        const QString key = a.curve_pts[0] + '|' + a.curve_pts[1] + '|' + a.curve_pts[2] + '|' + a.curve_pts[3];
+        const QString* pts = hdr ? a.curve_pts_hdr : a.curve_pts;
+        const QString key = pts[0] + '|' + pts[1] + '|' + pts[2] + '|' + pts[3];
         if (curve.empty() || key != curveKey_) {
-            curve = buildCurve(a.curve_pts);
+            curve = buildCurve(pts);
             curveKey_ = key;
             ++curveSerial;
         }

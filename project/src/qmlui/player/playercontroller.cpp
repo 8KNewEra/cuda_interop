@@ -42,6 +42,12 @@ PlayerController::PlayerController(QObject* parent)
     // videoInfo / gpus の作り置きを捨てる合図（QML の接続より先に張るので、QML が読む前に進む）
     connect(this, &PlayerController::infoChanged,  this, [this] { ++infoGen_; });
     connect(this, &PlayerController::stateChanged, this, [this] { ++infoGen_; });
+    // トーンカーブは SDR 用と HDR 用で別: 素材が替わったら欄の中身も替える
+    connect(this, &PlayerController::stateChanged, this, [this] {
+        if (curveHdr_ == hdrSource()) return;
+        curveHdr_ = !curveHdr_;
+        emit filterChanged();
+    });
     connect(this, &PlayerController::stateChanged, this, &PlayerController::tryRequestedOpen, Qt::QueuedConnection);
 
     // 性能 HUD: 0.5 秒ごとに集計を QML へ（毎コマ通知すると描画が増えて計測を乱す。RENDER_CORE.md 5）

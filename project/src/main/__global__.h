@@ -7,6 +7,7 @@
 #include <string>
 #include <map>
 #include <cuda_runtime.h>
+#include "cuda_kernels/hdr_grade.h"     // HdrGradeScale
 #include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
 #include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
 #include "src/videoprocess/common/hdr_light.h"   // hdrlight::Light（HDR の明るさの情報）
@@ -129,6 +130,10 @@ struct AppSettings
     // トーンカーブ：0 = RGB 全体、1 = R、2 = G、3 = B。点は "入力:出力,..."（0..255）
     bool curveEnabled = false;
     QString curve_pts[4] = { "0:0,255:255", "0:0,255:255", "0:0,255:255", "0:0,255:255" };
+    //   HDR 素材用（別に持つ。0..255 = 補正の目盛りの 0〜10000 nit なので、SDR のカーブをかけるとまったく違う絵になる）
+    QString curve_pts_hdr[4] = { "0:0,255:255", "0:0,255:255", "0:0,255:255", "0:0,255:255" };
+    // HDR 素材の補正の目盛り（HdrGradeScale）。補正の値の意味が変わるので、補正の設定と一緒に残す
+    int  hdr_grade_scale = kHdrGradeDefault;
     // 比較表示（表示専用）：方向 0 = 左右（左が補正前）、1 = 上下（上が補正前）、位置 0.1% 単位（0..1000）
     bool compareEnabled = false;
     int  compare_dir = 0;

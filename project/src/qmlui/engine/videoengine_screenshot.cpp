@@ -164,7 +164,8 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
         abortScreenshot("画像の準備ができていません。");
         return;
     }
-    if (!ensureSdr()) {   // HDR 素材: 処理後（SDR）を作れないと、前のコマの画像を保存してしまう
+    if (!ensureSdr()) {   // HDR 素材: SDR の画像を作れないと、前のコマの画像を保存してしまう
+        if (!sdrShortage_.isEmpty()) { abortScreenshot("VRAM が足りません。" + sdrShortage_); return; }
         abortScreenshot("HDR から SDR への変換に失敗しました。");
         return;
     }
@@ -215,7 +216,7 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
 
     //   全解像度の処理後（上の行が 0 行目）を面ごとにその位置へ写して 1 枚にする（split_image.h）。
     //   面（CUDA の array）からは要素の数で範囲を指定する
-    const FrameStore::Plane& src = procPlane();
+    const FrameStore::Plane& src = sdrPlane();
     const SplitGrid& g = frames_.grid();
     for (int i = 0; i < g.count() && ok; i++) {
         cudaMemcpy3DPeerParms pp = {};
@@ -230,6 +231,7 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
     }
     ok = ok && CUDA_OK(cudaEventRecord(screenshot_event, interop_stream))
             && CUDA_OK(cudaStreamWaitEvent(job.stream, screenshot_event, 0));
+    markSdrUsed();
 
     //   背景が市松模様のとき、入力の A にはアルファが入っている（色はもう黒と重ねてある）。保存は不透明にする
     if (ok && !keepAlpha && !to8 && procIsInput_ && alphaStored_) {

@@ -6,6 +6,7 @@ import ".."
 // トーンカーブ（RGB 全体 / R / G / B）
 //   ・クリックで点を追加、ドラッグで移動、ダブルクリック / 右クリックで削除（両端は消せない）
 //   ・両端の点は上下だけ動かせる。点は最大 16 個
+//   ・HDR の動画では別のカーブを使う（SDR 用と別に保存）。軸は明るさで、格子は 1・10・203・1000・4000 nit
 //   ・点の間は単調 3 次補間（C++ の ToneCurve::lut と同じ曲線）
 ColumnLayout {
     id: root
@@ -14,6 +15,13 @@ ColumnLayout {
     readonly property var colors: ["#E8EAED", "#FF5A52", "#46D369", "#4A9DFF"]
     readonly property var pts: (player.curves && player.curves[ch]) ? player.curves[ch] : [{x: 0, y: 0}, {x: 255, y: 255}]
     property int sel: -1                                      // 選択中の点（表示用）
+    readonly property bool hdr: player.hdrSource
+    readonly property var nits: [1, 10, 203, 1000, 4000]      // HDR の格子（203 = SDR の白）
+    onHdrChanged: { sel = -1; canvas.requestPaint() }
+    function nitText(v) {
+        const n = player.curveNit(v)
+        return (n < 10 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n)) + " nit"
+    }
 
     function isIdentity(list) {
         for (const p of list) if (p.x !== p.y) return false
@@ -109,7 +117,17 @@ ColumnLayout {
                 const p = box.pad, s = box.side
                 // 格子（4 分割）
                 g.strokeStyle = "#22262C"; g.lineWidth = 1
-                for (let i = 0; i <= 4; i++) {
+                if (root.hdr) {
+                    g.strokeRect(p, p, s, s)
+                    g.font = "10px sans-serif"; g.fillStyle = "#6B727C"
+                    for (const n of root.nits) {
+                        const v = player.curvePosOfNit(n), x = box.toX(v), y = box.toY(v)
+                        g.strokeStyle = n === 203 ? "#4A515B" : "#22262C"
+                        g.beginPath(); g.moveTo(p, y); g.lineTo(p + s, y); g.stroke()
+                        g.beginPath(); g.moveTo(x, p); g.lineTo(x, p + s); g.stroke()
+                        g.fillText(n, x + 3, p + s - 4)
+                    }
+                } else for (let i = 0; i <= 4; i++) {
                     const t = p + s * i / 4
                     g.beginPath(); g.moveTo(p, t); g.lineTo(p + s, t); g.stroke()
                     g.beginPath(); g.moveTo(t, p); g.lineTo(t, p + s); g.stroke()
@@ -206,7 +224,8 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             text: root.sel >= 0 && root.sel < root.pts.length
-                  ? "入力 " + root.pts[root.sel].x + "  →  出力 " + root.pts[root.sel].y
+                  ? root.hdr ? nitText(root.pts[root.sel].x) + "  →  " + nitText(root.pts[root.sel].y)
+                             : "入力 " + root.pts[root.sel].x + "  →  出力 " + root.pts[root.sel].y
                   : "制御点 " + root.pts.length + " / 16"
             color: enabled ? Theme.text2 : Theme.faint
             font.family: Theme.mono; font.pixelSize: 11
@@ -244,6 +263,7 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         text: "クリックで制御点を追加、ドラッグで移動、ダブルクリックまたは右クリックで削除します。RGB カーブを適用した後に、各チャンネルのカーブを適用します。"
+              + (root.hdr ? " 目盛りは明るさ（nit）で、203 が SDR の白です。SDR の動画のカーブとは別に保存します。" : "")
         color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
         lineHeight: 1.3
     }

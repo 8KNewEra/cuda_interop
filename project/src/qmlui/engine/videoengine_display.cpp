@@ -141,12 +141,13 @@ bool VideoEngine::renderDisplay()
     backFreeAfter_ = 0;
 
     dispgpu::ViewArgs a;
-    const FrameStore::Plane& shown = hdr_ ? frames_.in() : procPlane();   // HDR 素材は入力（リニア）から直接、SDR に圧縮するか HDR 用の値にする
+    const FrameStore::Plane& shown = procPlane();   // HDR 素材はリニアの RGBA16F。カーネルが SDR に圧縮するか HDR 用の値にする
     a.proc = shown.tex;
     a.orig = frames_.in().tex;
     a.procLinear = shown.texLinear;
     a.origLinear = frames_.in().texLinear;
-    a.hdrPeak = hdr_ ? hdrPeak() : 1.0f;
+    if (hdr_) { a.hdrPeak = hdrProcPeak(); a.hdrPeakOrig = hdrPeak(); }
+    if (hdr_ && grade()) { a.gradeOn = 1; a.grade = *grade(); }
     if (renderedHdrOut_.on()) {
         a.hdrOutScale = kHdrWhiteNit / renderedHdrOut_.whiteNit;
         a.hdrOutMax   = renderedHdrOut_.maxNit / kHdrWhiteNit;
@@ -168,9 +169,11 @@ bool VideoEngine::renderDisplay()
 
     // 表示ツール（長さは元画像の画素。以前の表示専用パスと同じ値）
     const AppSettings& g = g_AppSettings;
-    a.compareOn    = g.compareEnabled ? 1 : 0;
-    a.compareDir   = std::clamp(g.compare_dir, 0, 1);
-    a.comparePos   = std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;
+    // HDR 素材で補正前を一部しか書いていないコマ: 書いたときの境目・道具で出す（変えた分は次のコマから）
+    const bool partial = hdr_ && !inValid_;
+    a.compareOn    = (partial ? areaCompareDir_ >= 0 : g.compareEnabled) ? 1 : 0;
+    a.compareDir   = partial ? std::max(areaCompareDir_, 0) : std::clamp(g.compare_dir, 0, 1);
+    a.comparePos   = partial ? areaComparePos_ : std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;
     a.compareLineW = std::max(2.0f, height_ / 540.0f);          // 8K で 8px
     a.channel      = g.channelEnabled ? std::clamp(g.channel_mode, 0, 3) : -1;
     a.zebraOn      = (g.zebraEnabled && (g.zebra_high_on || g.zebra_low_on)) ? 1 : 0;
@@ -181,7 +184,7 @@ bool VideoEngine::renderDisplay()
     a.zebraPeriod  = std::max(8.0f, height_ / 108.0f);          // 縞の幅は映像の高さに比例（8K で約 40px）
     // タイル境界の段差（タイル分割された動画のときだけ）
     const int tileCols = std::max(1, VideoInfo.width_scale), tileRows = std::max(1, VideoInfo.height_scale);
-    a.seamOn = (g.seamEnabled && g.seam_highlight && tileCols * tileRows > 1
+    a.seamOn = ((!partial || area_.tileW > 0 || area_.tileH > 0) && g.seamEnabled && g.seam_highlight && tileCols * tileRows > 1
                 && width_ % tileCols == 0 && height_ % tileRows == 0) ? 1 : 0;
     a.tileCols = tileCols;
     a.tileRows = tileRows;
@@ -257,7 +260,7 @@ void VideoEngine::redisplay()
 //   統計は表に入って読み出しが終わってから（frontHistogram）
 bool VideoEngine::histogramToBack()
 {
-    if (!d_hist_ || !frames_.valid() || !ensureSdr()) return false;
+    if (!d_hist_ || !frames_.valid()) return false;
     HistRead& hr = histReads_[(histSeq_ + 1) % kHistReads];
     if (!hr.host) {
         if (!CUDA_OK(cudaHostAlloc(reinterpret_cast<void**>(&hr.host), size_t(HIST10_BINS) * 3 * sizeof(unsigned int),
@@ -275,7 +278,9 @@ bool VideoEngine::histogramToBack()
     }
     perf_.histCudaBegin(interop_stream);
     bool ok = CUDA_OK(cudaMemsetAsync(d_hist_, 0, rgba16_ ? sizeof(HistData10) : sizeof(HistData), interop_stream));
-    ok = ok && (rgba16_ ? CUDA_IMG_Proc->calc_histgram_rgba16(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, interop_stream)
+    ok = ok && (hdr_    ? CUDA_IMG_Proc->calc_histgram_rgba16f(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, hdrProcPeak(),
+                                                                  grade(), interop_stream)
+              : rgba16_ ? CUDA_IMG_Proc->calc_histgram_rgba16(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, interop_stream)
                         : CUDA_IMG_Proc->calc_histgram(static_cast<HistData*>(d_hist_), procPlane().tex, width_, height_, interop_stream));
     perf_.histCudaEnd(interop_stream);
     if (hs && ok) {

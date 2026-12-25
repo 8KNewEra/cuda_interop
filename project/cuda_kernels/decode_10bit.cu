@@ -24,7 +24,7 @@
 #include "decode_rows.cuh"
 #include "split_image.h"
 #include "yuv_matrix.h"
-#include "hdr_color.h"
+#include "hdr_grade.h"
 #include <cuda_fp16.h>
 
 // 0..1 → RGBA16 の 1 チャンネル（四捨五入）
@@ -138,6 +138,37 @@ extern "C"
 __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src)
 {
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src });
+}
+
+// 変換しながら補正（hdr_grade.h）をかけて out へ。補正前が要る所は in にも書く（どこを書くかは HdrWriteArea）。
+//   補正前を書いてから読み直して補正するより、16K で約 1〜2 GB の読み書きが減る（docs/IMG_PROCESS_CORE.md 5.5）
+namespace {
+struct WriteRgba16fGraded {
+    SplitSurf    in, out;
+    HdrWriteArea area;
+    YuvCoef      c;
+    HdrSource    src;
+    HdrGradeArgs grade;
+    __device__ static ushort4 half4(HdrRgb v)
+    {
+        return make_ushort4(__half_as_ushort(__float2half_rn(v.r)), __half_as_ushort(__float2half_rn(v.g)),
+                            __half_as_ushort(__float2half_rn(v.b)), __half_as_ushort(__float2half_rn(1.0f)));
+    }
+    __device__ void operator()(int Y, int U, int V, int x, int y) const
+    {
+        float R, G, B;
+        yuv10_to_rgb(Y, U, V, c, R, G, B);
+        if (hdrWritesIn(area, x, y))  in.write(half4(hdrToLinear(R, G, B, src)), x, y);
+        if (hdrWritesOut(area, x, y)) out.write(half4(hdrGradeFromSignal(R, G, B, src, grade)), x, y);
+    }
+};
+}
+
+extern "C"
+__global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, HdrWriteArea area, P010Tiles t, int outW, int outH,
+                                                          YuvCoef c, HdrSource src, HdrGradeArgs grade)
+{
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade });
 }
 
 // 画素ごとの予備（先頭・pitch が 16 の倍数でないとき）

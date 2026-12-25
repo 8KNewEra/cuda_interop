@@ -286,7 +286,7 @@ private:
     FilterTaps gaussKernel_, avgKernel_;  // ガウシアン / 平均化の係数（FilterKernel から）
     bool kernel_change_flag = false;
 
-    // ---- 処理パス（全解像度の入力 → 処理後。CUDA。docs/IMG_PROCESS_CORE.md 5.5）----
+    // ---- 処理パス（全解像度の入力 → 処理後。CUDA。docs/IMG_PROCESS_CORE.md 5）----
     ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
     bool process();                       // 処理パスをかける（処理後を決める: procIsInput_）
     bool procShortNotified_ = false;      // procVramShortage を出した（設定が変わるか、かけられたら戻す）
@@ -317,6 +317,7 @@ private:
     void shotWithAlpha(const VideoFrame& Frame, const SplitSurf& surf);
     void updateProcParams();              // 処理パスの値を今の設定に合わせる
 
+    //   HDR 素材で gradesOnUpload なら、補正をかけた処理後まで書く
     bool nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& surf);   // NVDEC のタイル（8bit / 10bit）
     bool cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& surf, bool keepAlpha = false);   // keepAlpha: 背景と重ねない（保存用）
 
@@ -415,6 +416,9 @@ private:
     unsigned char* h_pick_ = nullptr;           // ピン留めしたホストメモリ（16 バイト：補正後 RGBA、補正前 RGBA。8bit 経路は前 8 バイトだけ使う）
     bool         pickReqRgba16_ = false;          // 要求したときの経路（結果の読み方）
     cudaEvent_t  pickEvent_ = nullptr;
+    bool  pickReqHdr_ = false;            // 読んだ画素が RGBA16F（SDR の値に直して返す）
+    float pickReqPeak_[2] = {1, 1};       // そのときの最大の明るさ（処理後・処理前）
+    bool  pickReqGrade_ = false;          // 処理後の画素は補正前（読んだ後に補正をかける）
     QVariantMap  pickResult_;
     void pickCollect();                         // 終わったコピーの結果を受け取る（待たない）
     void pickIssue(int frameNo);                // この描画フレームの画素のコピーを積む
@@ -447,14 +451,43 @@ private:
     // 処理経路: false = 8bit（RGBA8）、true = 10bit（RGBA16）。全解像度の入力・処理後がこの形式
     bool rgba16_ = false;
     bool wantsRgba16(const VideoFrame& Frame) const;   // この素材は 10bit 経路で処理するか
-    // HDR 素材（PQ / HLG。rgba16_ も true）: 入力だけ RGBA16F（リニア）、処理後は RGBA16（SDR に圧縮したもの。要るコマだけ作る）。
-    //   表示は入力から直接作る（SDR に圧縮するか HDR のまま: hdrOut）。画像処理はかけない（docs/PLAN_HDR.md）
+    // HDR 素材（PQ / HLG。rgba16_ も true）: 入力も処理後も RGBA16F（リニア）。表示（SDR に圧縮するか HDR のまま: hdrOut）・
+    //   ヒストグラム・スポイト・HDR のままの書き出しは処理後から直接作る。画像保存と SDR での書き出しだけは、
+    //   SDR に圧縮した RGBA16 の画像（frames_.sdr()）を作って渡す（docs/PLAN_HDR.md）
     bool hdr_ = false;
-    bool sdrReady_ = false;                             // 処理後に今のコマの SDR が入っている
+    bool sdrReady_ = false;                             // SDR の画像に今のコマが入っている
+    cudaEvent_t sdrEvent_ = nullptr;                    // SDR の画像を最後に読み終えた印（trimSdr）
+    QString sdrShortage_;                               // VRAM が足りずに SDR の画像を作らなかった説明
+    void markSdrUsed();                                 // SDR の画像を読む仕事を積んだ後に呼ぶ
+    void trimSdr();                                     // もう使わない SDR の画像を放す（待たない）
+    // 保存・SDR の書き出しが読む画像（ensureSdr の後で）
+    const FrameStore::Plane& sdrPlane() const { return hdr_ ? frames_.sdr() : procPlane(); }
+    // HDR 素材の補正のかけ方（docs/IMG_PROCESS_CORE.md 5.5）
+    //   品質（既定）: 全画素にかけた処理後を作る。変換しながらかけ（uploadGraded_）、補正前（入力）は画面に出すのに要る所だけ一緒に書く（area_）。
+    //     一時停止中の描き直しは、変換から（補正前も全部書いて）やり直す（止まっている間、コマの YUV は残っている）
+    //   速さ（CUDA_VIEWER_PROC=fast）と書き出し: 処理後を作らず、入力を読むカーネル（表示・ヒストグラム・書き出し・SDR への圧縮）と
+    //     スポイトが読むときにかける（gradeLazy_）
+    bool inValid_ = false;                              // 入力に今のコマの補正前が全部入っている（SDR 素材ではいつも true）
+    bool keepAllInput_ = false;                         // 次の upload は補正前も全部書く（一時停止中の描き直し）
+    HdrWriteArea area_;                                 // 今のコマで書いた所（inValid_ でないとき）
+    int  areaCompareDir_ = -1;                          // 比較表示のために補正前を書いたときの向きと境目（-1 = 書いていない）
+    float areaComparePos_ = 0;
+    HdrWriteArea writeArea();                           // 今の表示ツールに要る所（areaCompare* も決める）
+    bool uploadGraded_ = false;                         // 今の upload が、変換と一緒に処理後まで書いた
+    bool gradesOnUpload();                              // 今のコマを変換しながら補正するか（するなら gradeArgs_ を作る）
+    bool wantsInput() const;                            // 補正前を読む機能（比較・スポイト・タイル境界）が ON か
+    bool gradeLazy_ = false;
+    HdrGradeArgs gradeArgs_ = {};                       // そのときカーネルへ渡す値（curve はデバイスの表）
+    const HdrGradeArgs* grade() const { return gradeLazy_ ? &gradeArgs_ : nullptr; }
+    // 処理後の最大の明るさ ÷ 203 nit（補正で変わる。素材の最大と補正の値が変わったときだけ計算し直す）
+    float hdrProcPeak();
+    HdrGradeArgs peakKey_ = {};
+    quint64 peakCurve_ = 0;
+    float peakSrc_ = 0, peakProc_ = 1;
     bool wantsHdr(const VideoFrame& Frame) const;
     float hdrPeak() const;                              // 素材の最大の明るさ ÷ 203 nit
-    bool encodingKeepsHdr() const { return save_encoder && save_encoder->hdrOut; }   // HDR のまま書き出している（処理後 = SDR は要らない）
-    bool ensureSdr();                                   // HDR 素材なら処理後に SDR を作る（作ってあれば何もしない）。SDR 素材は何もせず true
+    bool encodingKeepsHdr() const { return save_encoder && save_encoder->hdrOut; }   // HDR のまま書き出している（SDR の画像は要らない）
+    bool ensureSdr();                                   // HDR 素材なら処理後から SDR の画像を作る（作ってあれば何もしない）。SDR 素材は何もせず true
     YuvCoef yuvCoef() const;                            // 変換の色の行列とレンジ（素材と今の経路から）
     int FrameNo = 0;
     bool frame_valid_ = false;
