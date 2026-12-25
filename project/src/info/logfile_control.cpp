@@ -119,6 +119,7 @@ void logfile_control::load_inifile()
     // 書き出しのビット深度の希望（8 / 10。実際に 10bit になる条件は encode_out_10bit）
     encodeSettings.output_depth = (settings.value("Encodesetting/output_depth", encodeSettings.output_depth).toInt() >= 10) ? 10 : 8;
     encodeSettings.dither = settings.value("Encodesetting/dither", encodeSettings.dither).toBool();
+    encodeSettings.color_mode = settings.value("Encodesetting/color_mode", encodeSettings.color_mode).toString();
     encodeSettings.xfer_codec = settings.value("Encodesetting/xfer_codec", encodeSettings.xfer_codec).toString();
     encodeSettings.xfer_delta = settings.value("Encodesetting/xfer_delta", encodeSettings.xfer_delta).toBool();
     encodeSettings.preset = settings.value("Encodesetting/preset", encodeSettings.preset).toString();
@@ -265,6 +266,7 @@ void logfile_control::save_inifile(){
     settings.setValue("Encodesetting/codec", encodeSettings.codec);
     settings.setValue("Encodesetting/output_depth", encodeSettings.output_depth);
     settings.setValue("Encodesetting/dither", encodeSettings.dither);
+    settings.setValue("Encodesetting/color_mode", encodeSettings.color_mode);
     settings.setValue("Encodesetting/xfer_codec", encodeSettings.xfer_codec);
     settings.setValue("Encodesetting/xfer_delta", encodeSettings.xfer_delta);
     settings.setValue("Encodesetting/preset", encodeSettings.preset);

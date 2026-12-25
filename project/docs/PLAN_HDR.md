@@ -1,6 +1,6 @@
 # HDR 対応の計画と現状
 
-更新 2026-12-25。方針: **HDR 素材だけ RGBA16F のルートを通す。SDR（RGBA8 / RGBA16）は変えない。**
+更新 2026-12-26。方針: **HDR 素材だけ RGBA16F のルートを通す。SDR（RGBA8 / RGBA16）は変えない。**
 モニターへの出力（表示モード・canvas・切り替え）と検証の結果は `RENDER_CORE.md` 1.5。ここは素材の読み方・制限・今後。
 
 ## 1. 段階
@@ -9,17 +9,19 @@
 |---|---|---|
 | 1 | PQ / HLG の動画を RGBA16F（リニア）で持ち、SDR に圧縮して表示・保存・書き出し | 済み（2026-12-24） |
 | 2 | HDR モニターへの出力（「モニターに合わせる」「そのまま」「SDR で表示」） | 済み（2026-12-25） |
-| 3 | EXR などの浮動小数を RGBA16F で持つ。露出調整 | 未着手 |
-| 4 | HDR のままの書き出し（BT.2020 / PQ）、HDR 素材の画像処理 | 未着手 |
+| 3 | HDR のままの書き出し（PQ は PQ、HLG は HLG。`ENCODE_CORE.md` 4.1.1） | 済み（2026-12-26） |
+| 4 | HDR 素材の画像処理 | 未着手（次） |
+| 5 | EXR などの浮動小数を RGBA16F で持つ。露出調整 | 未着手 |
 
 ## 2. 作り
 
 ```
 デコード（P010 / CPU のプレーン）
  → 入力  frames_.in()   RGBA16F（BT.2020 のリニア、1.0 = 203 nit）
+     ├ 書き出し（元の動画に合わせる）: encode_rows_rgba16f_to_p010_kernel（PQ / HLG に戻す）→ NVENC
      ├ 表示: display_view_rgba16f_kernel（縮小 → SDR に圧縮するか HDR 用の値にする → 表示ツール）
      └ 要るコマだけ: hdr_to_sdr16_kernel → 処理後 frames_.proc()  RGBA16（SDR）
-          → 画像保存・書き出し・ヒストグラム・スポイト（SDR の 10bit 経路のカーネルをそのまま使う）
+          → 画像保存・書き出し（SDR にする）・ヒストグラム・スポイト（SDR の 10bit 経路のカーネルをそのまま使う）
 ```
 
 - 色の計算は `cuda_kernels/hdr_color.h` の 1 か所。カーネルとホストで共用する。
@@ -31,13 +33,15 @@
   （HEVC / H.264 の SEI、AV1 の metadata OBU）を使う。`*_cuvid` はこの情報をコマに付けないので、開くときに最初の映像のパケットから
   自分で読む（`src/videoprocess/common/hdr_light.h`、`decode_thread::read_hdr_light`）。HLG は 1000 nit。
   どこから取ったかはログの `[decode] HDR 素材` に出る。
+- 原色: 素材の印に従い、P3・BT.709 なら読み込むときにリニアで BT.2020 へ直す（`hdrPrimTo2020`）。印が無ければ BT.2020 とみなす。
 - VRAM は 10bit の SDR と同じ（1 画素 8 バイト × 2 枚）。
 
 | コード | 役割 |
 |---|---|
 | `cuda_kernels/hdr_color.h` | 色の式（リニア化・圧縮・SDR / HDR の値） |
 | `cuda_kernels/hdr_sdr.cu`、`decode_10bit.cu`・`decode_cpu.cu`・`display_view.cu` の `*_rgba16f_*` | 上の図のカーネル |
-| `src/videoprocess/common/hdr_light.h`、`decode_thread::set_color_info` | 素材が HDR か・最大の明るさ |
+| `src/videoprocess/common/hdr_light.h`、`decode_thread::set_hdr_info` | 素材が HDR か・原色・明るさの情報 |
+| `src/videoprocess/encode/save_encode.cpp`（`set_color_tags`・`copy_light_info`） | 書き出す動画の印と明るさの情報 |
 | `src/qmlui/engine/videoengine*`（`wantsHdr`・`ensureSdr`・`setHdrOut`） | どの道を通すか・出し方 |
 | `src/qmlui/present/`（`dxgiswapchain`・`hdrdisplay`・`presenthost`） | モニターへの出力（`RENDER_CORE.md` 1.5） |
 
@@ -55,9 +59,10 @@
 | Log 素材（S-Log3 など）、透明度つきの PQ / HLG | HDR として扱わない |
 
 - 画像処理（補正・ぼかし・ソーベル）は HDR 素材にはかからない。情報欄の画素形式に「画像処理なし」と出る。
-- 書き出しは SDR（BT.709）。
+- 書き出しは HDR のまま（既定）か SDR。HDR のままは HEVC / AV1 の 10bit だけ（`ENCODE_CORE.md` 4.1.1）。
 - スポイト・ヒストグラム・ゼブラは圧縮した後の SDR の値。
-- BT.2020 以外の原色（P3 など）の PQ 素材も BT.2020 として扱う（色が少し濃く出る）。
+- 扱う原色は BT.2020・P3・BT.709。劇場用の P3（SMPTE 431。白が違う）は普通の P3 として扱い、ほかの原色は BT.2020 とみなす。
+- P3 や BT.2020 の **SDR** 素材は、画面では BT.709 として出す（色が少し薄い）。書き出しには素材と同じ原色の印を付ける。
 
 ## 4. 切るとき
 
@@ -69,8 +74,9 @@
 - 素材の最大の明るさの読み取り: HEVC の mp4 / mkv / ts、H.264 の mp4、AV1 の mp4 / mkv。壊れたデータ 20 万通りで範囲の外を読まない。
 - SDR 用のカーネルは、HDR 対応の前と同じ PTX。
 - モニターへの出力・切り替え・16K の速さ: `RENDER_CORE.md` 1.5。
+- 書き出し（HDR のまま・SDR にする）: `ENCODE_CORE.md` 4.1.1。
 
-まだ: 書き出し（SDR に圧縮）の実機確認、市販のカメラ・スマートフォン・配信の HDR 動画、32K の HDR の速さ。
+まだ: HDR の書き出しのマルチ GPU・大きい解像度、P3 の原色の素材、市販のカメラ・スマートフォン・配信の HDR 動画、32K の HDR の速さ。
 
 ## 6. 候補
 
@@ -80,5 +86,6 @@
 | Dolby Vision プロファイル 5 を見分けて知らせる | 崩れた色を黙って出さない | 小 |
 | UI の白・モニターの最大を手で決める | Windows の値が合わないモニター | 小 |
 | 「そのまま」のときだけパネルを濃くする | 明るい映像の上の文字 | 小 |
-| 段階 4（HDR のままの書き出し） | タイル動画を HDR のまま作る | 中〜大 |
-| 段階 3（EXR など） | CG・HDR 画像 | 中 |
+| 段階 4（HDR 素材の画像処理） | 補正してから HDR のまま書き出す | 中〜大 |
+| P3 などの SDR 素材を画面で正しい色に | スマートフォンの写真・動画 | 中 |
+| 段階 5（EXR など） | CG・HDR 画像 | 中 |

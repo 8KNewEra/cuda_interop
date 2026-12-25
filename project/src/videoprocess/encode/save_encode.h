@@ -112,8 +112,9 @@ class save_encode
 {
 public:
     // 入力は VideoEngine の全解像度の処理後（上の行が 0 行目）。srcRgba16: RGBA16 か（10bit 経路）
+    // srcHdr: HDR 素材か。設定が「元の動画に合わせる」なら、処理後ではなく入力（RGBA16F）を渡してもらい HDR のまま書く（hdrOut）
     // turn: 見えている向き（orientation.h）。絵はそのまま書き、表示行列（再生するときに回す印）をファイルに付ける
-    save_encode(int h, int w, bool srcRgba16, int turn = 0);
+    save_encode(int h, int w, bool srcRgba16, bool srcHdr, int turn = 0);
     ~save_encode();
 
     // ★ ゼロコピー化 + 完全非同期化
@@ -135,6 +136,8 @@ public:
     bool srcRgba16 = false;
     // 10bit（P010）で書き出すか（encode_out_10bit。HEVC Main10 / AV1 10bit）。コンストラクタで決まる
     bool out10 = false;
+    // HDR のまま（BT.2020 の PQ / HLG）書き出すか（encode_keep_hdr）。true なら encode の srcTex は RGBA16F。コンストラクタで決まる
+    bool hdrOut = false;
 
     // 途中の失敗（ディスクの空き不足・書き込みエラー・エンコーダのエラー・転送の失敗）。どのスレッドからでも立つ。
     //   呼び出し側は encode の後に failed() を見て、立っていたら close() → delete して failMessage() を画面に出す
@@ -147,7 +150,7 @@ public:
 
 private:
     int turn_ = 0;
-    void init(int h, int w, bool srcRgba16);    // コンストラクタの本体（失敗したらコンストラクタが release_all して投げ直す）
+    void init(int h, int w, bool srcRgba16, bool srcHdr);    // コンストラクタの本体（失敗したらコンストラクタが release_all して投げ直す）
     void release_all(bool finalize);            // 全部の解放（デストラクタ / 初期化の失敗）。途中まで確保した状態でも動く
     std::vector<QString> openedPaths_;          // avio_open したファイル（初期化に失敗したら消す）
     int  headersWritten_ = 0;                   // ヘッダを書けたファイル数（files_ の先頭から。trailer はここまで）
@@ -160,6 +163,8 @@ private:
 
     void initialized_ffmpeg_hardware_context(int i);
     void initialized_ffmpeg_codec_context(int i);
+    void set_color_tags(AVCodecContext* c) const;   // 色の印（行列・レンジ・原色・伝達特性）と、HDR の明るさの情報
+    void copy_light_info(const AVCodecContext* c, AVCodecParameters* par) const;   // 明るさの情報を入れ物にも書く
     int height_,width_;          // 書き出す大きさ（偶数に切り下げ済み）
     int texW_ = 0, texH_ = 0;    // 入力（全解像度の画像）の大きさ。width_ / height_ は偶数に切り下げた書き出す大きさ
 

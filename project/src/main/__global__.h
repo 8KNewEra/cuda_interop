@@ -9,6 +9,7 @@
 #include <cuda_runtime.h>
 #include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
 #include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
+#include "src/videoprocess/common/hdr_light.h"   // hdrlight::Light（HDR の明るさの情報）
 #include <atomic>
 #include <memory>
 #include <chrono>
@@ -218,6 +219,8 @@ struct EncodeSettings {
     int output_depth = 10;
     // 10bit 経路の素材を 8bit（NV12）で書き出すときのディザ（true = 縞を抑える / false = 値そのまま）
     bool dither = true;
+    // HDR 素材（PQ / HLG）の書き出し: "source" = 元の動画に合わせる（HDR のまま）/ "sdr" = SDR に圧縮する。SDR 素材では使わない
+    QString color_mode = "source";
 
     // マルチ GPU エンコードで別 GPU へ送るタイルの圧縮（XferCodec。デコードの decode_xfer_codec と同じ値）
     //   "none" / "ans" / "bitcomp" / "cascaded"、差分（前処理）あり / なし。表示用 GPU だけで書き出すときは使わない
@@ -227,10 +230,18 @@ struct EncodeSettings {
     bool    compact_ring = false;
 };
 
-// 実際に 10bit（P010）で書き出すか。save_encode と設定画面で同じ判定を使う
-//   srcHighBit: 素材を 10bit 経路（RGBA16）で処理しているか
-inline bool encode_out_10bit(const EncodeSettings& s, bool srcHighBit)
+// HDR のまま（BT.2020 の PQ / HLG）書き出すか。H.264 は 8bit だけなので使えない（設定画面が HEVC に替える）
+//   srcHdr: 素材を HDR（RGBA16F）で処理しているか
+inline bool encode_keep_hdr(const EncodeSettings& s, bool srcHdr)
 {
+    return srcHdr && s.color_mode != "sdr" && !s.codec.contains("h264");
+}
+
+// 実際に 10bit（P010）で書き出すか。save_encode と設定画面で同じ判定を使う
+//   srcHighBit: 素材を 10bit 経路（RGBA16）で処理しているか。HDR のままなら必ず 10bit
+inline bool encode_out_10bit(const EncodeSettings& s, bool srcHighBit, bool srcHdr)
+{
+    if (encode_keep_hdr(s, srcHdr)) return true;
     return srcHighBit && s.output_depth >= 10 && !s.codec.contains("h264");
 }
 
@@ -358,6 +369,10 @@ struct DecodeInfo {
     // HDR 素材の伝達特性（HdrTrc、cuda_kernels/hdr_color.h。0 = SDR）と最大の明るさ（nit）。set_color_info が決める（docs/PLAN_HDR.md）
     int   hdr_trc      = 0;
     float hdr_peak_nit = 1000.0f;
+    int   hdr_prim     = 0;             // HDR 素材の原色（HdrPrim。読み込むときに BT.2020 へ直す）
+    hdrlight::Light hdr_light;          // PQ 素材に書いてあった明るさの情報（HDR のまま書き出すときに引き継ぐ。無ければ 0）
+    // 原色の印（AVColorPrimaries。2 = 書いていない）。SDR の書き出しに同じ印を付ける（表示の色の変換はしない）
+    int   color_primaries = 2;
     QString decode_mode="";
     // 色でない EXR のレイヤー（深度・法線など）: 画面の黒と白にした値（同じ = 使っていない。seqdecode が最初のコマで決める）
     double layer_lo = 0, layer_hi = 0;

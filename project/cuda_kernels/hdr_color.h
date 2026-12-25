@@ -5,7 +5,8 @@
 //   SDR で出すとき（hdrToSdr）: 1.0 まで圧縮（hdrFit）→ BT.709 の色（はみ出しは切る）→ sRGB のカーブ → 0..1
 //   HDR で出すとき（hdrToExt）: BT.709 の色 → 0..1 の外まで延ばした sRGB のカーブ。1.0 = UI の白（PQ には DxgiSwapChain が直す）。
 //     「モニターに合わせる」なら、その前に hdrFit でモニターの最大まで圧縮する（docs/RENDER_CORE.md 1.5）
-//   カーネル（decode_10bit / decode_cpu / display_view / hdr_sdr）と C++ の両方から読む。
+//   HDR のまま書き出すとき（hdrFromLinear）: リニア → PQ / HLG の信号（hdrToLinear の逆）。圧縮しない
+//   カーネル（decode_10bit / decode_cpu / display_view / hdr_sdr / encode_10bit）と C++ の両方から読む。
 //   ホストでも同じ式を動かせる（Qt・FFmpeg に依存しない）
 // ==============================================================
 #ifndef HDR_COLOR_H
@@ -21,6 +22,10 @@
 
 // 素材の伝達特性（DecodeInfo::hdr_trc。decode_thread::set_color_info が決める）
 enum HdrTrc { HDR_TRC_NONE = 0, HDR_TRC_PQ = 1, HDR_TRC_HLG = 2 };
+// 素材の原色（DecodeInfo::hdr_prim）。BT.2020 でなければ、読み込むときに BT.2020 へ直す
+enum HdrPrim { HDR_PRIM_BT2020 = 0, HDR_PRIM_BT709 = 1, HDR_PRIM_P3 = 2 };   // P3 は白が D65 のもの
+// デコードの変換カーネルへ渡す素材の情報
+struct HdrSource { int trc, prim; };
 
 constexpr float kHdrWhiteNit   = 203.0f;     // 1.0 にする明るさ
 constexpr float kHdrPqMaxNit   = 10000.0f;
@@ -50,18 +55,52 @@ HDR_HD float hlgToScene(float e)
     return e <= 0.5f ? e * e / 3.0f : (expf((e - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f;
 }
 
-// 素材の信号（BT.2020 の R'G'B'、0..1）→ BT.2020 のリニア（1.0 = 203 nit）
-HDR_HD HdrRgb hdrToLinear(float r, float g, float b, int trc)
+HDR_HD float hlgFromScene(float s)
 {
-    if (trc == HDR_TRC_HLG) {
+    s = hdrClamp01(s);
+    return s <= 1.0f / 12.0f ? sqrtf(3.0f * s) : 0.17883277f * logf(12.0f * s - 0.28466892f) + 0.55991073f;
+}
+
+// リニアの色の原色を素材のもの → BT.2020 に
+HDR_HD HdrRgb hdrPrimTo2020(HdrRgb c, int prim)
+{
+    if (prim == HDR_PRIM_P3)
+        return { 0.753833f * c.r + 0.198597f * c.g + 0.047570f * c.b,
+                 0.045744f * c.r + 0.941777f * c.g + 0.012479f * c.b,
+                 fmaxf(-0.001210f * c.r + 0.017602f * c.g + 0.983609f * c.b, 0.0f) };
+    if (prim == HDR_PRIM_BT709)
+        return { 0.627404f * c.r + 0.329283f * c.g + 0.043313f * c.b,
+                 0.069097f * c.r + 0.919540f * c.g + 0.011362f * c.b,
+                 0.016391f * c.r + 0.088013f * c.g + 0.895595f * c.b };
+    return c;
+}
+
+// 素材の信号（R'G'B'、0..1）→ BT.2020 のリニア（1.0 = 203 nit）
+HDR_HD HdrRgb hdrToLinear(float r, float g, float b, HdrSource src)
+{
+    if (src.trc == HDR_TRC_HLG) {
         // OOTF（BT.2100。1000 nit のモニターなので γ = 1.2）
-        const HdrRgb s = { hlgToScene(r), hlgToScene(g), hlgToScene(b) };
+        const HdrRgb s = hdrPrimTo2020({ hlgToScene(r), hlgToScene(g), hlgToScene(b) }, src.prim);
         const float y = 0.2627f * s.r + 0.6780f * s.g + 0.0593f * s.b;
         const float k = y > 0.0f ? powf(y, 0.2f) * (kHdrDefaultPeakNit / kHdrWhiteNit) : 0.0f;
         return { s.r * k, s.g * k, s.b * k };
     }
     const float k = kHdrPqMaxNit / kHdrWhiteNit;
-    return { pqToLinear(r) * k, pqToLinear(g) * k, pqToLinear(b) * k };
+    return hdrPrimTo2020({ pqToLinear(r) * k, pqToLinear(g) * k, pqToLinear(b) * k }, src.prim);
+}
+
+// BT.2020 のリニア（1.0 = 203 nit）→ BT.2020 の信号（0..1）。trc: 書き出す伝達特性。hdrToLinear の逆
+HDR_HD HdrRgb hdrFromLinear(HdrRgb c, int trc)
+{
+    if (trc == HDR_TRC_HLG) {
+        const float k = kHdrWhiteNit / kHdrDefaultPeakNit;
+        const HdrRgb d = { fmaxf(c.r, 0.0f) * k, fmaxf(c.g, 0.0f) * k, fmaxf(c.b, 0.0f) * k };   // 1.0 = 1000 nit
+        const float y = 0.2627f * d.r + 0.6780f * d.g + 0.0593f * d.b;                          // = シーンの輝度の 1.2 乗
+        const float s = y > 0.0f ? powf(y, -0.2f / 1.2f) : 0.0f;
+        return { hlgFromScene(d.r * s), hlgFromScene(d.g * s), hlgFromScene(d.b * s) };
+    }
+    const float k = kHdrWhiteNit / kHdrPqMaxNit;
+    return { linearToPq(c.r * k), linearToPq(c.g * k), linearToPq(c.b * k) };
 }
 
 // BT.2390 の EETF: 明るさ v を、最大 peak の素材から最大 dst の画面へ縮める（どれも 1.0 = 203 nit）。

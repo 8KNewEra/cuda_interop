@@ -319,6 +319,9 @@ Item {
                             RowLayout { Layout.fillWidth: true; spacing: 12
                                 KeyLabel { text: "コーデック"; tip: "映像のコーデック" }
                                 Select { Layout.fillWidth: true; options: encoder.codecOptions; value: encoder.codec; tip: "-c:v"; onPicked: (v) => encoder.setValue("codec", v) } }
+                            RowLayout { Layout.fillWidth: true; spacing: 12; visible: encoder.showColorMode
+                                KeyLabel { text: "色"; tip: "HDR の動画の書き出し方。「元の動画に合わせる」は HDR のまま（BT.2020・10bit。HEVC か AV1）、「SDR にする」は明るい所を圧縮して普通の動画にします。画像処理は、どちらにも入りません。" }
+                                Select { Layout.fillWidth: true; options: encoder.colorModeOptions; value: encoder.colorMode; onPicked: (v) => encoder.setValue("colorMode", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12
                                 KeyLabel { text: "プロファイル"; tip: "HEVC Main 10 / AV1 Main（10bit）は 10bit で書き出します。10bit 以上の動画のときだけ選べます。H.264 は 8bit のみ。" }
                                 Select { Layout.fillWidth: true; options: encoder.depthOptions; value: encoder.depth; onPicked: (v) => encoder.setValue("depth", v) } }

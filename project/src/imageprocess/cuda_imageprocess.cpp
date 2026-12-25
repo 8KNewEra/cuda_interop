@@ -59,9 +59,10 @@ extern "C"{
     __global__ void display_view_rgba16f_kernel(dispgpu::ViewArgs a);   // HDR 素材
 
     // ---- HDR 素材（RGBA16F）: decode_cpu.cu / decode_10bit.cu / hdr_sdr.cu ----
-    __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, int trc);
-    __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc);
-    __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc);
+    __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs);
+    __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src);
+    __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src);
+    __global__ void encode_rows_rgba16f_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc);   // encode_10bit.cu
     __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak);
 }
 
@@ -111,23 +112,23 @@ bool CUDA_ImageProcess::cpu_frame_to_surf(SplitSurf out, const PlanePtrs& src, c
 
 // ---- HDR 素材（RGBA16F。hdr_color.h）----
 bool CUDA_ImageProcess::cpu_frame_to_surf_hdr(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
-                                              int width, int height, const YuvCoef& c, int trc, cudaStream_t stream)
+                                              int width, int height, const YuvCoef& c, HdrSource hs, cudaStream_t stream)
 {
     PlanePtrs   ss = src;
     PlaneLayout ll = L;
     YuvCoef     cc = c;
-    void* args[] = { &out, &ss, &ll, &width, &height, &cc, &trc };
+    void* args[] = { &out, &ss, &ll, &width, &height, &cc, &hs };
     dim3 block(32, 8);
     cudaError_t err = cudaLaunchKernel((const void*)cpu_to_rgba16f_kernel, plane_grid(width, height, block), block, args, 0, stream);
     return launch_check(err, "cpu_to_rgba16f_kernel");
 }
 
 bool CUDA_ImageProcess::decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
-                                               int trc, bool perPixel, cudaStream_t stream)
+                                               HdrSource hs, bool perPixel, cudaStream_t stream)
 {
     P010Tiles t = tiles;
     YuvCoef cc = c;
-    void* args[] = { &out, &t, &outW, &outH, &cc, &trc };
+    void* args[] = { &out, &t, &outW, &outH, &cc, &hs };
     if (perPixel) {
         dim3 block(32, 32);
         cudaError_t err = cudaLaunchKernel((const void*)p010_tiles_to_rgba16f_surf_kernel, plane_grid(outW, outH, block), block, args, 0, stream);
@@ -312,6 +313,14 @@ bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles&
     NV12Tiles t = tiles;
     void* args[] = { &in, &t, &srcW, &srcH };
     return launch_encode_rows((const void*)encode_rows_rgba16_to_p010_kernel, "encode_rows_rgba16_to_p010_kernel", args, t, stream);
+}
+
+bool CUDA_ImageProcess::encode_rows_rgba16f_to_p010(SplitTex in, const NV12Tiles& tiles,
+                                                    int srcW, int srcH, int trc, cudaStream_t stream)
+{
+    NV12Tiles t = tiles;
+    void* args[] = { &in, &t, &srcW, &srcH, &trc };
+    return launch_encode_rows((const void*)encode_rows_rgba16f_to_p010_kernel, "encode_rows_rgba16f_to_p010_kernel", args, t, stream);
 }
 
 // RGBA16 の画像 → RGBA8（画像保存用）

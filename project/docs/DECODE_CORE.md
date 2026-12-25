@@ -780,7 +780,8 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
   `yuv422p` の 8bit は以前だけ full range 決め打ちだった（旧実装の名残）が、今はほかと同じく素材の情報で決める（無ければ limited）。
 - 以前（〜2026-12-15）は全経路 BT.709 limited 決め打ちで、BT.601 の SD 素材・BT.2020 の素材・full range の素材の色がずれていた
   （書き出しも同じずれのまま書いていた）。
-- 書き出しは今も BT.709 limited で書く（`ENCODE_CORE.md` 4.1）。全解像度の画像は RGB なので、元の行列によらず正しい BT.709 になる。
+- SDR の書き出しは今も BT.709 limited で書く（`ENCODE_CORE.md` 4.1）。全解像度の画像は RGB なので、元の行列によらず正しい BT.709 になる。
+- **原色**（`color_primaries`）は、HDR 素材では BT.2020 へ直すのに使う（`PLAN_HDR.md` 2）。SDR 素材では画素を変えず（画面では BT.709 とみなす）、書き出しに同じ印を付けるだけ。
 
 ## 6. パターン早見表
 

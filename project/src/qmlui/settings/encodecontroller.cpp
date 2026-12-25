@@ -1,6 +1,7 @@
 #include "src/qmlui/settings/encodecontroller.h"
 #include "src/qmlui/settings/decodesettings.h"   // 転送の圧縮の選択肢（共用）
 #include "src/qmlui/diag/gpumemlog.h"        // 始める前の VRAM の空き
+#include "cuda_kernels/hdr_color.h"   // HdrTrc
 #include <map>
 
 #include <QFileDialog>
@@ -51,6 +52,7 @@ void EncodeController::loadFromSettings()
     };
     s.codec     = oneOf(s.codec, {"h264_nvenc", "hevc_nvenc", "av1_nvenc"}, "h264_nvenc");
     if (s.codec == "av1_nvenc" && !primaryAv1()) s.codec = "hevc_nvenc";
+    s.color_mode = oneOf(s.color_mode, {"source", "sdr"}, "source");
     s.split_encode_mode = oneOf(s.split_encode_mode, {"0", "1"}, "0");
     s.preset    = oneOf(s.preset, {"p1","p2","p3","p4","p5","p6","p7"}, "p1");
     s.tune      = oneOf(s.tune, {"default","hq","ll","ull","lossless"}, "default");
@@ -148,6 +150,7 @@ QString EncodeController::blockReason() const
 bool EncodeController::codecAllowed(const QString& c) const
 {
     if (c == "h264_nvenc") {
+        if (wantHdr()) return false;   // NVENC の H.264 は 8bit だけ
         int wt = 1, ht = 1;
         tileGrid(es().encode_tile, wt, ht);
         return !(canvasW() / wt > 4096 || canvasH() / ht > 4096);
@@ -194,7 +197,14 @@ void EncodeController::normalize()
     tileGrid(s.encode_tile, s.width_tile, s.height_tile);
 
     // コーデック: H.264 / AV1 が使えないときは HEVC へ
-    if (!codecAllowed(s.codec)) s.codec = "hevc_nvenc";
+    //   HDR のために替えたものは、HDR で書き出さなくなったら元へ戻す
+    if (!codecAllowed(s.codec)) {
+        if (wantHdr() && s.codec == "h264_nvenc") codecBeforeHdr_ = s.codec;
+        s.codec = "hevc_nvenc";
+    } else if (!wantHdr() && !codecBeforeHdr_.isEmpty()) {
+        if (codecAllowed(codecBeforeHdr_)) s.codec = codecBeforeHdr_;
+        codecBeforeHdr_.clear();
+    }
 
     // B フレーム: 使える範囲の上限まで下げる
     while (s.b_frames > 0 && !bframeAllowed(s.b_frames)) s.b_frames--;
@@ -257,6 +267,7 @@ QVariantList EncodeController::depthOptions() const
     const QString c = es().codec;
     if (c.contains("h264")) return { opt("8bit", 8) };
     const bool av1 = c.contains("av1");
+    if (keepHdr()) return { opt(av1 ? "Main（10bit）" : "Main 10（10bit）", 10) };   // HDR は 10bit だけ
     QVariantList l{ opt("Main（8bit）", 8) };
     if (src_high_bit_) l << opt(av1 ? "Main（10bit）" : "Main 10（10bit）", 10);
     return l;
@@ -266,6 +277,13 @@ QVariantList EncodeController::depthOptions() const
 QVariantList EncodeController::ditherOptions() const
 {
     return { opt("あり（なめらか）", "1"), opt("なし（値そのまま）", "0") };
+}
+
+// HDR 素材の書き出しの色
+QVariantList EncodeController::colorModeOptions() const
+{
+    return { opt(src_hdr_trc_ == HDR_TRC_HLG ? "元の動画に合わせる（HDR・HLG）" : "元の動画に合わせる（HDR・PQ）", "source"),
+             opt("SDR にする（BT.709）", "sdr") };
 }
 
 // 別 GPU へ送るタイルの圧縮（デコード設定と同じ選択肢）
@@ -384,6 +402,7 @@ void EncodeController::setValue(const QString& key, const QVariant& value)
         applyContainerToPath();
     } else if (key == "codec") {
         s.codec = value.toString();
+        codecBeforeHdr_.clear();   // 自分で選んだ
     } else if (key == "framerate") {
         s.save_fps = value.toDouble();
     } else if (key == "split") {
@@ -416,6 +435,8 @@ void EncodeController::setValue(const QString& key, const QVariant& value)
         s.audio_codec = value.toString();
     } else if (key == "depth") {
         s.output_depth = (value.toInt() >= 10) ? 10 : 8;
+    } else if (key == "colorMode") {
+        s.color_mode = value.toString() == "sdr" ? "sdr" : "source";
     } else if (key == "dither") {
         s.dither = (value.toString() != "0");
     } else if (key == "xferCodec") {
@@ -601,9 +622,10 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool 
 QString EncodeController::summary() const
 {
     const EncodeSettings& s = es();
-    return QString("%1×%2 · %3fps  →  %4 · %5bit · %6 タイル · %7×%8/本")
+    return QString("%1×%2 · %3fps  →  %4 · %5bit%9 · %6 タイル · %7×%8/本")
         .arg(canvasW()).arg(canvasH()).arg(VideoInfo.fps)
-        .arg(s.codec).arg(out10() ? 10 : 8).arg(s.encode_tile).arg(tileW()).arg(tileH());
+        .arg(s.codec).arg(out10() ? 10 : 8).arg(s.encode_tile).arg(tileW()).arg(tileH())
+        .arg(keepHdr() ? (src_hdr_trc_ == HDR_TRC_HLG ? " HDR（HLG）" : " HDR（PQ）") : "");
 }
 
 // ==============================================================

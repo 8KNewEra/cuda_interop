@@ -140,10 +140,11 @@ protected:
     double getFrameRate(AVFormatContext* fmt_ctx, int video_stream_index);
     // 色の行列とレンジを VideoInfo に入れる（docs/DECODE_CORE.md 5.4）。fullW / fullH はタイルを並べた全体の大きさ
     void   set_color_info(const AVCodecParameters* par, int fullW, int fullH);
-    // PQ の素材で、最大の明るさが映像の中（SEI など）にだけ書いてあるときのために、最初の映像のパケットから読んで控える。
+    // PQ の素材で、明るさの情報が映像の中（SEI など）にだけ書いてあるときのために、最初の映像のパケットから読んで控える。
     //   get_last_frame_pts が終端へシークする前に呼ぶ（set_color_info が使う）
     void   read_hdr_light();
-    double hdr_sei_cll_ = 0, hdr_sei_mastering_ = 0;   // nit。0 = 無い
+    void   set_hdr_info(const AVCodecParameters* par);   // HDR の伝達特性・原色・明るさの情報（set_color_info から）
+    hdrlight::Light stream_light_;                      // read_hdr_light が読んだもの
     // インデックスから 1 フレームぶんの pts を実測する。0 = 判定不能。
     int    detect_pts_per_frame(int stream_index);
     // 宣言値と実測値を突き合わせ、食い違っていれば実測値へ寄せる。

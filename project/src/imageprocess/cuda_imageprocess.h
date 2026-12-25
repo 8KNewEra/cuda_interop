@@ -5,6 +5,7 @@
 #include <cuda_runtime.h>
 #include <QDebug>
 #include "src/main/__global__.h"
+#include "cuda_kernels/hdr_color.h"        // HdrSource
 #include "cuda_kernels/tiles_10bit.h"      // P010Tiles / NV12Tiles（10bit 経路の引数）
 #include "cuda_kernels/split_image.h"      // SplitSurf / SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 #include "cuda_kernels/yuv_matrix.h"       // YuvCoef（デコードの変換の色の行列とレンジ）
@@ -30,12 +31,12 @@ public:
                         int width, int height, const YuvCoef& c, bool out16, cudaStream_t stream);
 
     // ---- HDR 素材（PQ / HLG。hdr_color.h、docs/PLAN_HDR.md）----
-    //   デコード結果 → RGBA16F の surface（BT.2020 のリニア、1.0 = 203 nit）。trc: HdrTrc。引数は RGBA16 のものと同じ
+    //   デコード結果 → RGBA16F の surface（BT.2020 のリニア、1.0 = 203 nit）。引数は RGBA16 のものと同じ
     bool cpu_frame_to_surf_hdr(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
-                               int width, int height, const YuvCoef& c, int trc, cudaStream_t stream);
+                               int width, int height, const YuvCoef& c, HdrSource hs, cudaStream_t stream);
     //   perPixel: 画素ごとの予備（先頭・pitch が 16 の倍数でないとき。詰めたタイルは扱えない）
     bool decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
-                                int trc, bool perPixel, cudaStream_t stream);
+                                HdrSource hs, bool perPixel, cudaStream_t stream);
     //   RGBA16F の画像 → SDR の RGBA16（保存・書き出し・ヒストグラム・スポイト用）。peak: 素材の最大の明るさ ÷ 203
     bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, cudaStream_t stream);
 
@@ -77,6 +78,9 @@ public:
                                     int srcW, int srcH, bool dither, cudaStream_t stream);
     bool encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles& tiles,
                                     int srcW, int srcH, cudaStream_t stream);
+    //   HDR 素材の入力（RGBA16F）→ PQ / HLG の P010。trc: HdrTrc
+    bool encode_rows_rgba16f_to_p010(SplitTex in, const NV12Tiles& tiles,
+                                     int srcW, int srcH, int trc, cudaStream_t stream);
     // RGBA16 の画像 からヒストグラム（1024 段 = 10bit の値ごと）。統計の値は 0..1023
     bool calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream = 0);
 

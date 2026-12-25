@@ -2,6 +2,12 @@
 #include "src/videoprocess/encode/save_encode_common.h"
 #include <QDebug>
 #include <cmath>
+#include <cstring>
+#include "cuda_kernels/hdr_color.h"   // HdrTrc
+extern "C" {
+#include <libavutil/mastering_display_metadata.h>
+#include <libavutil/pixdesc.h>
+}
 
 // ==============================================================
 // 生成と破棄
@@ -10,9 +16,9 @@
 //   返さないと、失敗するたびに VRAM・CUDA のストリーム・イベント・FFmpeg のコンテキストが残り続ける）
 //   init の途中のどこで止まっても release_all が後始末できるよう、メンバは全て nullptr / 空から始め、確保したらすぐメンバへ置く
 // ==============================================================
-save_encode::save_encode(int h,int w,bool srcRgba16_, int turn) : turn_(turn) {
+save_encode::save_encode(int h,int w,bool srcRgba16_, bool srcHdr, int turn) : turn_(turn) {
     try {
-        init(h, w, srcRgba16_);
+        init(h, w, srcRgba16_, srcHdr);
     } catch (...) {
         qWarning() << "[save_encode] 初期化に失敗したので確保したものを解放する";
         stop_encoder_threads();   // 起動前なら何もしない
@@ -22,14 +28,15 @@ save_encode::save_encode(int h,int w,bool srcRgba16_, int turn) : turn_(turn) {
     }
 }
 
-void save_encode::init(int h,int w,bool srcRgba16_) {
+void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
     //最初にGPU設定
     cuda_check(cudaSetDevice(g_openglDeviceID), "GPU の選択");
 
     // 入力の形式と出力のビット深度（10bit は P010。設定画面と同じ判定 encode_out_10bit）
     srcRgba16 = srcRgba16_;
-    out10     = encode_out_10bit(encodeSettings, srcRgba16);
-    qDebug() << "[save_encode] 入力" << (srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
+    out10     = encode_out_10bit(encodeSettings, srcRgba16, srcHdr);
+    hdrOut    = encode_keep_hdr(encodeSettings, srcHdr);
+    qDebug() << "[save_encode] 入力" << (hdrOut ? "RGBA16F（HDR のまま）" : srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
              << " 出力" << (out10 ? "10bit（P010）" : "8bit（NV12）");
 
     // ★ 画像処理インスタンスの生成
@@ -228,6 +235,7 @@ void save_encode::init(int h,int w,bool srcRgba16_) {
         ve[i]->stream->r_frame_rate   = ve[i]->codec_ctx->framerate;
         ret = avcodec_parameters_from_context(ve[i]->stream->codecpar, ve[i]->codec_ctx);
         if (ret < 0) throw_text(QStringLiteral("エンコーダの設定を書けません（%1）").arg(av_err_text(ret)));
+        copy_light_info(ve[i]->codec_ctx, ve[i]->stream->codecpar);
         if (turn_) {
             AVCodecParameters* cp = ve[i]->stream->codecpar;
             AVPacketSideData* sd = av_packet_side_data_new(&cp->coded_side_data, &cp->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX, 9 * sizeof(int32_t), 0);
@@ -510,6 +518,67 @@ void save_encode::release_all(bool finalize)
     cudaSetDevice(g_openglDeviceID);
 }
 
+// ==============================================================
+// 色の印と、HDR の明るさの情報（docs/ENCODE_CORE.md 4.1.1）
+//   HDR のまま: BT.2020（非定輝度）limited、伝達特性は素材と同じ PQ / HLG（encode_rows_rgba16f_to_p010_kernel の出力）
+//   SDR       : BT.709 limited（encode_8bit.cu / encode_10bit.cu の出力）。原色は、SDR 素材なら画素の値を変えていないので素材の印のまま
+// ==============================================================
+void save_encode::set_color_tags(AVCodecContext* c) const
+{
+    c->color_range = AVCOL_RANGE_MPEG;
+    if (!hdrOut) {
+        c->colorspace      = AVCOL_SPC_BT709;
+        c->color_primaries = AVCOL_PRI_BT709;
+        c->color_trc       = AVCOL_TRC_BT709;
+        const auto pri = static_cast<AVColorPrimaries>(VideoInfo.color_primaries);
+        if (VideoInfo.hdr_trc == HDR_TRC_NONE && pri != AVCOL_PRI_UNSPECIFIED && pri != AVCOL_PRI_RESERVED && av_color_primaries_name(pri))
+            c->color_primaries = pri;
+        return;
+    }
+    c->colorspace      = AVCOL_SPC_BT2020_NCL;
+    c->color_primaries = AVCOL_PRI_BT2020;
+    c->color_trc       = VideoInfo.hdr_trc == HDR_TRC_HLG ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
+
+    // 素材にあった明るさの情報を引き継ぐ（NVENC が映像の中に書く。入れ物には copy_light_info）。書けなくても続ける
+    const hdrlight::Light& l = VideoInfo.hdr_light;
+    if (l.maxCll > 0) {
+        if (AVFrameSideData* sd = av_frame_side_data_new(&c->decoded_side_data, &c->nb_decoded_side_data,
+                                                         AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, sizeof(AVContentLightMetadata), 0)) {
+            auto* m = reinterpret_cast<AVContentLightMetadata*>(sd->data);
+            m->MaxCLL  = unsigned(l.maxCll);
+            m->MaxFALL = unsigned(l.maxFall);
+        }
+    }
+    if (l.masteringMax > 0 && l.white[0] > 0 && l.white[1] > 0) {
+        if (AVFrameSideData* sd = av_frame_side_data_new(&c->decoded_side_data, &c->nb_decoded_side_data,
+                                                         AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, sizeof(AVMasteringDisplayMetadata), 0)) {
+            auto* m = reinterpret_cast<AVMasteringDisplayMetadata*>(sd->data);
+            *m = {};
+            const auto q = [](double v, int den) { return av_make_q(int(std::lround(v * den)), den); };
+            for (int k = 0; k < 2; k++) {
+                for (int i = 0; i < 3; i++) m->display_primaries[i][k] = q(l.prim[i][k], 50000);
+                m->white_point[k] = q(l.white[k], 50000);
+            }
+            m->max_luminance = q(l.masteringMax, 10000);
+            m->min_luminance = q(l.masteringMin, 10000);
+            m->has_primaries = m->has_luminance = 1;
+        }
+    }
+}
+
+void save_encode::copy_light_info(const AVCodecContext* c, AVCodecParameters* par) const
+{
+    const struct { AVFrameSideDataType from; AVPacketSideDataType to; } kinds[] = {
+        { AV_FRAME_DATA_CONTENT_LIGHT_LEVEL,        AV_PKT_DATA_CONTENT_LIGHT_LEVEL },
+        { AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, AV_PKT_DATA_MASTERING_DISPLAY_METADATA } };
+    for (const auto& k : kinds) {
+        const AVFrameSideData* src = av_frame_side_data_get(c->decoded_side_data, c->nb_decoded_side_data, k.from);
+        if (!src) continue;
+        if (AVPacketSideData* dst = av_packet_side_data_new(&par->coded_side_data, &par->nb_coded_side_data, k.to, src->size, 0))
+            std::memcpy(dst->data, src->data, src->size);
+    }
+}
+
 //コーデックコンテキスト初期化
 void save_encode::initialized_ffmpeg_codec_context(int i){
     //エンコーダの取得とコンテキスト作成
@@ -535,12 +604,7 @@ void save_encode::initialized_ffmpeg_codec_context(int i){
     ve[i]->codec_ctx->height = height_/encodeSettings.height_tile;
     ve[i]->codec_ctx->pix_fmt = hw_pix_fmt;
     ve[i]->codec_ctx->sw_pix_fmt = out10 ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
-    // 8bit / 10bit とも BT.709 limited で変換している（encode_8bit.cu / encode_10bit.cu）。その旨を書いておく
-    //   HDR は非対応なので、原色・伝達特性も BT.709（SDR）で固定
-    ve[i]->codec_ctx->colorspace      = AVCOL_SPC_BT709;
-    ve[i]->codec_ctx->color_range     = AVCOL_RANGE_MPEG;
-    ve[i]->codec_ctx->color_primaries = AVCOL_PRI_BT709;
-    ve[i]->codec_ctx->color_trc       = AVCOL_TRC_BT709;
+    set_color_tags(ve[i]->codec_ctx);
 
     //フレームレート設定
     AVRational fps = av_d2q(encodeSettings.save_fps, 100000);
@@ -781,7 +845,9 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
     {
         const NV12Tiles t = encodeRowsTiles(slot);
         bool ok;
-        if (!srcRgba16)
+        if (hdrOut)
+            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.hdr_trc, st);
+        else if (!srcRgba16)
             ok = CUDA_IMG_Proc->encode_rows_rgba8_to_nv12(srcTex, t, texW_, texH_, st);
         else if (out10)
             ok = CUDA_IMG_Proc->encode_rows_rgba16_to_p010(srcTex, t, texW_, texH_, st);

@@ -2,7 +2,7 @@
 #define HDR_LIGHT_H
 
 // ==============================================================
-// 映像の中に書かれた HDR の明るさの情報（MaxCLL と、作ったモニターの最大）を、デコードせずにパケットから読む
+// 映像の中に書かれた HDR の明るさの情報（MaxCLL / MaxFALL と、作ったモニター）を、デコードせずにパケットから読む
 //   HEVC / H.264: SEI の 144（content light level）と 137（mastering display）。AV1: metadata OBU の 1 と 2
 //   *_cuvid のデコーダはこの情報をコマに付けないので、開くときに最初の映像のパケットから読む（decode_thread::read_hdr_light）。
 //   入れ物（mp4 / mkv）に書いてあるものは FFmpeg が読む（decode_thread::set_color_info）。FFmpeg・Qt に依存しない（単体で試せる）
@@ -18,8 +18,9 @@ namespace hdrlight {
 enum class Codec { Hevc, H264, Av1 };
 
 struct Light {
-    double maxCll = 0;        // nit。0 = 無い
-    double masteringMax = 0;  // nit。0 = 無い
+    double maxCll = 0, maxFall = 0;                // nit。maxCll 0 = 無い
+    double masteringMax = 0, masteringMin = 0;     // 作ったモニターの明るさ（nit）。masteringMax 0 = 無い
+    double prim[3][2] = {}, white[2] = {};         // 作ったモニターの原色（R・G・B の x, y）と白。masteringMax があるとき
     bool any() const { return maxCll > 0 || masteringMax > 0; }
 };
 
@@ -27,6 +28,20 @@ namespace detail {
 
 inline uint32_t be16(const uint8_t* p) { return (uint32_t(p[0]) << 8) | p[1]; }
 inline uint32_t be32(const uint8_t* p) { return (be16(p) << 16) | be16(p + 2); }
+
+// どちらも p から size バイトが読めることを呼び出し側が確かめてから呼ぶ
+inline void contentLight(const uint8_t* p, Light& out) { out.maxCll = be16(p); out.maxFall = be16(p + 2); }   // 4 バイト
+// 24 バイト。order: 並びの i 番目が R・G・B のどれか。unit: 座標の 1、maxDiv / minDiv: 明るさの 1 nit
+inline void mastering(const uint8_t* p, const int (&order)[3], double unit, double maxDiv, double minDiv, Light& out)
+{
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < 2; k++) out.prim[order[i]][k] = be16(p + 4 * i + 2 * k) / unit;
+    for (int k = 0; k < 2; k++) out.white[k] = be16(p + 12 + 2 * k) / unit;
+    out.masteringMax = be32(p + 16) / maxDiv;
+    out.masteringMin = be32(p + 20) / minDiv;
+}
+constexpr int kSeiOrder[3] = { 1, 2, 0 };   // SEI は G・B・R の順
+constexpr int kAv1Order[3] = { 0, 1, 2 };
 
 // NAL 1 つ（ヘッダから）。戻り値: 画素のデータの NAL なら true（この後に SEI は来ないので終わってよい）
 inline bool nal(const uint8_t* p, size_t n, Codec codec, Light& out)
@@ -55,8 +70,8 @@ inline bool nal(const uint8_t* p, size_t n, Codec codec, Light& out)
         if (i >= b.size()) break;
         size += b[i++];
         if (size > b.size() - i) break;
-        if (kind == 144 && size >= 4)  out.maxCll = be16(&b[i]);
-        if (kind == 137 && size >= 24) out.masteringMax = be32(&b[i + 16]) * 0.0001;
+        if (kind == 144 && size >= 4)  contentLight(&b[i], out);
+        if (kind == 137 && size >= 24) mastering(&b[i], kSeiOrder, 50000.0, 10000.0, 10000.0, out);
         i += size;
     }
     return false;
@@ -118,8 +133,8 @@ inline void obus(const uint8_t* p, size_t n, Light& out)
             size_t j = i;
             uint64_t kind = 0;
             if (leb128(p, end, j, kind)) {
-                if (kind == 1 && end - j >= 4)  out.maxCll = be16(p + j);
-                if (kind == 2 && end - j >= 24) out.masteringMax = be32(p + j + 16) / 256.0;   // 24.8 の固定小数
+                if (kind == 1 && end - j >= 4)  contentLight(p + j, out);
+                if (kind == 2 && end - j >= 24) mastering(p + j, kAv1Order, 65536.0, 256.0, 16384.0, out);
             }
         }
         i += size_t(size);

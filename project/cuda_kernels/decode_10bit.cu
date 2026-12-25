@@ -40,10 +40,10 @@ __device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y,
     out.write(px, x, y);
 }
 
-// HDR: 信号（BT.2020 の R'G'B'）→ リニアにして RGBA16F へ
-__device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, int trc)
+// HDR: 信号（R'G'B'）→ BT.2020 のリニアにして RGBA16F へ
+__device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, HdrSource src)
 {
-    const HdrRgb c = hdrToLinear(R, G, B, trc);
+    const HdrRgb c = hdrToLinear(R, G, B, src);
     out.write(make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
                            __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
 }
@@ -124,25 +124,25 @@ namespace {
 struct WriteRgba16f {
     SplitSurf out;
     YuvCoef   c;
-    int       trc;
+    HdrSource src;
     __device__ void operator()(int Y, int U, int V, int x, int y) const
     {
         float R, G, B;
         yuv10_to_rgb(Y, U, V, c, R, G, B);
-        write_rgba16f(out, x, y, R, G, B, trc);
+        write_rgba16f(out, x, y, R, G, B, src);
     }
 };
 }
 
 extern "C"
-__global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc)
+__global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src)
 {
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, trc });
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src });
 }
 
 // 画素ごとの予備（先頭・pitch が 16 の倍数でないとき）
 extern "C"
-__global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, int trc)
+__global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src)
 {
     const int ox = blockIdx.x * blockDim.x + threadIdx.x;
     const int oy = blockIdx.y * blockDim.y + threadIdx.y;
@@ -156,5 +156,5 @@ __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, in
     const int uv_x = sx & ~1;
     float R, G, B;
     yuv10_to_rgb(y_row[sx] >> 6, uv_row[uv_x] >> 6, uv_row[uv_x + 1] >> 6, c, R, G, B);
-    write_rgba16f(out, ox, oy, R, G, B, trc);
+    write_rgba16f(out, ox, oy, R, G, B, src);
 }

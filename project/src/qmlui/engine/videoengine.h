@@ -453,6 +453,7 @@ private:
     bool sdrReady_ = false;                             // 処理後に今のコマの SDR が入っている
     bool wantsHdr(const VideoFrame& Frame) const;
     float hdrPeak() const;                              // 素材の最大の明るさ ÷ 203 nit
+    bool encodingKeepsHdr() const { return save_encoder && save_encoder->hdrOut; }   // HDR のまま書き出している（処理後 = SDR は要らない）
     bool ensureSdr();                                   // HDR 素材なら処理後に SDR を作る（作ってあれば何もしない）。SDR 素材は何もせず true
     YuvCoef yuvCoef() const;                            // 変換の色の行列とレンジ（素材と今の経路から）
     int FrameNo = 0;

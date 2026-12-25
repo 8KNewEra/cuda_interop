@@ -61,6 +61,10 @@ class EncodeController : public QObject
     Q_PROPERTY(QVariantList ditherOptions READ ditherOptions CONSTANT)
     Q_PROPERTY(QVariant dither READ dither NOTIFY changed)
     Q_PROPERTY(bool showDither READ showDither NOTIFY changed)
+    // HDR 素材の書き出しの色（"source" = 元の動画に合わせる / "sdr"）。HDR 素材のときだけ出す
+    Q_PROPERTY(QVariantList colorModeOptions READ colorModeOptions NOTIFY changed)
+    Q_PROPERTY(QVariant colorMode READ colorMode NOTIFY changed)
+    Q_PROPERTY(bool showColorMode READ showColorMode NOTIFY changed)
 
     Q_PROPERTY(QVariant container READ container NOTIFY changed)
     Q_PROPERTY(QVariant codec     READ codec     NOTIFY changed)
@@ -128,6 +132,8 @@ public:
     void prepare(int progressMax);
     // 素材を 10bit 経路（RGBA16）で処理しているか（prepare の前に PlayerController が渡す）
     void setSourceHighBit(bool on) { src_high_bit_ = on; }
+    // HDR 素材の伝達特性（HdrTrc。0 = SDR 素材）。同じく prepare の前に
+    void setSourceHdr(int trc) { src_hdr_trc_ = trc; }
     void setProgress(int value);
     // 最後まで終わった
     void encodeEnded(const QString& elapsed, int framesWritten);   // framesWritten: 実際に書いたコマ数
@@ -176,10 +182,14 @@ public:
     QVariantList audioCodecOptions() const;
     QVariantList depthOptions() const;
     QVariant depth() const { return out10() ? 10 : 8; }
-    bool out10() const { return encode_out_10bit(es(), src_high_bit_); }
+    bool out10() const { return encode_out_10bit(es(), src_high_bit_, src_hdr_trc_ != 0); }
+    bool keepHdr() const { return encode_keep_hdr(es(), src_hdr_trc_ != 0); }
     QVariantList ditherOptions() const;
     QVariant dither() const { return es().dither ? "1" : "0"; }
     bool showDither() const { return src_high_bit_ && !out10(); }
+    QVariantList colorModeOptions() const;
+    QVariant colorMode() const { return es().color_mode; }
+    bool showColorMode() const { return src_hdr_trc_ != 0; }
     QVariantList xferCodecOptions() const;
     QVariantList xferDeltaOptions() const;
     QVariant xferCodec() const { return xferUsed() ? QVariant(es().xfer_codec) : QVariant("none"); }
@@ -280,6 +290,7 @@ private:
     bool tileFits(int tiles) const;             // 並び・偶数・NVENC の 1 本の上限（8192）だけを見る
     bool tileAllowed(int tiles) const;          // tileFits ＋ GeForce の本数
     bool codecAllowed(const QString& c) const;
+    bool wantHdr() const { return src_hdr_trc_ != 0 && es().color_mode != "sdr"; }   // HDR のまま書き出したい（H.264 は選べない）
     bool bframeAllowed(int bf) const;
     bool tuneAllowed(const QString& t) const;
 
@@ -290,6 +301,8 @@ private:
 
     bool bframe_capable_ = true;    // B フレームを使える GPU（CC 7.5 以上 = Turing 以降）
     bool src_high_bit_ = false;     // 素材が 10bit 経路（10bit 出力を選べる条件の 1 つ）
+    int  src_hdr_trc_ = 0;          // HDR 素材の伝達特性（HdrTrc）
+    QString codecBeforeHdr_;        // HDR のために HEVC へ替える前のコーデック（SDR に戻ったら戻す）
     bool encoding_ = false;
     bool canceled_ = false;
     bool finished_ok_ = false;

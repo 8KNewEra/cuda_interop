@@ -547,7 +547,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
             qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
             return false;
         }
-        return CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, VideoInfo.hdr_trc, !aligned, interop_stream);
+        return CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, !aligned, interop_stream);
     }
     if (aligned)
         return rgba16_ ? CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, c, interop_stream)
@@ -612,7 +612,7 @@ bool VideoEngine::cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& su
         src.p[i]     = Frame.d_plane[i];
         src.pitch[i] = Frame.plane_pitch[i];
     }
-    if (hdr_) return CUDA_IMG_Proc->cpu_frame_to_surf_hdr(surf, src, L, width_, height_, c, VideoInfo.hdr_trc, interop_stream);
+    if (hdr_) return CUDA_IMG_Proc->cpu_frame_to_surf_hdr(surf, src, L, width_, height_, c, HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, interop_stream);
     return CUDA_IMG_Proc->cpu_frame_to_surf(surf, src, L, width_, height_, c, rgba16_, interop_stream);
 }
 
@@ -747,10 +747,10 @@ void VideoEngine::updateProcParams()
 // 処理パス: 全解像度の入力 → 処理後。ON のパスが無ければ処理後を作らず入力をそのまま使う（procIsInput_）
 bool VideoEngine::process()
 {
-    if (hdr_) {   // HDR 素材は画像処理をかけない。処理後 = SDR に圧縮したもの（保存・書き出しのコマはここで作る）
+    if (hdr_) {   // HDR 素材は画像処理をかけない。処理後 = SDR に圧縮したもの（保存・SDR での書き出しのコマはここで作る）
         procIsInput_ = false;
         procShortNotified_ = false;
-        return (screenshot_flag || encode_state == STATE_ENCODING) ? ensureSdr() : true;
+        return (screenshot_flag || (encode_state == STATE_ENCODING && !encodingKeepsHdr())) ? ensureSdr() : true;
     }
     bool ok = true;
     if (CUDA_ImageProcess::proc_is_identity(procParams_)) {
@@ -987,8 +987,8 @@ void VideoEngine::encode_mode(int flag)
     // save_encode のコンストラクタは VRAM 不足などで例外を投げる
     QString error;
     try {
-        // 全解像度の処理後の形式（10bit 経路は RGBA16、上の行が 0 行目）。10bit（P010）で出すかは save_encode が設定から決める
-        save_encoder = new save_encode(height_, width_, rgba16_, turn_);
+        // 全解像度の処理後の形式（10bit 経路は RGBA16、上の行が 0 行目）。10bit（P010）・HDR のままで出すかは save_encode が設定から決める
+        save_encoder = new save_encode(height_, width_, rgba16_, hdr_, turn_);
         // 見積もり（[encode] VRAM）と比べる実際の使用量
         qInfo().noquote() << "[mem] エンコードの準備の後:" << gpuMemoryText();
         return;
@@ -1028,7 +1028,8 @@ void VideoEngine::encodeFrame(const VideoFrame& Frame)
         // 書かない（番号も数えない）
     } else if (!wrapped && save_encoder != nullptr && !save_encoder->failed() && encode_FrameCount <= (MaxFrame - MinFrame)) {
         // 途中で失敗（ディスクの空き不足・エンコーダのエラー等）していたら、下の else で終える
-        save_encoder->encode(Frame, procPlane().tex, encode_ready_event, &convertDone);
+        // HDR のままなら入力（RGBA16F）を、それ以外は処理後を渡す
+        save_encoder->encode(Frame, (save_encoder->hdrOut ? frames_.in() : procPlane()).tex, encode_ready_event, &convertDone);
         encode_FrameCount++;
         lastEncodedNo_ = Frame.FrameNo;
     } else {

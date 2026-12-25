@@ -38,14 +38,14 @@ __global__ void cpu_to_rgba16_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L
 
 // HDR 素材（PQ / HLG。9bit 以上の整数）→ RGBA16F（BT.2020 のリニア。hdr_color.h）。信号の読み方は RGBA16 と同じ
 extern "C"
-__global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, int trc)
+__global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
     const PlRgba16 p = pl_pixel_rgba16(src, L, x, y, c);
     const float k = 1.0f / 65535.0f;
-    const HdrRgb v = hdrToLinear(p.r * k, p.g * k, p.b * k, trc);
+    const HdrRgb v = hdrToLinear(p.r * k, p.g * k, p.b * k, hs);
     out.write(make_ushort4(__half_as_ushort(__float2half_rn(v.r)), __half_as_ushort(__float2half_rn(v.g)),
                            __half_as_ushort(__float2half_rn(v.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
 }

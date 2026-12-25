@@ -167,11 +167,45 @@ sequenceDiagram
 | RGBA8（8bit 経路） | すべて | NV12 | `encode_rows_rgba8_to_nv12` |
 | RGBA16（10bit 経路） | H.264、または HEVC / AV1 の 8bit | NV12（ディザあり / なし） | `encode_rows_rgba16_to_nv12` |
 | RGBA16（10bit 経路） | HEVC Main 10 / AV1 Main（10bit） | P010（値は上位 10bit） | `encode_rows_rgba16_to_p010` |
+| RGBA16F（HDR 素材の**入力**。4.1.1） | HEVC Main 10 / AV1 Main（10bit） | P010（BT.2020 の PQ / HLG） | `encode_rows_rgba16f_to_p010` |
 
 - 判定は `encode_out_10bit()`（設定画面と `save_encode` で共用）: 10bit 経路 × HEVC / AV1 × `output_depth = 10`。
-- 色は BT.709 limited。VUI にも BT.709 / limited を書く。HDR のままの書き出しは非対応（HDR 素材は SDR に圧縮して書き出す。`PLAN_HDR.md`）。デコードは素材の行列で RGB にしている（`DECODE_CORE.md` 5.4）ので、
+- SDR の書き出しの行列とレンジは BT.709 limited で、VUI にもそう書く。原色の印だけは素材と同じにする（P3 や BT.2020 の SDR 素材。値を変えていないので。
+  印が無い素材と、HDR 素材を SDR にしたものは BT.709）。デコードは素材の行列で RGB にしている（`DECODE_CORE.md` 5.4）ので、
   BT.601 などの素材も BT.709 として正しく書き直される。
 - ディザ（10bit → 8bit）は座標とチャンネルのハッシュで ±0.5 段階（フレーム間で同じ）。設定 `dither`。
+
+#### 4.1.1 HDR 素材の書き出し（2026-12-26）
+
+HDR 素材（PQ / HLG。`PLAN_HDR.md`）のときだけ、設定に「色」が出る（`EncodeSettings::color_mode`）。
+
+| 色 | 出力 | 入力にする画像 |
+|---|---|---|
+| 元の動画に合わせる（既定） | PQ は PQ、HLG は HLG のまま。BT.2020・limited・10bit。圧縮しない | 入力（`frames_.in()`、RGBA16F） |
+| SDR にする | BT.709。8bit / 10bit を選べる | 処理後（`ensureSdr` が圧縮した RGBA16） |
+
+- 判定は `encode_keep_hdr()`（設定画面と `save_encode` で共用。結果は `save_encode::hdrOut`）。表示モード（モニターに合わせる・そのまま・SDR で表示）には左右されない。
+- NVENC の H.264 は 8bit だけなので選べない。H.264 を選んであったら HEVC に替え、SDR に戻したら元に戻す（`codecBeforeHdr_`）。
+- 式は `hdr_color.h` の `hdrFromLinear`（読み込みの `hdrToLinear` の逆）。原色が BT.2020 でない素材は読み込みで BT.2020 に直してあるので、出力はいつも BT.2020。
+- 明るさの情報（MaxCLL / MaxFALL・作ったモニター）は素材のものを引き継ぐ。無ければ書かない。範囲を切り出しても測り直さない。
+  - 映像の中: `decoded_side_data` に入れると NVENC が書く（`set_color_tags`）。入れ物（mp4 / mov / mkv）: `coded_side_data`（`copy_light_info`）。タイルごとに同じものを書く。
+- 転送の圧縮・タイル分割・マルチ GPU は SDR の 10bit と同じ道（違うのは変換カーネルと印だけ）。
+- 引き継がないもの: HDR10+ と Dolby Vision のコマごとの情報（HDR10 / HLG の動画になる）。画像処理も入らない。
+- 確かめ方: `tools/test_hdr/check_export.bat` に書き出した動画を落とす（色の印・明るさの情報・色見本の値を元の素材と比べる）。
+- 実機で確かめたこと（2026-12-26、RTX 5000 Ada。`tools/test_hdr` の素材）:
+
+| 書き出し | 見たもの | 結果 |
+|---|---|---|
+| PQ 4K（`pq_chart_4000`）、HEVC / AV1 | `check_export` | 色見本の差 0.00 / 0.01（1023 段）。色の印と明るさの情報は素材と同じ |
+| HLG 4K、AV1 | 同上 | 差 0.01。印も同じ |
+| PQ 8K、AV1、8 タイル（4×2） | 同上。アプリで開いた画面（縮小表示）の画素 | 差 0.00。継ぎ目に線・段差なし |
+| HLG →「SDR にする」、AV1 10bit | アプリで開いた画面の画素と、SDR の期待値 | 差は最大 0.6（255 段） |
+| SDR 10bit → AV1 10bit | 元の動画の画面との差 | 0.01（255 段） |
+| SDR 8bit → HEVC 8bit | 同上 | 最大 2（255 段）。8bit の YUV と RGB の行き来の丸め（変換は以前と同じカーネル） |
+
+  まだ: HDR の書き出しをマルチ GPU に分けたとき・転送の圧縮ありのとき（書き出しの GPU の分け方は記録していない）、mkv / mov、16K / 32K、書き出しの速さ。
+- 計算で確かめたこと: デコード → 半精度 → 書き出しの往復で、PQ・HLG とも灰色の全段と無作為の約 100 万色が元の 10bit の値に戻る。
+  mp4 / mkv / mov に書いた印と明るさの情報が読み戻せる。SDR 用のカーネルは以前と同じ PTX。
 
 ### 4.2 大きさとタイル分割
 

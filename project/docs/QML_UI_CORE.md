@@ -429,6 +429,7 @@ flowchart LR
 ### 4.7 エンコード設定（EncodePanel / EncodeController）
 
 - 録画フォーマット → コーデックの順（コンテナで選べるコーデックが変わる）。制約（コーデック × タイル × B フレーム × 深さ）は `normalize()` が一括で解く。
+- HDR 素材のときだけ「色」（元の動画に合わせる / SDR にする）を出す（`showColorMode`）。HDR のままなら H.264 は選べず、プロファイルは 10bit だけ（`ENCODE_CORE.md` 4.1.1）。
 - タイル分割は 1 タイルの幅・高さが偶数になるものだけ（`tileAllowed`）。奇数サイズの素材は情報欄に「○×○ で書き出します」（`sizeNote`）。
 - マルチ GPU 表: 重み・タイル数と GPU ごとの使用率の推移（2×2: GPU 全体 | NVENC / 3D+CUDA | VRAM、直近 60 秒、開くたびにクリア）。
   表の下に転送の圧縮・差分（`xferUsed` が偽なら触れない）。
