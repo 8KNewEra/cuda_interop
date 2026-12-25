@@ -288,6 +288,7 @@ private:
 
     // ---- 処理パス（全解像度の入力 → 処理後。CUDA。docs/IMG_PROCESS_CORE.md 5）----
     ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
+    bool encodeSdrReady();
     bool process();                       // 処理パスをかける（処理後を決める: procIsInput_）
     bool procShortNotified_ = false;      // procVramShortage を出した（設定が変わるか、かけられたら戻す）
 

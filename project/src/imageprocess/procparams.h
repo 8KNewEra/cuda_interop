@@ -49,6 +49,7 @@ struct ProcParams
     FilterTaps averaging;
 
     bool colorPass() const { return toneOn || rgbOn || curveOn; }
+    bool filterPass() const { return gaussianOn || sobelOn || averagingOn; }   // 周りの画素を使うもの
 
     // ---- HDR 素材の補正（上と同じ設定から、hdr_grade.h の値を作る。docs/IMG_PROCESS_CORE.md 5.5）----
     HdrGradeArgs hdrGrade() const;     // curve は curve.data()（ホスト）。ON/OFF は今のもの

@@ -113,7 +113,7 @@ class save_encode
 public:
     // 入力は VideoEngine の全解像度の処理後（上の行が 0 行目）。srcRgba16: RGBA16 か（10bit 経路）
     // srcHdr: HDR 素材か。設定が「元の動画に合わせる」なら、処理後（RGBA16F）を渡してもらい HDR のまま書く（hdrOut）
-    // hdrGraded: 補正（画像補正・色補正・トーンカーブ）をかけたもの。素材の MaxCLL / MaxFALL は正しくなくなるので書かない
+    // hdrGraded: 画像処理（補正・ぼかし・シャープ・輪郭・平均化）をかけたもの。素材の MaxCLL / MaxFALL は正しくなくなるので書かない
     // turn: 見えている向き（orientation.h）。絵はそのまま書き、表示行列（再生するときに回す印）をファイルに付ける
     save_encode(int h, int w, bool srcRgba16, bool srcHdr, bool hdrGraded, int turn = 0);
     ~save_encode();

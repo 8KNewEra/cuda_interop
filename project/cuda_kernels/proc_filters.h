@@ -2,6 +2,7 @@
 // 処理パスの CUDA カーネル（proc_filters.cu）の引数
 //   画像補正・色補正・トーンカーブ（color）/ ガウシアン・平均化（convolve）/ ソーベル（sobel）/ 素通し（copy）。
 //   式は docs/IMG_PROCESS_CORE.md 5 節（以前の GL のシェーダと同じ式）
+//   HDR 素材（RGBA16F）の畳み込み・ソーベルも同じ本体を通る（HdrFilterArgs）
 //   画素は RGBA8（uchar4）か RGBA16（ushort4）。値は 0..1 の float で計算し、パスごとに同じ形式へ四捨五入して書く
 //   （以前の GL の FBO と同じ丸め）
 //   画像の端は端の画素を伸ばす（GL の CLAMP_TO_EDGE と同じ）
@@ -14,6 +15,7 @@
 #include <cuda_runtime.h>
 #include <cstddef>
 #include "split_image.h"   // SplitSurf
+#include "hdr_grade.h"     // HdrGradeArgs（HDR 素材）
 
 namespace procgpu {
 
@@ -53,6 +55,16 @@ struct SobelArgs
     int   mode;
     float threshold;
     float color[3];
+};
+
+// HDR 素材の畳み込み・ソーベル: 補正の目盛り（hdr_grade.h。黒 = 0、203 nit = 1.0）の上で計算する
+//   全解像度の画像はリニア、パスの間のバッファは目盛りの値（どちらも RGBA16F）。直すのは最初のパスが読むときと最後のパスが書くときだけ。
+//   補正（grade）は最初のパスが読むときに一緒にかける（補正が OFF なら grade は何もしない値）
+struct HdrFilterArgs
+{
+    HdrGradeArgs grade;
+    int srcLinear;                      // src はリニアの全解像度の画像（最初のパス）
+    int dstLinear;                      // dst はリニアの全解像度の画像（最後のパス）
 };
 
 // 畳み込み・ソーベルのブロック: 32×8 スレッドで 32×32 画素（1 スレッドが縦に続く 4 画素）

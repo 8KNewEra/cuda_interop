@@ -7,6 +7,7 @@
 //   copy    : 素通し（全部 OFF のとき。averaging.frag の u_filterEnabled = 0 と同じ）
 //   中身は画素の型（uchar4 = RGBA8 / ushort4 = RGBA16）のテンプレート（*Body）にして、ファイルの最後で
 //   8bit 経路・10bit 経路ごとに extern "C" のカーネルを並べる（他の .cu と同じく名前をそのまま公開）
+//   HDR 素材（RGBA16F）の畳み込み・ソーベルも同じ本体。違うのは画素の読み書き（HdrPx）だけ。補正だけのパスは proc_hdr.cu
 //   補正の 1 画素の式は proc_color.cuh（変換しながら補正するカーネルと共用）
 //   計算の順番・式はシェーダと同じにしてある（足す順番も同じ。差は pow などの精度の違いだけになる）
 //   速さのために:
@@ -16,6 +17,7 @@
 // ==============================================================
 #include "proc_filters.h"
 #include "proc_color.cuh"   // applyColor（補正の 1 画素の式）
+#include <cuda_fp16.h>
 
 namespace procgpu {
 namespace {
@@ -47,6 +49,50 @@ __device__ __forceinline__ F3 loadClamped(const Image& im, int x, int y, int w, 
     return toF(loadRaw<P>(im, clampi(x, 0, w - 1), clampi(y, 0, h - 1)));
 }
 
+// ---- 畳み込み・ソーベルの画素の読み書き（SDR / HDR で違うのはここだけ）----
+//   read: 計算に使う値で読む（最初のパスは補正もかける）、gray: 輪郭の明るさ、limit: シャープ化の後の範囲、
+//   edge: 輪郭の強さ（SDR の 0..1 に合わせる）、edgeValue: 輪郭だけを出すときの明るさ、write: 書く
+template <typename P>
+struct SdrPx
+{
+    using Args = ColorArgs;
+    __device__ __forceinline__ static F3 read(const Image& im, int x, int y, int w, int h, int usePre, const Args& pre)
+    {
+        const F3 c = loadClamped<P>(im, x, y, w, h);
+        return usePre ? quantize<P>(applyColor(c, pre)) : c;
+    }
+    __device__ __forceinline__ static float gray(F3 c, int mode) { return mode == 0 ? c.r : (0.299f * c.r + 0.587f * c.g + 0.114f * c.b); }
+    __device__ __forceinline__ static float limit(float v, const Args&) { return clamp01(v); }
+    __device__ __forceinline__ static float edge(float gx, float gy) { return sqrtf(gx * gx + gy * gy); }
+    __device__ __forceinline__ static float edgeValue(float mag, const Args&) { return mag; }
+    __device__ __forceinline__ static void  write(const Image& im, int x, int y, F3 c, const Args&) { storeRaw(im, x, y, fromF(c, (P*)nullptr)); }
+};
+
+struct HdrPx
+{
+    using Args = HdrFilterArgs;
+    __device__ __forceinline__ static float f(unsigned short v) { return __half2float(__ushort_as_half(v)); }
+    __device__ __forceinline__ static unsigned short h(float v) { return __half_as_ushort(__float2half_rn(v)); }
+    __device__ __forceinline__ static F3 read(const Image& im, int x, int y, int w, int hh, int, const Args& a)
+    {
+        const ushort4 p = loadRaw<ushort4>(im, clampi(x, 0, w - 1), clampi(y, 0, hh - 1));
+        if (!a.srcLinear) return { f(p.x), f(p.y), f(p.z) };
+        const HdrRgb c = hdrGradeToScale({ f(p.x), f(p.y), f(p.z) }, a.grade);
+        return { c.r, c.g, c.b };
+    }
+    __device__ __forceinline__ static float gray(F3 c, int mode) { return mode == 0 ? c.r : hdrGradeLuma({ c.r, c.g, c.b }); }
+    __device__ __forceinline__ static float limit(float v, const Args& a) { return fminf(fmaxf(v, 0.0f), a.grade.top); }
+    __device__ __forceinline__ static float edge(float gx, float gy) { return sqrtf(gx * gx + gy * gy) * (1.0f / kHdrGradeStep); }
+    // 輪郭だけのとき: SDR で同じ値を出したのと同じ明るさに（白 = 203 nit）
+    __device__ __forceinline__ static float edgeValue(float mag, const Args& a) { return hdrToGrade(__powf(clamp01(mag), 2.2f), a.grade); }
+    __device__ __forceinline__ static void write(const Image& im, int x, int y, F3 c, const Args& a)
+    {
+        c = { limit(c.r, a), limit(c.g, a), limit(c.b, a) };
+        if (a.dstLinear) c = { hdrFromGrade(c.r, a.grade), hdrFromGrade(c.g, a.grade), hdrFromGrade(c.b, a.grade) };
+        storeRaw(im, x, y, make_ushort4(h(c.r), h(c.g), h(c.b), h(1.0f)));
+    }
+};
+
 // 補正だけのパス
 template <typename P>
 __device__ __forceinline__ void colorBody(const Image& src, const Image& dst, int w, int h, const ColorArgs& a)
@@ -61,16 +107,15 @@ __device__ __forceinline__ void colorBody(const Image& src, const Image& dst, in
 //   ブロック kTileBX×kTileBY スレッドで 32×32 画素を受け持つ（1 スレッドが縦に続く kTileRows 画素）。窓は周り R 画素を
 //   足した (32 + 2R)×(32 + 2R)。読むときに補正（pre）をかけて丸める。w には輝度（ソーベル用。grayMode < 0 なら 0）
 
-template <typename P, int TW, int TH>
+template <typename X, int TW, int TH>
 __device__ __forceinline__ void loadTile(float4 (&tile)[TH][TW], const Image& src, int x0, int y0, int w, int h,
-                                         int usePre, const ColorArgs& pre, int grayMode)
+                                         int usePre, const typename X::Args& pre, int grayMode)
 {
     const int tid = threadIdx.y * kTileBX + threadIdx.x;
     for (int i = tid; i < TW * TH; i += kTileBX * kTileBY) {
         const int lx = i % TW, ly = i / TW;
-        F3 c = loadClamped<P>(src, x0 + lx, y0 + ly, w, h);
-        if (usePre) c = quantize<P>(applyColor(c, pre));
-        const float gray = grayMode < 0 ? 0.0f : grayMode == 0 ? c.r : (0.299f * c.r + 0.587f * c.g + 0.114f * c.b);
+        const F3 c = X::read(src, x0 + lx, y0 + ly, w, h, usePre, pre);
+        const float gray = grayMode < 0 ? 0.0f : X::gray(c, grayMode);
         tile[ly][lx] = make_float4(c.r, c.g, c.b, gray);
     }
 }
@@ -80,9 +125,9 @@ __device__ __forceinline__ void loadTile(float4 (&tile)[TH][TW], const Image& sr
 //   以前は 1 画素ごとに (2R + 1)² 画素をメモリから読み直していて、9×9 では GL より遅かった（16K で 15 ms 対 9.5 ms → 今 3.3 ms）。
 //   足す順番はシェーダと同じ（係数の上の行から、行の中は左から）: 窓の行 r を上から読み、その行を使う出力 o へ
 //   j = r − o の行の係数で足す。o から見ると j の小さい順・i の小さい順になる
-template <typename P, int R>
+template <typename X, int R>
 __device__ __forceinline__ void convolveBody(const Image& src, const Image& dst, int w, int h, const ConvArgs& a,
-                                             int usePre, const ColorArgs& pre)
+                                             int usePre, const typename X::Args& pre)
 {
     constexpr int N  = 2 * R + 1;
     constexpr int TW = kTileBX + 2 * R;
@@ -94,7 +139,7 @@ __device__ __forceinline__ void convolveBody(const Image& src, const Image& dst,
     const int ox = blockIdx.x * kTileBX;                    // このブロックの出力の左上
     const int oy = blockIdx.y * kTileBY * kTileRows;
     for (int i = tid; i < N * N; i += kTileBX * kTileBY) k[i] = a.k[i];
-    loadTile<P>(tile, src, ox - R, oy - R, w, h, usePre, pre, -1);
+    loadTile<X>(tile, src, ox - R, oy - R, w, h, usePre, pre, -1);
     __syncthreads();
 
     const int x  = ox + tx;
@@ -126,23 +171,23 @@ __device__ __forceinline__ void convolveBody(const Image& src, const Image& dst,
         F3 out = acc[o];
         if (a.sharpen) {
             const float4 c = tile[t0 + o + R][tx + R];       // 元の画素（補正をまとめたときは補正後）
-            out.r = clamp01(c.x + a.amount * (c.x - out.r));
-            out.g = clamp01(c.y + a.amount * (c.y - out.g));
-            out.b = clamp01(c.z + a.amount * (c.z - out.b));
+            out.r = X::limit(c.x + a.amount * (c.x - out.r), pre);
+            out.g = X::limit(c.y + a.amount * (c.y - out.g), pre);
+            out.b = X::limit(c.z + a.amount * (c.z - out.b), pre);
         }
-        storeRaw(dst, x, y, fromF(out, (P*)nullptr));
+        X::write(dst, x, y, out, pre);
     }
 }
 
 // ---- sobel（窓は周り 1 画素。輝度は窓に置くときに求めておく）----
-template <typename P>
+template <typename X>
 __device__ __forceinline__ void sobelBody(const Image& src, const Image& dst, int w, int h, const SobelArgs& a,
-                                          int usePre, const ColorArgs& pre)
+                                          int usePre, const typename X::Args& pre)
 {
     constexpr int TW = kTileBX + 2, TH = kTileBY * kTileRows + 2;
     __shared__ float4 tile[TH][TW];
     const int ox = blockIdx.x * kTileBX, oy = blockIdx.y * kTileBY * kTileRows;
-    loadTile<P>(tile, src, ox - 1, oy - 1, w, h, usePre, pre, a.mode == 0 ? 0 : 1);
+    loadTile<X>(tile, src, ox - 1, oy - 1, w, h, usePre, pre, a.mode == 0 ? 0 : 1);
     __syncthreads();
 
     const int x = ox + threadIdx.x;
@@ -166,15 +211,18 @@ __device__ __forceinline__ void sobelBody(const Image& src, const Image& dst, in
         }
         const float4 cv = tile[t0 + o + 1][threadIdx.x + 1];
         const F3 center{cv.x, cv.y, cv.z};
-        const float mag = sqrtf(gx * gx + gy * gy);
-        F3 out{mag, mag, mag};
+        const float mag = X::edge(gx, gy);
+        F3 out;
         if (a.mode == 2) {
             // しきい値を超えた分に応じて色を濃くする（ちょうど超えたところは薄め）
             const float t = clamp01((mag - a.threshold) * 4.0f + 0.35f);
             out = center;
             if (mag > a.threshold) out = { mixf(center.r, a.color[0], t), mixf(center.g, a.color[1], t), mixf(center.b, a.color[2], t) };
+        } else {
+            const float v = X::edgeValue(mag, pre);
+            out = { v, v, v };
         }
-        storeRaw(dst, x, y, fromF(out, (P*)nullptr));
+        X::write(dst, x, y, out, pre);
     }
 }
 
@@ -203,25 +251,41 @@ extern "C" __global__ void proc_color_##SUF##_kernel(procgpu::Image src, procgpu
 extern "C" __global__ void __launch_bounds__(procgpu::kTileBX * procgpu::kTileBY)                                         \
 proc_convolve_r1_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre,    \
                                 procgpu::ColorArgs pre)                                                                   \
-{ procgpu::convolveBody<P, 1>(src, dst, w, h, a, usePre, pre); }                                                          \
+{ procgpu::convolveBody<procgpu::SdrPx<P>, 1>(src, dst, w, h, a, usePre, pre); }                                                          \
 extern "C" __global__ void __launch_bounds__(procgpu::kTileBX * procgpu::kTileBY)                                         \
 proc_convolve_r2_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre,    \
                                 procgpu::ColorArgs pre)                                                                   \
-{ procgpu::convolveBody<P, 2>(src, dst, w, h, a, usePre, pre); }                                                          \
+{ procgpu::convolveBody<procgpu::SdrPx<P>, 2>(src, dst, w, h, a, usePre, pre); }                                                          \
 extern "C" __global__ void __launch_bounds__(procgpu::kTileBX * procgpu::kTileBY)                                         \
 proc_convolve_r3_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre,    \
                                 procgpu::ColorArgs pre)                                                                   \
-{ procgpu::convolveBody<P, 3>(src, dst, w, h, a, usePre, pre); }                                                          \
+{ procgpu::convolveBody<procgpu::SdrPx<P>, 3>(src, dst, w, h, a, usePre, pre); }                                                          \
 extern "C" __global__ void __launch_bounds__(procgpu::kTileBX * procgpu::kTileBY)                                         \
 proc_convolve_r4_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre,    \
                                 procgpu::ColorArgs pre)                                                                   \
-{ procgpu::convolveBody<P, 4>(src, dst, w, h, a, usePre, pre); }                                                          \
+{ procgpu::convolveBody<procgpu::SdrPx<P>, 4>(src, dst, w, h, a, usePre, pre); }                                                          \
 extern "C" __global__ void __launch_bounds__(procgpu::kTileBX * procgpu::kTileBY)                                         \
 proc_sobel_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre,         \
                           procgpu::ColorArgs pre)                                                                         \
-{ procgpu::sobelBody<P>(src, dst, w, h, a, usePre, pre); }                                                                \
+{ procgpu::sobelBody<procgpu::SdrPx<P>>(src, dst, w, h, a, usePre, pre); }                                                                \
 extern "C" __global__ void proc_copy_##SUF##_kernel(procgpu::Image src, procgpu::Image dst, int w, int h)                 \
 { procgpu::copyBody<P>(src, dst, w, h); }
 
 PROC_FILTER_KERNELS(rgba8, uchar4)
 PROC_FILTER_KERNELS(rgba16, ushort4)
+
+// ---- HDR 素材（RGBA16F）の畳み込み・ソーベル ----
+#define PROC_FILTER_HDR_CONVOLVE(R)                                                                                         \
+extern "C" __global__ void __launch_bounds__(procgpu::kTileBX * procgpu::kTileBY)                                         \
+proc_convolve_r##R##_rgba16f_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a,            \
+                                    procgpu::HdrFilterArgs hdr)                                                           \
+{ procgpu::convolveBody<procgpu::HdrPx, R>(src, dst, w, h, a, 1, hdr); }
+
+PROC_FILTER_HDR_CONVOLVE(1)
+PROC_FILTER_HDR_CONVOLVE(2)
+PROC_FILTER_HDR_CONVOLVE(3)
+PROC_FILTER_HDR_CONVOLVE(4)
+
+extern "C" __global__ void __launch_bounds__(procgpu::kTileBX * procgpu::kTileBY)
+proc_sobel_rgba16f_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, procgpu::HdrFilterArgs hdr)
+{ procgpu::sobelBody<procgpu::HdrPx>(src, dst, w, h, a, 1, hdr); }

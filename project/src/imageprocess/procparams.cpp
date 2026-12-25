@@ -42,7 +42,7 @@ int hdrGradeScale(const AppSettings& a)
 //   足すもの  : 補正の目盛りは SDR の値より同じ量で大きく動く（PQ・ログとも約 1.5 倍）ので kAdd を掛ける
 HdrGradeArgs ProcParams::hdrGrade() const
 {
-    constexpr float kPow = 2.2f, kAdd = 0.67f, kStops = 4.0f;
+    constexpr float kPow = 2.2f, kAdd = kHdrGradeStep, kStops = 4.0f;
     HdrGradeArgs a = hdrGradeInit(hdrScale_);
     const float ev = toneOn ? std::exp2(brightness * kStops) : 1.0f;
     for (int i = 0; i < 3; ++i) {

@@ -103,7 +103,8 @@ public:
     //   カーネルは proc_filters.cu、パスの並び・バッファは cuda_imageprocess_filters.cpp
     // ==========================================================
     // src → dst へ処理パスを全部かける（ON のものが無ければ素通し）。積むだけで待たない
-    bool proc_run(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+    //   hdr: HDR 素材（どちらも RGBA16F のリニア）。流れは同じで、計算を補正の目盛りの上でする。フィルタが 1 つも ON でなければ proc_color_hdr を使う
+    bool proc_run(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, bool hdr,
                   const ProcParams& p, cudaStream_t stream);
     // SDR 素材の補正だけを、変換や書き出しのカーネルが読みながらかけるときの引数（トーンカーブの表を送り、デバイスの表を指す）
     bool proc_color_args(const ProcParams& p, procgpu::ColorArgs& out, cudaStream_t stream);
@@ -138,12 +139,14 @@ private:
                        const procgpu::ConvArgs& a, const procgpu::ColorArgs* pre, cudaStream_t stream);
     bool proc_sobel(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
                     const procgpu::SobelArgs& a, const procgpu::ColorArgs* pre, cudaStream_t stream);
+    bool proc_filter_hdr(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, const procgpu::ConvArgs* conv,
+                         const procgpu::SobelArgs* sobel, const procgpu::HdrFilterArgs& hdr, cudaStream_t stream);
     // src をそのまま dst へ写す（ON のパスが無いとき。ふつうは呼ぶ側が処理後を作らず処理前を使う）
     bool proc_copy(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, cudaStream_t stream);
 
     // ---- 処理パスの並びとバッファ（cuda_imageprocess_filters.cpp）----
     struct ProcBuf { void* ptr = nullptr; size_t pitch = 0; };
-    bool proc_into(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+    bool proc_into(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, bool hdr,
                    const ProcParams& p, cudaStream_t stream);
     bool proc_ensure_buf(int i, int w, int h, bool rgba16);
     bool proc_upload_curve(const ProcParams& p, cudaStream_t stream);

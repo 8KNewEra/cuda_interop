@@ -21,6 +21,9 @@ constexpr float kHdrGradeMid = 0.2140f;                       // コントラス
 
 constexpr float kHdrGradeHighSpan = 0.42f;                    // ハイライトが効き始めて（43 nit）から全部効くまで（約 460 nit）の幅。これより狭いと、下げたときに明暗が逆転する
 
+// 43 nit のあたりで、SDR の値の 1 に当たる目盛りの動き（足す量・輪郭の強さを SDR に合わせる）
+constexpr float kHdrGradeStep = 0.67f;
+
 struct HdrGradeArgs
 {
     int   scale;                        // HdrGradeScale
@@ -96,6 +99,13 @@ HDR_HD HdrRgb hdrGradeOps(HdrRgb c, const HdrGradeArgs& a)
     c = { l + (c.r - l) * a.saturation, l + (c.g - l) * a.saturation, l + (c.b - l) * a.saturation };
     if (a.curveOn && a.curve) c = { hdrGradeCurve(a, c.r, 0), hdrGradeCurve(a, c.g, 1), hdrGradeCurve(a, c.b, 2) };
     return c;
+}
+
+// 補正した値を、リニアへ戻さずに目盛りのまま返す（ぼかしなどは目盛りの上で計算する）
+HDR_HD HdrRgb hdrGradeToScale(HdrRgb c, const HdrGradeArgs& a)
+{
+    c = { hdrToGrade(c.r * a.gain[0], a), hdrToGrade(c.g * a.gain[1], a), hdrToGrade(c.b * a.gain[2], a) };
+    return a.gradeOn ? hdrGradeOps(c, a) : c;
 }
 
 HDR_HD HdrRgb hdrGrade(HdrRgb c, const HdrGradeArgs& a)

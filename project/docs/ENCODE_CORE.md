@@ -190,10 +190,10 @@ HDR 素材（PQ / HLG。`PLAN_HDR.md`）のときだけ、設定に「色」が�
 - NVENC の H.264 は 8bit だけなので選べない。H.264 を選んであったら HEVC に替え、SDR に戻したら元に戻す（`codecBeforeHdr_`）。
 - 式は `hdr_color.h` の `hdrFromLinear`（読み込みの `hdrToLinear` の逆）。原色が BT.2020 でない素材は読み込みで BT.2020 に直してあるので、出力はいつも BT.2020。
 - 明るさの情報（MaxCLL / MaxFALL・作ったモニター）は素材のものを引き継ぐ。無ければ書かない。範囲を切り出しても測り直さない。
-  補正（画像補正・色補正・トーンカーブ）をかけたときは MaxCLL / MaxFALL を書かない（`hdrGraded_`。測り終わるのが書き出しの後になる）。
+  画像処理をかけたときは MaxCLL / MaxFALL を書かない（`hdrGraded_`。測り終わるのが書き出しの後になる）。
   - 映像の中: `decoded_side_data` に入れると NVENC が書く（`set_color_tags`）。入れ物（mp4 / mov / mkv）: `coded_side_data`（`copy_light_info`）。タイルごとに同じものを書く。
 - 転送の圧縮・タイル分割・マルチ GPU は SDR の 10bit と同じ道（違うのは変換カーネルと印だけ）。
-- 引き継がないもの: HDR10+ と Dolby Vision のコマごとの情報（HDR10 / HLG の動画になる）。画像処理は補正だけ入る（`IMG_PROCESS_CORE.md` 5.5）。
+- 引き継がないもの: HDR10+ と Dolby Vision のコマごとの情報（HDR10 / HLG の動画になる）。画像処理は全部入る（`IMG_PROCESS_CORE.md` 5.5）。
 - 確かめ方: `tools/test_hdr/check_export.bat` に書き出した動画を落とす（色の印・明るさの情報・色見本の値を元の素材と比べる）。
   補正をかけたものは、かけた値を渡すと、同じ式で計算した期待値と比べる（`--grade`）。
 - 実機で確かめたこと（2026-12-26、RTX 5000 Ada。`tools/test_hdr` の素材）:

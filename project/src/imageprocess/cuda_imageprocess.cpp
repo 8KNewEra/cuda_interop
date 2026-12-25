@@ -52,6 +52,11 @@ extern "C"{
     __global__ void proc_convolve_r4_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, int usePre, procgpu::ColorArgs pre);
     __global__ void proc_sobel_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre, procgpu::ColorArgs pre);
     __global__ void proc_sobel_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, int usePre, procgpu::ColorArgs pre);
+    __global__ void proc_convolve_r1_rgba16f_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, procgpu::HdrFilterArgs hdr);
+    __global__ void proc_convolve_r2_rgba16f_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, procgpu::HdrFilterArgs hdr);
+    __global__ void proc_convolve_r3_rgba16f_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, procgpu::HdrFilterArgs hdr);
+    __global__ void proc_convolve_r4_rgba16f_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ConvArgs a, procgpu::HdrFilterArgs hdr);
+    __global__ void proc_sobel_rgba16f_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::SobelArgs a, procgpu::HdrFilterArgs hdr);
     __global__ void proc_copy_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h);
     __global__ void proc_copy_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h);
 
@@ -454,6 +459,23 @@ bool CUDA_ImageProcess::proc_sobel(const procgpu::Image& src, const procgpu::Ima
     const void* k = rgba16 ? (const void*)proc_sobel_rgba16_kernel : (const void*)proc_sobel_rgba8_kernel;
     return launch_check(cudaLaunchKernel(k, proc_tile_grid(w, h), dim3(procgpu::kTileBX, procgpu::kTileBY), args, 0, stream),
                         "proc_sobel");
+}
+
+// HDR 素材（RGBA16F）。conv / sobel のどちらか一方
+bool CUDA_ImageProcess::proc_filter_hdr(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, const procgpu::ConvArgs* conv,
+                                        const procgpu::SobelArgs* sobel, const procgpu::HdrFilterArgs& hdr, cudaStream_t stream)
+{
+    static const void* const kc[4] = { (const void*)proc_convolve_r1_rgba16f_kernel, (const void*)proc_convolve_r2_rgba16f_kernel,
+                                       (const void*)proc_convolve_r3_rgba16f_kernel, (const void*)proc_convolve_r4_rgba16f_kernel };
+    if (conv && (conv->radius < 1 || conv->radius > 4)) return false;   // proc_into が 1〜4 に収める
+    procgpu::Image in = src, out = dst;
+    procgpu::ConvArgs  ca = conv ? *conv : procgpu::ConvArgs{};
+    procgpu::SobelArgs sa = sobel ? *sobel : procgpu::SobelArgs{};
+    procgpu::HdrFilterArgs ha = hdr;
+    void* args[] = { &in, &out, &w, &h, conv ? (void*)&ca : (void*)&sa, &ha };
+    const void* k = conv ? kc[conv->radius - 1] : (const void*)proc_sobel_rgba16f_kernel;
+    return launch_check(cudaLaunchKernel(k, proc_tile_grid(w, h), dim3(procgpu::kTileBX, procgpu::kTileBY), args, 0, stream),
+                        conv ? "proc_convolve_rgba16f" : "proc_sobel_rgba16f");
 }
 
 bool CUDA_ImageProcess::proc_copy(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,

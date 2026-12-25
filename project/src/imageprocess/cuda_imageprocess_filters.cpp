@@ -9,6 +9,7 @@
 
 #include <QDebug>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 #include <vector>
@@ -40,6 +41,13 @@ procgpu::ConvArgs convArgs(const FilterTaps& t, bool gaussian, bool sharpen, flo
         for (int i = 0; i < 49; ++i) a.k[i] = gaussian ? kGaussian7[i] : 1.0f / 49.0f;
     }
     return a;
+}
+
+// HDR 素材のピーキングの色: 設定の色（SDR の値）→ 補正の目盛りの値。SDR と同じ色・明るさ（白 = 203 nit）に見える
+void hdrPeakColor(const float sdr[3], const HdrGradeArgs& g, float out[3])
+{
+    const HdrRgb c = hdrPrimTo2020({ std::pow(sdr[0], 2.2f), std::pow(sdr[1], 2.2f), std::pow(sdr[2], 2.2f) }, HDR_PRIM_BT709);
+    out[0] = hdrToGrade(c.r, g); out[1] = hdrToGrade(c.g, g); out[2] = hdrToGrade(c.b, g);
 }
 } // namespace
 
@@ -170,13 +178,13 @@ bool CUDA_ImageProcess::proc_color_args(const ProcParams& p, procgpu::ColorArgs&
     return true;
 }
 
-bool CUDA_ImageProcess::proc_run(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+bool CUDA_ImageProcess::proc_run(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, bool hdr,
                                  const ProcParams& p, cudaStream_t s)
 {
-    return proc_into(src, dst, w, h, rgba16, p, s);
+    return proc_into(src, dst, w, h, rgba16, hdr, p, s);
 }
 
-bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
+bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, bool hdr,
                                   const ProcParams& p, cudaStream_t s)
 {
     enum Pass { Color, Gaussian, Sobel, Averaging, Copy };
@@ -188,12 +196,13 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
     if (p.sobelOn)      passes[n++] = Sobel;
     if (p.averagingOn)  passes[n++] = Averaging;
     if (n == 0)         passes[n++] = Copy;
-
+    if (hdr && !p.gaussianOn && !p.sobelOn && !p.averagingOn) return false;   // 補正だけ・素通しは proc_color_hdr / 入力のまま
 
     // 補正（color）は 1 画素ごとの計算なので、次に畳み込み・ソーベルが続くときはそのパスが読むときにかける
     //   （補正だけのパスで全解像度を 1 回読んで書く分が要らない。丸めもパスの間と同じなので結果は同じ）
     procgpu::ColorArgs color;
-    if (!proc_color_args(p, color, s)) return false;
+    procgpu::HdrFilterArgs ha = {};
+    if (hdr ? !hdr_grade_args(p, ha.grade, s) : !proc_color_args(p, color, s)) return false;
     int first = 0;
     const procgpu::ColorArgs* pre = nullptr;
     if (n >= 2 && passes[0] == Color) {
@@ -215,24 +224,30 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
         const int k = i - first;
         const procgpu::Image out = (i == n - 1) ? dst : proc_buf_image(k % 2);
         const procgpu::ColorArgs* pi = (i == first) ? pre : nullptr;
+        ha.srcLinear = i == first;   // HDR: リニア ⇔ 目盛りは、最初に読むときと最後に書くときだけ（補正も最初に読むとき）
+        ha.dstLinear = i == n - 1;
+        auto convolve = [&](const procgpu::ConvArgs& a) {
+            return hdr ? proc_filter_hdr(in, out, w, h, &a, nullptr, ha, s) : proc_convolve(in, out, w, h, rgba16, a, pi, s);
+        };
         bool ok = false;
         switch (passes[i]) {
         case Color:
             ok = proc_color(in, out, w, h, rgba16, color, s);
             break;
         case Gaussian:
-            ok = proc_convolve(in, out, w, h, rgba16, convArgs(p.gaussian, true, p.gaussianMode == 1, p.sharpenAmount), pi, s);
+            ok = convolve(convArgs(p.gaussian, true, p.gaussianMode == 1, p.sharpenAmount));
             break;
         case Sobel: {
             procgpu::SobelArgs a{};
             a.mode = p.sobelMode;
             a.threshold = p.peakThreshold;
             for (int c = 0; c < 3; ++c) a.color[c] = p.peakColor[c];
-            ok = proc_sobel(in, out, w, h, rgba16, a, pi, s);
+            if (hdr) hdrPeakColor(p.peakColor, ha.grade, a.color);
+            ok = hdr ? proc_filter_hdr(in, out, w, h, nullptr, &a, ha, s) : proc_sobel(in, out, w, h, rgba16, a, pi, s);
             break;
         }
         case Averaging:
-            ok = proc_convolve(in, out, w, h, rgba16, convArgs(p.averaging, false, false, 0.0f), pi, s);
+            ok = convolve(convArgs(p.averaging, false, false, 0.0f));
             break;
         case Copy:
             ok = proc_copy(in, out, w, h, rgba16, s);

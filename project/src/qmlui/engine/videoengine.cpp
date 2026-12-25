@@ -617,15 +617,14 @@ static bool procFast()
 bool VideoEngine::gradesOnUpload()
 {
     updateProcParams();
-    if (!procParams_.colorPass()) return false;
+    if (!onlyColor()) return false;   // フィルタもあるときは、最初のフィルタが入力を読むときに補正をかける
     if (hdr_) return (!procFast() || encode_state == STATE_ENCODING) && CUDA_IMG_Proc->hdr_grade_args(procParams_, gradeArgs_, interop_stream);
-    return onlyColor() && CUDA_IMG_Proc->proc_color_args(procParams_, colorArgs_, interop_stream);
+    return CUDA_IMG_Proc->proc_color_args(procParams_, colorArgs_, interop_stream);
 }
 
 bool VideoEngine::onlyColor() const
 {
-    const ProcParams& p = procParams_;
-    return p.colorPass() && !p.gaussianOn && !p.sobelOn && !p.averagingOn;
+    return procParams_.colorPass() && !procParams_.filterPass();
 }
 
 bool VideoEngine::wantsInput() const
@@ -788,7 +787,7 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
     if (encode_state == STATE_ENCODING) {
         // 処理をかけられなかったコマを処理前のまま書き出さない（ファイルの中で処理あり・なしが混ざる）
         if (!procOk) {
-            const bool lack = !(hdr_ ? sdrShortage_ : CUDA_IMG_Proc->proc_vram_shortage()).isEmpty();
+            const bool lack = !sdrShortage_.isEmpty() || ((!hdr_ || procParams_.filterPass()) && !CUDA_IMG_Proc->proc_vram_shortage().isEmpty());
             abortEncode("画像処理", lack ? cudaErrorMemoryAllocation : cudaErrorUnknown);
             return;
         }
@@ -882,9 +881,10 @@ bool VideoEngine::process()
     if (std::exchange(uploadGraded_, false)) {   // 変換しながら補正した
         procIsInput_ = gradeLazy_ = sdrReady_ = false;
         procShortNotified_ = false;
-        return true;
+        sdrShortage_.clear();
+        return encodeSdrReady();
     }
-    if (hdr_) {   // HDR 素材: 補正だけ（RGBA16F のまま。ガウシアン・ソーベル・平均化はまだ。docs/PLAN_HDR.md）
+    if (hdr_ && !procParams_.filterPass()) {   // HDR 素材で補正だけ・何もなし（フィルタがあれば下の SDR と同じ流れ）
         procShortNotified_ = false;
         const bool on = procParams_.colorPass();
         bool ok = true;
@@ -902,16 +902,17 @@ bool VideoEngine::process()
         }
         sdrReady_ = false;
         // SDR での書き出しのコマはここで SDR の画像も作る（画像保存は doScreenshot が作る）
-        return ok && (encode_state == STATE_ENCODING && !encodingKeepsHdr() ? ensureSdr() : true);
+        return ok && encodeSdrReady();
     }
     bool ok = true;
+    sdrShortage_.clear();
     if (CUDA_ImageProcess::proc_is_identity(procParams_)) {
         procIsInput_ = true;
         procShortNotified_ = false;
     } else {
-        procIsInput_ = false;
+        procIsInput_ = gradeLazy_ = sdrReady_ = false;
         perf_.filterCudaBegin(interop_stream);
-        ok = CUDA_IMG_Proc->proc_run(frames_.in().image(), frames_.proc().image(), width_, height_, rgba16_, procParams_,
+        ok = CUDA_IMG_Proc->proc_run(frames_.in().image(), frames_.proc().image(), width_, height_, rgba16_, hdr_, procParams_,
                                      interop_stream);
         perf_.filterCudaEnd(interop_stream);
         if (!ok) {
@@ -932,8 +933,11 @@ bool VideoEngine::process()
             procShortNotified_ = false;
         }
     }
-    return ok;
+    return ok && encodeSdrReady();
 }
+
+// HDR 素材を SDR で書き出すコマは、SDR の画像もここで作る
+bool VideoEngine::encodeSdrReady() { return !hdr_ || encode_state != STATE_ENCODING || encodingKeepsHdr() || ensureSdr(); }
 
 // 一時停止中の再描画（PlayerController::decode_view）。デコーダは止まっている間も、同じコマを再生の刻みごとに送り直してくる
 //   （受け渡しのハンドシェイクを回すため。decode_thread::processFrame）。以前はそのたびに描き直していて、一時停止中も
@@ -1164,7 +1168,8 @@ void VideoEngine::encode_mode(int flag)
     try {
         // 全解像度の処理後の形式（10bit 経路は RGBA16、上の行が 0 行目）。10bit（P010）・HDR のままで出すかは save_encode が設定から決める
         const AppSettings& g = g_AppSettings;
-        save_encoder = new save_encode(height_, width_, rgba16_, hdr_, g.colorEnabled || g.rgbEnabled || g.curveEnabled, turn_);
+        save_encoder = new save_encode(height_, width_, rgba16_, hdr_, g.colorEnabled || g.rgbEnabled || g.curveEnabled
+                                           || g.gaussianfilterEnabled || g.sobelfilterEnabled || g.averagingfilterEnabled, turn_);
         // 見積もり（[encode] VRAM）と比べる実際の使用量
         qInfo().noquote() << "[mem] エンコードの準備の後:" << gpuMemoryText();
         return;
