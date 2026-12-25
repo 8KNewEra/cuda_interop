@@ -317,7 +317,7 @@ private:
     void shotWithAlpha(const VideoFrame& Frame, const SplitSurf& surf);
     void updateProcParams();              // 処理パスの値を今の設定に合わせる
 
-    //   HDR 素材で gradesOnUpload なら、補正をかけた処理後まで書く
+    //   gradesOnUpload なら、補正をかけた処理後まで書く
     bool nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& surf);   // NVDEC のタイル（8bit / 10bit）
     bool cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& surf, bool keepAlpha = false);   // keepAlpha: 背景と重ねない（保存用）
 
@@ -462,20 +462,23 @@ private:
     void trimSdr();                                     // もう使わない SDR の画像を放す（待たない）
     // 保存・SDR の書き出しが読む画像（ensureSdr の後で）
     const FrameStore::Plane& sdrPlane() const { return hdr_ ? frames_.sdr() : procPlane(); }
-    // HDR 素材の補正のかけ方（docs/IMG_PROCESS_CORE.md 5.5）
-    //   品質（既定）: 全画素にかけた処理後を作る。変換しながらかけ（uploadGraded_）、補正前（入力）は画面に出すのに要る所だけ一緒に書く（area_）。
+    // 補正（画像補正・色補正・トーンカーブ）のかけ方。SDR / HDR 共通（docs/IMG_PROCESS_CORE.md 5.6）
+    //   再生・一時停止・書き出しとも、変換しながらかけて処理後を作り（uploadGraded_）、補正前（入力）は画面に出すのに要る所だけ一緒に書く（area_）。
     //     一時停止中の描き直しは、変換から（補正前も全部書いて）やり直す（止まっている間、コマの YUV は残っている）
-    //   速さ（CUDA_VIEWER_PROC=fast）と書き出し: 処理後を作らず、入力を読むカーネル（表示・ヒストグラム・書き出し・SDR への圧縮）と
-    //     スポイトが読むときにかける（gradeLazy_）
-    bool inValid_ = false;                              // 入力に今のコマの補正前が全部入っている（SDR 素材ではいつも true）
+    //     書き出しでは補正前を書かない。書き出しの変換は処理後を読むだけ
+    //   ぼかし・輪郭・平均化と一緒のとき、変換と一緒にかけられないコマ（CPU デコード）は、入力 → 処理後の処理パスでかける
+    //   gradeLazy_: HDR 素材で CUDA_VIEWER_PROC=fast のときの表示だけ。処理後を作らず、読んだ分だけかける（比べる用）
+    bool inValid_ = false;                              // 入力に今のコマの補正前が全部入っている
     bool keepAllInput_ = false;                         // 次の upload は補正前も全部書く（一時停止中の描き直し）
-    HdrWriteArea area_;                                 // 今のコマで書いた所（inValid_ でないとき）
+    bool uploadGraded_ = false;                         // 今の upload が、変換と一緒に処理後まで書いた
+    WriteArea area_;                                    // 今のコマで書いた所（inValid_ でないとき）
     int  areaCompareDir_ = -1;                          // 比較表示のために補正前を書いたときの向きと境目（-1 = 書いていない）
     float areaComparePos_ = 0;
-    HdrWriteArea writeArea();                           // 今の表示ツールに要る所（areaCompare* も決める）
-    bool uploadGraded_ = false;                         // 今の upload が、変換と一緒に処理後まで書いた
-    bool gradesOnUpload();                              // 今のコマを変換しながら補正するか（するなら gradeArgs_ を作る）
+    WriteArea writeArea();                              // 今の表示ツールに要る所（areaCompare* も決める）
+    bool gradesOnUpload();                              // 今のコマを変換しながら補正するか（するなら gradeArgs_ / colorArgs_ を作る）
+    bool onlyColor() const;                             // 処理パスは補正だけ
     bool wantsInput() const;                            // 補正前を読む機能（比較・スポイト・タイル境界）が ON か
+    procgpu::ColorArgs colorArgs_ = {};                 // SDR 素材の補正の値（curve はデバイスの表）
     bool gradeLazy_ = false;
     HdrGradeArgs gradeArgs_ = {};                       // そのときカーネルへ渡す値（curve はデバイスの表）
     const HdrGradeArgs* grade() const { return gradeLazy_ ? &gradeArgs_ : nullptr; }

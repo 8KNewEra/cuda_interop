@@ -207,7 +207,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 | `CUDA_VIEWER_FRAMES=d3duav` / `cuda` | 全解像度の画像の置き場（`IMG_PROCESS_CORE.md` 3.2） |
 | `CUDA_VIEWER_VIEW_TAPS=1..4` | 縮小表示の読みの数（`IMG_PROCESS_CORE.md` 8） |
 | `CUDA_VIEWER_HDR_GRADE=pq / log` | HDR 素材の補正の目盛りを替える（比べる用。`IMG_PROCESS_CORE.md` 5.5） |
-| `CUDA_VIEWER_PROC=fast` | HDR 素材の補正を、全画素ではなく表示で読む分だけにかける（比べる用。`IMG_PROCESS_CORE.md` 5.5） |
+| `CUDA_VIEWER_PROC=fast` | HDR 素材の補正を、全画素ではなく表示で読む分だけにかける（比べる用。`IMG_PROCESS_CORE.md` 5.6） |
 | `CUDA_VIEWER_HDR=0` | PQ / HLG を HDR として扱わない（`PLAN_HDR.md` 4） |
 | `CUDA_VIEWER_NVDEC_EXT=0` | 4:4:4・4:2:2 などを NVDEC で試さない（`DECODE_CORE.md` 3.1） |
 | `CUDA_VIEWER_SEQ_GPU=0` / `_SEQ_SPLIT=0` / `_SEQ_GPU_WORKERS=n` | 連番: gpuimg を使わない / PNG を 1 段で / 作業スレッドの上限（`DECODE_CORE.md` 4.6.9） |
@@ -229,7 +229,8 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 
 | 日付 | したこと | 詳しくは |
 |---|---|---|
-| 12-26 | HDR 素材の補正（画像補正・色補正・トーンカーブ）。実機は未確認 | `IMG_PROCESS_CORE.md` 5.5 |
+| 12-26 | 補正を YUV → RGB の変換とまとめる（SDR / HDR、再生・書き出し共通。式は変えない）。再生の速さと書き出しの色は実機で確認 | `IMG_PROCESS_CORE.md` 5.6 |
+| 12-26 | HDR 素材の補正（画像補正・色補正・トーンカーブ）。補正を ON にして 16K 60fps（実機） | `IMG_PROCESS_CORE.md` 5.5・5.6 |
 | 12-26 | HDR のままの書き出し（PQ / HLG、HEVC・AV1 の 10bit）、素材の原色を読む。実機で確認 | `ENCODE_CORE.md` 4.1.1 |
 | 12-25 | HDR モニターへの出力（3 つの表示モード）。実機で確認、16K 60fps でも SDR と同じ速さ | `RENDER_CORE.md` 1.5 |
 | 12-24 | HDR の動画（PQ / HLG）を RGBA16F で読み、SDR に圧縮して表示・保存・書き出し | `PLAN_HDR.md` |

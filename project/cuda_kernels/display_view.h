@@ -61,7 +61,7 @@ struct ViewArgs
 
     // ---- HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う。式は hdr_color.h）----
     float hdrPeak = 1.0f;               // 処理後の最大の明るさ ÷ 203 nit（補正していなければ素材のもの）
-    int   gradeOn = 0;                  // proc は補正前（入力）。読むたびに grade をかける（全解像度の処理後を作らない: IMG_PROCESS_CORE.md 5.5）
+    int   gradeOn = 0;                  // proc は補正前（入力）。読むたびに grade をかける（全解像度の処理後を作らない: IMG_PROCESS_CORE.md 5.6）
     HdrGradeArgs grade = {};
     float hdrPeakOrig = 1.0f;           // 処理前（素材）の最大の明るさ ÷ 203 nit
     float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す

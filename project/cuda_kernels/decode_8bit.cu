@@ -15,6 +15,8 @@
 #include <cuda_runtime.h>
 #include <surface_indirect_functions.h>
 #include "decode_rows.cuh"
+#include "proc_color.cuh"
+#include "write_area.h"
 #include "split_image.h"
 #include "yuv_matrix.h"
 
@@ -81,6 +83,29 @@ __global__ void decode_rows_nv12_to_rgba8_kernel(
     YuvCoef c)
 {
     decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8{ out, c });
+}
+
+// 変換しながら補正をかけて out（処理後）へ。補正前が要る所は in にも書く（write_area.h。docs/IMG_PROCESS_CORE.md 5.6）
+namespace {
+struct WriteRgba8Color {
+    SplitSurf in, out;
+    WriteArea area;
+    YuvCoef   c;
+    procgpu::ColorArgs color;
+    __device__ void operator()(int Y, int U, int V, int x, int y) const
+    {
+        const uchar4 px = yuv8_to_rgba_8bit(Y, U, V, c);
+        if (writesInput(area, x, y))  in.write(px, x, y);
+        if (writesOutput(area, x, y)) out.write(procgpu::correctPx(px, color), x, y);
+    }
+};
+}
+
+extern "C"
+__global__ void decode_rows_nv12_to_rgba8_color_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
+                                                       YuvCoef c, procgpu::ColorArgs color)
+{
+    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8Color{ in, out, area, c, color });
 }
 
 // ==============================================================

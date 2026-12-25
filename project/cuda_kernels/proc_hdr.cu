@@ -2,7 +2,7 @@
 // HDR 素材の処理パス（入力も出力も RGBA16F、BT.2020 のリニア）。SDR 素材の処理パスは proc_filters.cu
 //   proc_color_rgba16f_kernel: 画像補正・色補正・トーンカーブ。式は hdr_grade.h
 //   起動口は CUDA_ImageProcess::proc_color_hdr
-//   変換と一緒に補正できないコマ（CPU デコード、一時停止中に補正前から描き直すとき）に使う（docs/IMG_PROCESS_CORE.md 5.5）
+//   変換と一緒に補正できないコマ（CPU デコード、一時停止中に補正前から描き直すとき）に使う（docs/IMG_PROCESS_CORE.md 5.6）
 // ==============================================================
 #include <cuda_runtime.h>
 #include <surface_indirect_functions.h>

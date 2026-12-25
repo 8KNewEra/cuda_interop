@@ -29,6 +29,8 @@ extern "C"{
     __global__ void decode_rows_nv12_to_rgba8_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c);   // decode_8bit.cu
     __global__ void nv12_tiles_to_rgba8_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c);    // decode_8bit.cu
     __global__ void rgba16_to_rgba8_tex_kernel(SplitTex In, uint8_t* out, size_t pitch, int width, int height, int dither, int keepAlpha);
+    __global__ void decode_rows_nv12_to_rgba8_color_kernel (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color);
+    __global__ void decode_rows_p010_to_rgba16_color_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color);
     __global__ void encode_rows_rgba16_to_nv12_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int dither);
     __global__ void encode_rows_rgba16_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH);
     // ---- encode_8bit.cu: RGBA8 の画像 → NV12（エンコード入力。行ごとの本線）----
@@ -61,10 +63,9 @@ extern "C"{
     // ---- HDR 素材（RGBA16F）: decode_cpu.cu / decode_10bit.cu / hdr_sdr.cu ----
     __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs);
     __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src);
-    __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, HdrWriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade);
+    __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade);
     __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src);
     __global__ void encode_rows_rgba16f_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc);   // encode_10bit.cu
-    __global__ void encode_rows_rgba16f_graded_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc, HdrGradeArgs grade);
     __global__ void proc_color_rgba16f_kernel(SplitTex in, SplitSurf out, int width, int height, HdrGradeArgs a);   // proc_hdr.cu
     __global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, int gradeOn, HdrGradeArgs grade);   // histogram_10bit.cu
     __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak, int gradeOn, HdrGradeArgs grade);
@@ -144,10 +145,10 @@ bool CUDA_ImageProcess::decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& t
     return launch_check(err, "decode_rows_p010_to_rgba16f_kernel");
 }
 
-bool CUDA_ImageProcess::decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const HdrWriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+bool CUDA_ImageProcess::decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
                                                       HdrSource hs, const HdrGradeArgs& grade, cudaStream_t stream)
 {
-    HdrWriteArea ar = area;
+    WriteArea ar = area;
     P010Tiles t = tiles;
     YuvCoef cc = c;
     HdrGradeArgs g = grade;
@@ -310,6 +311,21 @@ static bool launch_encode_rows(const void* kernel, const char* name, void** args
     return launch_check(cudaLaunchKernel(kernel, grid, block, args, 0, stream), name);
 }
 
+// NVDEC のタイル → 変換しながら SDR の補正（行ごと。decode_8bit.cu / decode_10bit.cu）
+bool CUDA_ImageProcess::decode_rows_color(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+                                          bool rgba16, const procgpu::ColorArgs& color, cudaStream_t stream)
+{
+    WriteArea ar = area;
+    P010Tiles t = tiles;
+    YuvCoef cc = c;
+    procgpu::ColorArgs ca = color;
+    void* args[] = { &in, &out, &ar, &t, &outW, &outH, &cc, &ca };
+    dim3 block(256);
+    dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
+    const void* k = rgba16 ? (const void*)decode_rows_p010_to_rgba16_color_kernel : (const void*)decode_rows_nv12_to_rgba8_color_kernel;
+    return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), "decode_rows_color");
+}
+
 bool CUDA_ImageProcess::encode_rows_rgba8_to_nv12(SplitTex in, const NV12Tiles& tiles,
                                                   int srcW, int srcH, cudaStream_t stream)
 {
@@ -336,14 +352,9 @@ bool CUDA_ImageProcess::encode_rows_rgba16_to_p010(SplitTex in, const NV12Tiles&
 }
 
 bool CUDA_ImageProcess::encode_rows_rgba16f_to_p010(SplitTex in, const NV12Tiles& tiles,
-                                                    int srcW, int srcH, int trc, const HdrGradeArgs* grade, cudaStream_t stream)
+                                                    int srcW, int srcH, int trc, cudaStream_t stream)
 {
     NV12Tiles t = tiles;
-    if (grade) {
-        HdrGradeArgs g = *grade;
-        void* args[] = { &in, &t, &srcW, &srcH, &trc, &g };
-        return launch_encode_rows((const void*)encode_rows_rgba16f_graded_to_p010_kernel, "encode_rows_rgba16f_graded_to_p010_kernel", args, t, stream);
-    }
     void* args[] = { &in, &t, &srcW, &srcH, &trc };
     return launch_encode_rows((const void*)encode_rows_rgba16f_to_p010_kernel, "encode_rows_rgba16f_to_p010_kernel", args, t, stream);
 }
@@ -459,6 +470,7 @@ bool CUDA_ImageProcess::hdr_grade_args(const ProcParams& p, HdrGradeArgs& out, c
     if (!proc_upload_curve(p, stream)) return false;
     out = p.hdrGrade();
     out.curve = procCurve_;   // デバイスの表（p のものはホスト）
+    proc_upload_gain(out, stream);
     return true;
 }
 

@@ -169,8 +169,8 @@ bool VideoEngine::renderDisplay()
 
     // 表示ツール（長さは元画像の画素。以前の表示専用パスと同じ値）
     const AppSettings& g = g_AppSettings;
-    // HDR 素材で補正前を一部しか書いていないコマ: 書いたときの境目・道具で出す（変えた分は次のコマから）
-    const bool partial = hdr_ && !inValid_;
+    // 補正前を一部しか書いていないコマ: 書いたときの境目・道具で出す（変えた分は次のコマから）
+    const bool partial = !inValid_;
     a.compareOn    = (partial ? areaCompareDir_ >= 0 : g.compareEnabled) ? 1 : 0;
     a.compareDir   = partial ? std::max(areaCompareDir_, 0) : std::clamp(g.compare_dir, 0, 1);
     a.comparePos   = partial ? areaComparePos_ : std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;

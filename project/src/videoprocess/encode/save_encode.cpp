@@ -765,7 +765,7 @@ void save_encode::initialized_ffmpeg_hardware_context(int i)
 
 //エンコード
 void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
-                         cudaEvent_t inputReady, cudaEvent_t* convertDone, const HdrGradeArgs* grade)
+                         cudaEvent_t inputReady, cudaEvent_t* convertDone)
 {
     if (!Frame.audio_pcm.isEmpty() && audio_on_)
     {
@@ -785,12 +785,12 @@ void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
         audioCV.notify_one();
     }
 
-    encode_video(Frame, srcTex, inputReady, convertDone, grade);
+    encode_video(Frame, srcTex, inputReady, convertDone);
 }
 
 //映像エンコード（メインスレッド側 = 変換と発行のみ。CPUはブロックしない）
 void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
-                               cudaEvent_t inputReady, cudaEvent_t* convertDone, const HdrGradeArgs* grade)
+                               cudaEvent_t inputReady, cudaEvent_t* convertDone)
 {
     if (convertDone) *convertDone = nullptr;
 
@@ -847,7 +847,7 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
         const NV12Tiles t = encodeRowsTiles(slot);
         bool ok;
         if (hdrOut)
-            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.hdr_trc, grade, st);
+            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.hdr_trc, st);
         else if (!srcRgba16)
             ok = CUDA_IMG_Proc->encode_rows_rgba8_to_nv12(srcTex, t, texW_, texH_, st);
         else if (out10)

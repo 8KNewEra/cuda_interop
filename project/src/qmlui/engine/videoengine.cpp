@@ -566,6 +566,14 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
         }
         return CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, !aligned, interop_stream);
     }
+    if (aligned && gradesOnUpload()) {
+        area_ = writeArea();
+        uploadGraded_ = CUDA_IMG_Proc->decode_rows_color(surf, frames_.proc().surf, area_, t, width_, height_, c, rgba16_, colorArgs_, interop_stream);
+        if (uploadGraded_) {
+            inValid_ = area_.inAll != 0;
+            return true;
+        }
+    }
     if (aligned)
         return rgba16_ ? CUDA_IMG_Proc->decode_rows_p010_to_rgba16(surf, t, width_, height_, c, interop_stream)
                        : CUDA_IMG_Proc->decode_rows_nv12_to_rgba8 (surf, t, width_, height_, c, interop_stream);
@@ -608,9 +616,16 @@ static bool procFast()
 
 bool VideoEngine::gradesOnUpload()
 {
-    if (!hdr_ || procFast() || encode_state != STATE_NOT_ENCODE) return false;
     updateProcParams();
-    return procParams_.colorPass() && CUDA_IMG_Proc->hdr_grade_args(procParams_, gradeArgs_, interop_stream);
+    if (!procParams_.colorPass()) return false;
+    if (hdr_) return (!procFast() || encode_state == STATE_ENCODING) && CUDA_IMG_Proc->hdr_grade_args(procParams_, gradeArgs_, interop_stream);
+    return onlyColor() && CUDA_IMG_Proc->proc_color_args(procParams_, colorArgs_, interop_stream);
+}
+
+bool VideoEngine::onlyColor() const
+{
+    const ProcParams& p = procParams_;
+    return p.colorPass() && !p.gaussianOn && !p.sobelOn && !p.averagingOn;
 }
 
 bool VideoEngine::wantsInput() const
@@ -619,12 +634,12 @@ bool VideoEngine::wantsInput() const
     return g.compareEnabled || g.eyedropperEnabled || (g.seamEnabled && g.seam_highlight);
 }
 
-HdrWriteArea VideoEngine::writeArea()
+WriteArea VideoEngine::writeArea()
 {
-    HdrWriteArea a;
+    WriteArea a;
     areaCompareDir_ = -1;
     a.inAll = std::exchange(keepAllInput_, false) ? 1 : 0;
-    if (a.inAll) return a;
+    if (a.inAll || encode_state == STATE_ENCODING) return a;   // 書き出し: 画面には出さないので、補正後だけ
     const AppSettings& g = g_AppSettings;
     if (g.compareEnabled) {
         // 境目より前が補正前、後ろが補正後。縮小で読む分（出力 1 画素 ＋ 補間）の余裕を両側に取る
@@ -864,14 +879,17 @@ void VideoEngine::updateProcParams()
 // 処理パス: 全解像度の入力 → 処理後。ON のパスが無ければ処理後を作らず入力をそのまま使う（procIsInput_）
 bool VideoEngine::process()
 {
+    if (std::exchange(uploadGraded_, false)) {   // 変換しながら補正した
+        procIsInput_ = gradeLazy_ = sdrReady_ = false;
+        procShortNotified_ = false;
+        return true;
+    }
     if (hdr_) {   // HDR 素材: 補正だけ（RGBA16F のまま。ガウシアン・ソーベル・平均化はまだ。docs/PLAN_HDR.md）
         procShortNotified_ = false;
         const bool on = procParams_.colorPass();
         bool ok = true;
         gradeLazy_ = false;
-        if (std::exchange(uploadGraded_, false)) {
-            procIsInput_ = false;            // 変換しながらかけた
-        } else if (on && !procFast() && encode_state != STATE_ENCODING) {
+        if (on && (!procFast() || encode_state == STATE_ENCODING)) {
             // 変換と一緒にかけられなかった（CPU デコード）・補正前から描き直す（一時停止中）
             perf_.filterCudaBegin(interop_stream);
             ok = CUDA_IMG_Proc->proc_color_hdr(frames_.in().tex, frames_.proc().surf, width_, height_, procParams_, interop_stream);
@@ -880,7 +898,7 @@ bool VideoEngine::process()
         } else {
             procIsInput_ = true;
             ok = !on || CUDA_IMG_Proc->hdr_grade_args(procParams_, gradeArgs_, interop_stream);
-            gradeLazy_ = on && ok;           // だめなら同上（書き出し中なら中断する）
+            gradeLazy_ = on && ok;           // だめなら同上
         }
         sdrReady_ = false;
         // SDR での書き出しのコマはここで SDR の画像も作る（画像保存は doScreenshot が作る）
@@ -934,14 +952,15 @@ void VideoEngine::rerender(const VideoFrame& Frame)
         upload(Frame);
         return;
     }
-    // 補正前を全部は残していないコマ（変換しながら補正した）: 描き直しは、補正前も全部書く形で変換からやり直す（次からは補正前から描き直せる）。デコーダは止まっている間、同じコマの YUV を
-    //   残したまま送ってくる（詰めたタイルの解凍前のデータも残っている）
-    if (hdr_ && !inValid_ && encode_state == STATE_NOT_ENCODE && (rerenderNeeded(Frame) || wantsInput())) {
+    // 補正前を全部は残していないコマ（変換しながら補正した）: 描き直しは、補正前も全部書く形で変換からやり直す
+    //   （次からは補正前から描き直せる）。デコーダは止まっている間、同じコマの YUV を残したまま送ってくる（詰めたタイルの解凍前のデータも残っている）
+    if (!inValid_ && encode_state == STATE_NOT_ENCODE && (rerenderNeeded(Frame) || wantsInput())) {
         keepAllInput_ = true;
         upload(Frame);
         keepAllInput_ = false;
         return;
     }
+    uploadGraded_ = false;   // 前の upload が描けなかったとき（裏の組が空いていない）の残り
     if (!rerenderNeeded(Frame)) {
         if (pickX_ >= 0) pickIssue(Frame.FrameNo);
         return;
@@ -1081,7 +1100,7 @@ void VideoEngine::pickIssue(int frameNo)
     if (pickPending_ || x < 0 || y < 0 || x >= disp.width() || y >= disp.height() || !frames_.valid()) return;
     int sx, sy;                              // 画面の位置 → デコードしたままの画像の画素
     turnToSourcePixel(turn_, width_, height_, x, y, sx, sy);
-    if (hdr_ && !inValid_ && (area_.pickX != sx || area_.pickY != sy)) return;   // この画素の補正前を書いていない（次のコマから）
+    if (!inValid_ && (area_.pickX != sx || area_.pickY != sy)) return;   // この画素の補正前を書いていない（次のコマから）
 
     if (!h_pick_) {
         if (!CUDA_OK(cudaHostAlloc((void**)&h_pick_, 16, cudaHostAllocDefault))) { h_pick_ = nullptr; return; }
@@ -1185,9 +1204,8 @@ void VideoEngine::encodeFrame(const VideoFrame& Frame)
         // 書かない（番号も数えない）
     } else if (!wrapped && save_encoder != nullptr && !save_encoder->failed() && encode_FrameCount <= (MaxFrame - MinFrame)) {
         // 途中で失敗（ディスクの空き不足・エンコーダのエラー等）していたら、下の else で終える
-        // HDR のままなら RGBA16F の画像を（補正は変換のカーネルが読むときにかける）、HDR 素材を SDR にするなら SDR の画像を渡す
-        save_encoder->encode(Frame, (save_encoder->hdrOut ? procPlane() : sdrPlane()).tex, encode_ready_event, &convertDone,
-                             save_encoder->hdrOut ? grade() : nullptr);
+        // HDR のままなら処理後（RGBA16F）を、HDR 素材を SDR にするなら SDR の画像を渡す
+        save_encoder->encode(Frame, (save_encoder->hdrOut ? procPlane() : sdrPlane()).tex, encode_ready_event, &convertDone);
         encode_FrameCount++;
         lastEncodedNo_ = Frame.FrameNo;
     } else {

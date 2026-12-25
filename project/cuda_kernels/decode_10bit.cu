@@ -25,6 +25,8 @@
 #include "split_image.h"
 #include "yuv_matrix.h"
 #include "hdr_grade.h"
+#include "proc_color.cuh"
+#include "write_area.h"
 #include <cuda_fp16.h>
 
 // 0..1 → RGBA16 の 1 チャンネル（四捨五入）
@@ -34,11 +36,8 @@ __device__ __forceinline__ unsigned short to_u16(float v)
     return (unsigned short)(v * 65535.0f + 0.5f);
 }
 
-__device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y, float R, float G, float B)
-{
-    ushort4 px = make_ushort4(to_u16(R), to_u16(G), to_u16(B), 65535);
-    out.write(px, x, y);
-}
+__device__ __forceinline__ ushort4 rgba16_px(float R, float G, float B) { return make_ushort4(to_u16(R), to_u16(G), to_u16(B), 65535); }
+__device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y, float R, float G, float B) { out.write(rgba16_px(R, G, B), x, y); }
 
 // HDR: 信号（R'G'B'）→ BT.2020 のリニアにして RGBA16F へ
 __device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, HdrSource src)
@@ -117,6 +116,31 @@ __global__ void decode_rows_p010_to_rgba16_kernel(
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16{ out, c });
 }
 
+// 変換しながら補正をかけて out（処理後）へ。8bit の decode_rows_nv12_to_rgba8_color_kernel と対
+namespace {
+struct WriteRgba16Color {
+    SplitSurf in, out;
+    WriteArea area;
+    YuvCoef   c;
+    procgpu::ColorArgs color;
+    __device__ void operator()(int Y, int U, int V, int x, int y) const
+    {
+        float R, G, B;
+        yuv10_to_rgb(Y, U, V, c, R, G, B);
+        const ushort4 px = rgba16_px(R, G, B);
+        if (writesInput(area, x, y))  in.write(px, x, y);
+        if (writesOutput(area, x, y)) out.write(procgpu::correctPx(px, color), x, y);
+    }
+};
+}
+
+extern "C"
+__global__ void decode_rows_p010_to_rgba16_color_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
+                                                        YuvCoef c, procgpu::ColorArgs color)
+{
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16Color{ in, out, area, c, color });
+}
+
 // ##############################################################
 // HDR 素材（PQ / HLG）: NVDEC の P010 タイル → RGBA16F。上の 2 本と読み方は同じで、書く値だけ違う
 // ##############################################################
@@ -140,12 +164,12 @@ __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, i
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src });
 }
 
-// 変換しながら補正（hdr_grade.h）をかけて out へ。補正前が要る所は in にも書く（どこを書くかは HdrWriteArea）。
-//   補正前を書いてから読み直して補正するより、16K で約 1〜2 GB の読み書きが減る（docs/IMG_PROCESS_CORE.md 5.5）
+// 変換しながら補正（hdr_grade.h）をかけて out へ。補正前が要る所は in にも書く（どこを書くかは WriteArea）。
+//   補正前を書いてから読み直して補正するより、16K で約 1〜2 GB の読み書きが減る（docs/IMG_PROCESS_CORE.md 5.6）
 namespace {
 struct WriteRgba16fGraded {
     SplitSurf    in, out;
-    HdrWriteArea area;
+    WriteArea area;
     YuvCoef      c;
     HdrSource    src;
     HdrGradeArgs grade;
@@ -158,14 +182,14 @@ struct WriteRgba16fGraded {
     {
         float R, G, B;
         yuv10_to_rgb(Y, U, V, c, R, G, B);
-        if (hdrWritesIn(area, x, y))  in.write(half4(hdrToLinear(R, G, B, src)), x, y);
-        if (hdrWritesOut(area, x, y)) out.write(half4(hdrGradeFromSignal(R, G, B, src, grade)), x, y);
+        if (writesInput(area, x, y))  in.write(half4(hdrToLinear(R, G, B, src)), x, y);
+        if (writesOutput(area, x, y)) out.write(half4(hdrGradeFromSignal(R, G, B, src, grade)), x, y);
     }
 };
 }
 
 extern "C"
-__global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, HdrWriteArea area, P010Tiles t, int outW, int outH,
+__global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
                                                           YuvCoef c, HdrSource src, HdrGradeArgs grade)
 {
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade });

@@ -33,6 +33,7 @@ struct HdrGradeArgs
     float offset[3], rgbGamma[3], saturation;
     int   curveOn;
     const float* curve;                 // 256 段 × RGB（横軸・縦軸とも 0..1 = 0..top）
+    const float* gainTable;             // PQ の信号 → gain を掛けた後の目盛り（hdrGainTable）。null なら計算する
 };
 
 // ---- 目盛り ----
@@ -105,21 +106,33 @@ HDR_HD HdrRgb hdrGrade(HdrRgb c, const HdrGradeArgs& a)
     return { hdrFromGrade(c.r, a), hdrFromGrade(c.g, a), hdrFromGrade(c.b, a) };
 }
 
-// 補正して書き出しの信号（0..1）にする。hdrFromLinear(hdrGrade(c)) と同じ。目盛りも書き出しも PQ なら、リニアへ戻してまた PQ にする往復を省く
-HDR_HD HdrRgb hdrGradeToSignal(HdrRgb c, const HdrGradeArgs& a, int trc)
+// PQ の信号 → リニアで gain を掛ける → PQ の目盛り、の表（kHdrGainSteps + 1 段 × RGB）。1 画素ごとに計算すると PQ との往復が重い
+//   間は直線でつなぐ。計算との差は、信号の 10bit の 1 段の約 0.1 以下（一番大きいのは上限 10000 nit に当たる所の角）
+constexpr int kHdrGainSteps = 2048;
+inline void hdrGainTable(const HdrGradeArgs& a, float* t)
 {
-    if (!a.gradeOn || a.scale != HDR_GRADE_PQ || trc != HDR_TRC_PQ) return hdrFromLinear(hdrGrade(c, a), trc);
-    c = hdrGradeOps({ hdrToGrade(c.r * a.gain[0], a), hdrToGrade(c.g * a.gain[1], a), hdrToGrade(c.b * a.gain[2], a) }, a);
-    const float k = 1.0f / a.unit;
-    return { hdrClamp01(c.r * k), hdrClamp01(c.g * k), hdrClamp01(c.b * k) };
+    for (int i = 0; i <= kHdrGainSteps; i++) {
+        const float v = pqToLinear(float(i) / float(kHdrGainSteps)) * kHdrGradeTop;
+        for (int c = 0; c < 3; c++) t[i * 3 + c] = hdrToGrade(v * a.gain[c], a);
+    }
+}
+HDR_HD float hdrGainAt(const HdrGradeArgs& a, float e, int ch)
+{
+    const float f  = hdrClamp01(e) * float(kHdrGainSteps);
+    const int   lo = f < float(kHdrGainSteps) ? int(f) : kHdrGainSteps - 1;
+    const float p = a.gainTable[lo * 3 + ch], q = a.gainTable[lo * 3 + 3 + ch];
+    return p + (q - p) * (f - float(lo));
 }
 
-// 素材の信号（0..1）から補正してリニアに。hdrGrade(hdrToLinear(信号)) と同じ。素材も目盛りも PQ で掛け算が無ければ、信号がそのまま目盛りの値になる
+// 素材の信号（0..1）から補正してリニアに。hdrGrade(hdrToLinear(信号)) と同じ。素材も目盛りも PQ なら、信号がそのまま目盛りの値になり、
+//   掛け算があっても表（gainTable）を引くだけで目盛りの値になる
 HDR_HD HdrRgb hdrGradeFromSignal(float r, float g, float b, HdrSource src, const HdrGradeArgs& a)
 {
-    if (!a.gradeOn || a.gainOn || a.scale != HDR_GRADE_PQ || src.trc != HDR_TRC_PQ || src.prim != HDR_PRIM_BT2020)
+    if (!a.gradeOn || (a.gainOn && !a.gainTable) || a.scale != HDR_GRADE_PQ || src.trc != HDR_TRC_PQ || src.prim != HDR_PRIM_BT2020)
         return hdrGrade(hdrToLinear(r, g, b, src), a);
-    const HdrRgb c = hdrGradeOps({ hdrClamp01(r) * a.unit, hdrClamp01(g) * a.unit, hdrClamp01(b) * a.unit }, a);
+    HdrRgb c = a.gainOn ? HdrRgb{ hdrGainAt(a, r, 0), hdrGainAt(a, g, 1), hdrGainAt(a, b, 2) }
+                        : HdrRgb{ hdrClamp01(r) * a.unit, hdrClamp01(g) * a.unit, hdrClamp01(b) * a.unit };
+    c = hdrGradeOps(c, a);
     return { hdrFromGrade(c.r, a), hdrFromGrade(c.g, a), hdrFromGrade(c.b, a) };
 }
 
@@ -147,36 +160,6 @@ inline float hdrGradePeak(float peak, const HdrGradeArgs& a)
         m = fmaxf(m, fmaxf(c.r, fmaxf(c.g, c.b)));
     }
     return fmaxf(1.0f, fminf(m, kHdrGradeTop));
-}
-
-// 変換しながら補正するとき、補正前（in）・補正後（out）のどこを書くか（元画像の画素。[x0, x1) × [y0, y1)）
-//   両方を全画素に書くと 16K では間に合わないので、再生中は画面に出すのに要る所だけ書く:
-//     比較表示は境目の片側ずつ、タイル境界の段差は境目の前後だけ、スポイトは 1 画素だけ補正前を書く
-struct HdrWriteArea
-{
-    int inAll = 0, outAll = 1;
-    int inX0 = 0, inY0 = 0, inX1 = 0, inY1 = 0;       // 補正前を書く範囲（inAll でないとき）
-    int outX0 = 0, outY0 = 0, outX1 = 0, outY1 = 0;   // 補正後を書く範囲（outAll でないとき）
-    int tileW = 0, tileH = 0;                         // 0 でなければ、タイルの境目の前後 kSeamKeep 画素も補正前を書く
-    int pickX = -1, pickY = -1;                       // この 1 画素も補正前を書く
-};
-constexpr int kSeamKeep = 4;                          // display_view.cu の seamScore が読むのは前後 2 画素
-
-HDR_HD bool hdrInArea(int x, int y, int x0, int y0, int x1, int y1) { return x >= x0 && x < x1 && y >= y0 && y < y1; }
-HDR_HD bool hdrNearSeam(int v, int tile)
-{
-    if (tile <= 0) return false;
-    const int m = v % tile;
-    return m < kSeamKeep || m >= tile - kSeamKeep;
-}
-HDR_HD bool hdrWritesIn(const HdrWriteArea& a, int x, int y)
-{
-    return a.inAll || hdrInArea(x, y, a.inX0, a.inY0, a.inX1, a.inY1) || hdrNearSeam(x, a.tileW) || hdrNearSeam(y, a.tileH)
-        || (x == a.pickX && y == a.pickY);
-}
-HDR_HD bool hdrWritesOut(const HdrWriteArea& a, int x, int y)
-{
-    return a.outAll || hdrInArea(x, y, a.outX0, a.outY0, a.outX1, a.outY1);
 }
 
 #endif // HDR_GRADE_H

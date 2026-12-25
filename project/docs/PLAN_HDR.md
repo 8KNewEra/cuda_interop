@@ -19,7 +19,7 @@
 ```
 デコード（P010 / CPU のプレーン）
  → 入力  frames_.in()   RGBA16F（BT.2020 のリニア、1.0 = 203 nit）
- → 処理後 frames_.proc() RGBA16F（変換しながら補正をかけて書く。書き出しのときは作らず、変換が読むときにかける。IMG_PROCESS_CORE.md 5.5）
+ → 処理後 frames_.proc() RGBA16F（変換しながら補正をかけて書く。IMG_PROCESS_CORE.md 5.6）
      ├ 書き出し（元の動画に合わせる）: encode_rows_rgba16f_to_p010_kernel（PQ / HLG に戻す）→ NVENC
      ├ 表示: display_view_rgba16f_kernel（縮小 → SDR に圧縮するか HDR 用の値にする → 表示ツール）
      ├ ヒストグラム: calc_histogram_rgba16f_kernel、スポイト: 1 画素を CPU で（どちらも SDR に圧縮した値）
@@ -85,7 +85,7 @@
   明るさ 20・コントラスト 20・彩度 120 で 0.52（1023 段）。3 つの表示モードの見え方も正常。
   16K 60fps の再生と、16K の書き出しも 60fps 以上（`IMG_PROCESS_CORE.md` 5.5、`ENCODE_CORE.md` 10）。
 - 読みながらかける形にした後の書き出しも、期待値との差は同じ 0.52。SDR 10bit の補正は、画面の画素が期待値と 0.7 / 255 以内（2026-12-26）。
-- 変換しながら全画素に補正する形（品質）で、16K 60fps を保つ。比較表示も ON で同じ（2026-12-26。`IMG_PROCESS_CORE.md` 5.5）。
+- 変換しながら全画素に補正する形（品質）で、16K 60fps を保つ。比較表示も ON で同じ（2026-12-26。`IMG_PROCESS_CORE.md` 5.6）。
 
 まだ: トーンカーブの実機確認、HDR の書き出しのマルチ GPU・大きい解像度、P3 の原色の素材、市販のカメラ・スマートフォン・配信の HDR 動画、32K の HDR の速さ。
 

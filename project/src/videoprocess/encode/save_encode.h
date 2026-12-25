@@ -131,8 +131,7 @@ public:
     void encode(VideoFrame Frame,
                 const SplitTex& srcTex,
                 cudaEvent_t  inputReady = nullptr,
-                cudaEvent_t* convertDone = nullptr,
-                const HdrGradeArgs* grade = nullptr);   // HDR のまま書くとき、変換しながらかける補正（null なら無し）
+                cudaEvent_t* convertDone = nullptr);
 
     // 入力（srcTex）が RGBA16 か（10bit 経路）。false なら RGBA8（8bit 経路）。コンストラクタで決まる
     bool srcRgba16 = false;
@@ -174,7 +173,7 @@ private:
     void encode_video(VideoFrame Frame,
                       const SplitTex& srcTex,
                       cudaEvent_t  inputReady,
-                      cudaEvent_t* convertDone, const HdrGradeArgs* grade);
+                      cudaEvent_t* convertDone);
 
     // --- FFmpeg 関連 ---
     std::vector<std::unique_ptr<VideoEncoder>> ve;   // デフォルトコンストラクタで N 個作成

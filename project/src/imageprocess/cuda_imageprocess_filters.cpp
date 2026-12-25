@@ -10,6 +10,8 @@
 #include <QDebug>
 #include <algorithm>
 #include <cstring>
+#include <iterator>
+#include <vector>
 
 namespace {
 // 係数が来ていないとき（FilterTaps::size = 0）のシェーダの固定 7×7
@@ -51,6 +53,9 @@ void CUDA_ImageProcess::proc_release()
     if (procCurve_) CUDA_OK(cudaFree(procCurve_));
     procCurve_ = nullptr;
     procCurveSerial_ = ~0ull;
+    if (procGain_) CUDA_OK(cudaFree(procGain_));
+    procGain_ = nullptr;
+    std::fill(std::begin(procGainKey_), std::end(procGainKey_), 0.0f);
 }
 
 qint64 CUDA_ImageProcess::proc_buf_bytes() const
@@ -129,6 +134,42 @@ bool CUDA_ImageProcess::proc_upload_curve(const ProcParams& p, cudaStream_t s)
     return true;
 }
 
+// HDR の掛け算（明るさ・色温度・ゲイン）の表。gain が変わったときだけ作って送る。PQ の目盛りで、目盛りの上の計算もあるときだけ使う。
+//   送れなければ gainTable は null のまま（カーネルが計算する。値は同じで遅いだけ）
+void CUDA_ImageProcess::proc_upload_gain(HdrGradeArgs& a, cudaStream_t s)
+{
+    a.gainTable = nullptr;
+    if (!a.gainOn || !a.gradeOn || a.scale != HDR_GRADE_PQ) return;
+    constexpr size_t kBytes = (kHdrGainSteps + 1) * 3 * sizeof(float);
+    if (!procGain_ && !CUDA_OK(cudaMalloc(&procGain_, kBytes))) { procGain_ = nullptr; return; }
+    if (!std::equal(a.gain, a.gain + 3, procGainKey_)) {
+        std::vector<float> t((kHdrGainSteps + 1) * 3);
+        hdrGainTable(a, t.data());
+        std::fill(std::begin(procGainKey_), std::end(procGainKey_), 0.0f);
+        if (!CUDA_OK(cudaMemcpyAsync(procGain_, t.data(), kBytes, cudaMemcpyHostToDevice, s))) return;   // 写し方は proc_upload_curve と同じ
+        std::copy(a.gain, a.gain + 3, procGainKey_);
+    }
+    a.gainTable = procGain_;
+}
+
+bool CUDA_ImageProcess::proc_color_args(const ProcParams& p, procgpu::ColorArgs& color, cudaStream_t s)
+{
+    color = procgpu::ColorArgs{};
+    if (p.curveOn && !proc_upload_curve(p, s)) return false;
+    if (p.colorPass()) {
+        color.toneOn = p.toneOn; color.brightness = p.brightness; color.contrast = p.contrast;
+        color.shadows = p.shadows; color.highlights = p.highlights; color.gamma = p.gamma;
+        color.rgbOn = p.rgbOn;
+        for (int c = 0; c < 3; ++c) {
+            color.wb[c] = p.wb[c]; color.gain[c] = p.gain[c]; color.offset[c] = p.offset[c]; color.rgbGamma[c] = p.rgbGamma[c];
+        }
+        color.saturation = p.saturation;
+        color.curveOn = (p.curveOn && procCurve_) ? 1 : 0;
+        color.curve   = procCurve_;
+    }
+    return true;
+}
+
 bool CUDA_ImageProcess::proc_run(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16,
                                  const ProcParams& p, cudaStream_t s)
 {
@@ -148,22 +189,11 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
     if (p.averagingOn)  passes[n++] = Averaging;
     if (n == 0)         passes[n++] = Copy;
 
-    if (p.curveOn && !proc_upload_curve(p, s)) return false;
 
     // 補正（color）は 1 画素ごとの計算なので、次に畳み込み・ソーベルが続くときはそのパスが読むときにかける
     //   （補正だけのパスで全解像度を 1 回読んで書く分が要らない。丸めもパスの間と同じなので結果は同じ）
-    procgpu::ColorArgs color{};
-    if (p.colorPass()) {
-        color.toneOn = p.toneOn; color.brightness = p.brightness; color.contrast = p.contrast;
-        color.shadows = p.shadows; color.highlights = p.highlights; color.gamma = p.gamma;
-        color.rgbOn = p.rgbOn;
-        for (int c = 0; c < 3; ++c) {
-            color.wb[c] = p.wb[c]; color.gain[c] = p.gain[c]; color.offset[c] = p.offset[c]; color.rgbGamma[c] = p.rgbGamma[c];
-        }
-        color.saturation = p.saturation;
-        color.curveOn = (p.curveOn && procCurve_) ? 1 : 0;
-        color.curve   = procCurve_;
-    }
+    procgpu::ColorArgs color;
+    if (!proc_color_args(p, color, s)) return false;
     int first = 0;
     const procgpu::ColorArgs* pre = nullptr;
     if (n >= 2 && passes[0] == Color) {
