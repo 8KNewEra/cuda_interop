@@ -39,6 +39,7 @@ void logfile_control::load_inifile()
     g_AppSettings.jumpValueFrameNo = settings.value("Playback/jumpValueFrameNo", g_AppSettings.jumpValueFrameNo).toInt();
     g_AppSettings.sobelfilterEnabled = settings.value("Filter/sobelfilterEnabled", g_AppSettings.sobelfilterEnabled).toBool();
     g_AppSettings.gaussianfilterEnabled = settings.value("Filter/gaussianfilterEnabled", g_AppSettings.gaussianfilterEnabled).toBool();
+    g_AppSettings.filter_fast = settings.value("Filter/filter_fast", g_AppSettings.filter_fast).toBool();
     g_AppSettings.averagingfilterEnabled = settings.value("Filter/averagingfilterEnabled", g_AppSettings.averagingfilterEnabled).toBool();
     g_AppSettings.gaussian_kernel_size = settings.value("Filter/gaussian_kernel_size", g_AppSettings.gaussian_kernel_size).toInt();
     g_AppSettings.gaussian_sigma100 = settings.value("Filter/gaussian_sigma100", g_AppSettings.gaussian_sigma100).toInt();
@@ -201,6 +202,7 @@ void logfile_control::save_inifile(){
     settings.setValue("Playback/jumpValueFrameNo", g_AppSettings.jumpValueFrameNo);
     settings.setValue("Filter/sobelfilterEnabled", g_AppSettings.sobelfilterEnabled);
     settings.setValue("Filter/gaussianfilterEnabled", g_AppSettings.gaussianfilterEnabled);
+    settings.setValue("Filter/filter_fast", g_AppSettings.filter_fast);
     settings.setValue("Filter/averagingfilterEnabled", g_AppSettings.averagingfilterEnabled);
     settings.setValue("Filter/gaussian_kernel_size", g_AppSettings.gaussian_kernel_size);
     settings.setValue("Filter/gaussian_sigma100", g_AppSettings.gaussian_sigma100);

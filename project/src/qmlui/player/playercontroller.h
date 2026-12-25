@@ -91,6 +91,8 @@ class PlayerController : public QObject
     Q_PROPERTY(QObject* mediaInfo READ mediaInfo CONSTANT)
     Q_PROPERTY(bool sobel     READ sobel     WRITE setSobel     NOTIFY filterChanged)
     Q_PROPERTY(bool averaging READ averaging WRITE setAveraging NOTIFY filterChanged)
+    Q_PROPERTY(bool filterFast READ filterFast WRITE setFilterFast NOTIFY filterChanged)          // 再生中のフィルタ: 速さ重視
+    Q_PROPERTY(bool filterSlow READ filterSlow NOTIFY filterChanged)                             // 品質重視のフィルタで再生が間に合っていない
     Q_PROPERTY(bool zebra     READ zebra     WRITE setZebra     NOTIFY filterChanged)
     Q_PROPERTY(bool imageAdjust  READ imageAdjust  WRITE setImageAdjust  NOTIFY filterChanged)   // 画像補正
     Q_PROPERTY(bool colorCorrect READ colorCorrect WRITE setColorCorrect NOTIFY filterChanged)   // 色補正（R/G/B・彩度）
@@ -202,6 +204,9 @@ public:
     bool gaussian() const  { return g_AppSettings.gaussianfilterEnabled; }
     bool sobel() const     { return g_AppSettings.sobelfilterEnabled; }
     bool averaging() const { return g_AppSettings.averagingfilterEnabled; }
+    bool filterFast() const { return g_AppSettings.filter_fast; }
+    void setFilterFast(bool on);
+    bool filterSlow() const { return filterSlow_; }
     void setGaussian(bool on);
     void setSobel(bool on);
     void setAveraging(bool on);
@@ -326,6 +331,8 @@ signals:
     void encodeSettingsOpened();
     // 自動の判定で連番として開いた（MainView が「この 1 枚だけ開く」ボタン付きの知らせを出す）
     void sequenceNotice(const QString& name, int images);
+    // 品質重視のフィルタで再生が間に合っていない（MainView が「速さ重視にする」ボタン付きの知らせを出す）
+    void filterSlowNotice();
     // 警告・エラーを出す（QML の AlertDialog。重なったら順に出す）。level = "warning" / "error"
     void alertRequested(const QString& level, const QString& title, const QString& text);
     // 書き出し中に閉じる操作が来た（QML が「中止して閉じますか？」を出す）/ 中断が済んだので閉じる（qmlapp.cpp が窓を閉じる）
@@ -593,6 +600,11 @@ private:
     void pushPlayIntoRange();
     // 開いたファイルの映像・音声の概要（動画情報に出す。probeSource で読む）
     QString srcPixel_;          // "10bit 4:2:0 · PQ" など
+    // フィルタを全画素でかけていて、再生が 3 秒続けて目標の 9 割に届かないか（1 秒ごと。勝手には切り替えない）
+    void    checkFilterSpeed();
+    QTimer  filterSpeedTimer_;
+    bool    filterSlow_ = false;
+    int     filterSlowSecs_ = 0, filterFineSecs_ = 0;
     bool    hdrMonitor_ = false;   // setHdrMonitor
     bool    curveHdr_ = false;     // トーンカーブの欄が HDR 用のものか（hdrSource に合わせる）
     QString* activeCurve() const { return curveHdr_ ? g_AppSettings.curve_pts_hdr : g_AppSettings.curve_pts; }

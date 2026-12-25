@@ -173,6 +173,7 @@ public:
 
     // ---- 表示の計測（画面に出たコマ。性能 HUD と CSV）----
     //   sync で表に入れたコマを、その後の Present が画面に入ったときに「出た」と数える（onFrameShown）
+    void setPlaying(bool on) { playing_ = on; }   // 再生中か（逆再生も）。速さ重視のフィルタは再生中だけ
     void setSteadyPlayback(bool on);          // 安定して順方向に再生しているか（PlayerController::decode_view）。
                                               //   false の間は間隔の起点を捨てる（一時停止・シークの明けを数えない）
 
@@ -289,6 +290,11 @@ private:
     // ---- 処理パス（全解像度の入力 → 処理後。CUDA。docs/IMG_PROCESS_CORE.md 5）----
     ProcParams  procParams_;              // 処理パスの値（設定・係数が変わったら作り直す。ON/OFF は毎コマ読む）
     bool encodeSdrReady();
+    // 速さ重視（AppSettings::filter_fast）: 再生中だけ、フィルタを全画素ではなく表示の大きさの絵にかける（renderDisplay の proc_view）。
+    //   処理後（全解像度）には補正までしか入らない。一時停止・画像保存・書き出しは全画素（IMG_PROCESS_CORE.md 5.7）
+    bool fastFilters() const;
+    bool playing_ = false;
+    bool viewFiltered_ = false;           // 今の処理後にはフィルタが入っていない（表示のときにかける）
     bool process();                       // 処理パスをかける（処理後を決める: procIsInput_）
     bool procShortNotified_ = false;      // procVramShortage を出した（設定が変わるか、かけられたら戻す）
 
@@ -477,7 +483,6 @@ private:
     float areaComparePos_ = 0;
     WriteArea writeArea();                              // 今の表示ツールに要る所（areaCompare* も決める）
     bool gradesOnUpload();                              // 今のコマを変換しながら補正するか（するなら gradeArgs_ / colorArgs_ を作る）
-    bool onlyColor() const;                             // 処理パスは補正だけ
     bool wantsInput() const;                            // 補正前を読む機能（比較・スポイト・タイル境界）が ON か
     procgpu::ColorArgs colorArgs_ = {};                 // SDR 素材の補正の値（curve はデバイスの表）
     bool gradeLazy_ = false;

@@ -55,6 +55,9 @@ struct SobelArgs
     int   mode;
     float threshold;
     float color[3];
+    // 縮めた画像にかけるとき（proc_view）だけ 1 より小さい。ふつうは両方 1
+    float gain;                         // 輪郭の強さに掛ける
+    float cover;                        // 出力の 1 画素のうち輪郭が占める割合（全画素で描いた細い線は、縮めると薄くなる）
 };
 
 // HDR 素材の畳み込み・ソーベル: 補正の目盛り（hdr_grade.h。黒 = 0、203 nit = 1.0）の上で計算する

@@ -201,6 +201,10 @@ bool VideoEngine::renderDisplay()
     for (int c = 0; c < 3; ++c) a.seamColor[c] = sc[c];
 
     perf_.displayCudaBegin(interop_stream);
+    if (viewFiltered_ && !CUDA_IMG_Proc->proc_view(a, procParams_, rgba16_, hdr_, interop_stream)) {
+        static int fails = 0;   // 理由は CUDA_OK / launch_check が出す
+        if (++fails <= 5) qWarning() << "[VideoEngine] 表示の大きさのフィルタに失敗。このコマはフィルタなしで出す";
+    }
     const bool ok = CUDA_IMG_Proc->display_view(a, rgba16_, hdr_, interop_stream);
     perf_.displayCudaEnd(interop_stream);
     if (ok) {

@@ -283,8 +283,12 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
     if (saveDir.isEmpty() || !QDir(saveDir).exists())
         saveDir = QDir::homePath();
     const QString baseName = QFileInfo(g_AppSettings.decode_path).completeBaseName();
-    const QString savePath = QDir(saveDir).filePath(
-        QString("screenshot_%1_No.%2.%3").arg(baseName).arg(Frame.FrameNo).arg(ext));
+    // 同じ名前があれば上書きせず、後ろに _2、_3 … を付ける（名前の形は ImageSequence::isScreenshotName と合わせる）。
+    //   保存は 1 枚ずつ（screenshotSaving）なので、確かめてから書くまでに別の保存と重ならない
+    const QString shotName = "screenshot_" + baseName + "_No." + QString::number(Frame.FrameNo);
+    QString savePath = QDir(saveDir).filePath(shotName + '.' + ext);
+    for (int n = 2; QFileInfo::exists(savePath); ++n)
+        savePath = QDir(saveDir).filePath(shotName + '_' + QString::number(n) + '.' + ext);
 
     params.stream(job.stream);   // 写し（と丸め）の終わりを GPU 側で待ってから圧縮（全解像度の画像は上の行から並ぶので反転しない）
     void*  const px    = turn ? job.turned : to8 ? job.out8 : job.raw;

@@ -351,6 +351,8 @@ flowchart LR
 
 - **画像処理タブ**（映像そのものを変える。ヒストグラム・画像保存・エンコードに入る）: 画像補正、色補正、トーンカーブ、ガウシアン、ソーベル、平均化。
 - **表示ツールタブ**（画面表示だけ。ヒストグラム・画像保存・エンコードには入らない）: 比較表示、チャンネル表示、タイル境界チェック、スポイト、ゼブラ。
+- 画像処理タブの上に「再生中のフィルタ」（品質重視 / 速さ重視。`player.filterFast`）。品質重視で再生が間に合わないと、欄の説明が橙になり（`filterSlow`）、
+  映像の上に「速さ重視にする」ボタン付きの知らせが出る（`filterSlowNotice`）。中身は `IMG_PROCESS_CORE.md` 5.7。
 - 処理の中身・設定値とカーネルの値の対応は `IMG_PROCESS_CORE.md` の 5〜10 節。
 - 共通仕様: 大項目が OFF の間は小項目を触れない。スライダーのダブルクリックで既定値。係数の直接編集は保存しない（サイズ・σ・正規化だけ ini に残る）。
 - トーンカーブの編集画面は C++ の表（`player.curveLut(ch)`）をそのまま描く。点は `setCurvePoints(ch, [{x,y},...])`。
@@ -393,7 +395,7 @@ flowchart LR
   |---|---|
   | Decode (wait) | デコードスレッドが `get_decode_image` で待った時間（NVDEC は先読みで並行するので限界ではない）。内訳: Read / GPUn send・recv / Issue copies / Other |
   | Convert (YUV→RGB) | NV12 / P010 / YUV → RGBA の CUDA カーネル（`interop_stream` の CUDA イベント） |
-  | Filters | 処理パス（全パス。CUDA イベント） |
+  | Filters | 処理パス（全パス。CUDA イベント）。変換と一緒にかけた補正は Convert、速さ重視のフィルタは Display に入る |
   | Display | 表示用の縮小と表示ツール（比較・チャンネル・ゼブラ・タイル境界。CUDA イベント） |
   | Histogram | ヒストグラムの集計（CUDA イベント） |
   | Upload (CPU) | `VideoEngine::upload` 全体の CPU 時間（GUI スレッド。GPU 待ちを含む） |

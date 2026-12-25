@@ -37,6 +37,16 @@ struct ViewArgs
     cudaSurfaceObject_t out = 0;
     int   outW = 0, outH = 0;
     int   nearest = 0;                  // 拡大を最近傍で（元の 1 画素が画面の 1.5px 以上）
+    // 速さ重視のフィルタ（IMG_PROCESS_CORE.md 5.7）: 処理後を proc からではなく、縮めて（拡大表示なら見えている所を切り出して）フィルタを
+    //   かけた小さい画像から読む。ptr が null なら使わない。小さい画像は元画像の向きのまま、画素 (i, j) が元画像の
+    //   [x0 + i·stepX, …) × [y0 + j·stepY, …) に当たる。形式は RGBA16（SDR 素材）/ RGBA16F（HDR 素材。リニア）
+    struct Small {
+        const void* ptr = nullptr;
+        size_t pitch = 0;
+        int   w = 0, h = 0;
+        float x0 = 0, y0 = 0, stepX = 1, stepY = 1;
+        int   linear = 0;               // 線形補間で読む（切り出しを 1〜1.5 倍で映すとき）
+    } small;
     int   maxTaps = 4;                  // 出力 1 画素あたりの線形補間の読みの数の上限（縦横それぞれ。1〜kViewMaxTaps。既定 kViewDefaultTaps）
 
     // 透明な所の市松模様（orig の A = アルファ。色は黒と重ねてあるので、模様 × (1 − A) を足す）
@@ -63,6 +73,7 @@ struct ViewArgs
     float hdrPeak = 1.0f;               // 処理後の最大の明るさ ÷ 203 nit（補正していなければ素材のもの）
     int   gradeOn = 0;                  // proc は補正前（入力）。読むたびに grade をかける（全解像度の処理後を作らない: IMG_PROCESS_CORE.md 5.6）
     HdrGradeArgs grade = {};
+    int   tapScale = 0;                 // 小さい画像を作るとき（display_shrink）: 読むたびに補正の目盛り（grade）に直し、目盛りの上で平均して、そのまま書く
     float hdrPeakOrig = 1.0f;           // 処理前（素材）の最大の明るさ ÷ 203 nit
     float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す
     float hdrOutMax = 0.0f;             // HDR で出すとき: この明るさ（÷ 203 nit）に収まるように圧縮する。0 = 圧縮しない

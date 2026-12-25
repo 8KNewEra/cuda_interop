@@ -58,7 +58,10 @@ void PlayerController::decode_view(VideoFrame Frame, bool pause, bool reverse)
         emit stateChanged();
 
     // 表示の計測: 安定して順方向に再生している間だけ表示間隔を数える（性能 HUD の frozen と同じ条件）
-    if (engine_) engine_->setSteadyPlayback(render_active_ && !reverse_flag);
+    if (engine_) {
+        engine_->setPlaying(render_active_);
+        engine_->setSteadyPlayback(render_active_ && !reverse_flag);
+    }
 
     // ---- 表示のペース: 安定した順方向の通常再生は待ち行列へ（裏が空いたら tryPresent が次のコマを裏に描く）----
     if (updatePacing()) {

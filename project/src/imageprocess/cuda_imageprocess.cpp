@@ -64,6 +64,9 @@ extern "C"{
     __global__ void display_view_rgba8_kernel (dispgpu::ViewArgs a);
     __global__ void display_view_rgba16_kernel(dispgpu::ViewArgs a);
     __global__ void display_view_rgba16f_kernel(dispgpu::ViewArgs a);   // HDR 素材
+    __global__ void display_shrink_rgba8_kernel(dispgpu::ViewArgs a, void* dst);
+    __global__ void display_shrink_rgba16_kernel(dispgpu::ViewArgs a, void* dst);
+    __global__ void display_shrink_rgba16f_kernel(dispgpu::ViewArgs a, void* dst);
 
     // ---- HDR 素材（RGBA16F）: decode_cpu.cu / decode_10bit.cu / hdr_sdr.cu ----
     __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs);
@@ -506,6 +509,15 @@ bool CUDA_ImageProcess::proc_color_hdr(SplitTex in, SplitSurf out, int w, int h,
 }
 
 // 表示用の縮小と表示ツール（出力 1 画素 1 スレッド）
+bool CUDA_ImageProcess::display_shrink(const dispgpu::ViewArgs& a, void* dst, bool rgba16, bool hdr, cudaStream_t stream)
+{
+    dispgpu::ViewArgs arg = a;
+    void* args[] = { &arg, &dst };
+    const void* k = hdr ? (const void*)display_shrink_rgba16f_kernel
+                  : rgba16 ? (const void*)display_shrink_rgba16_kernel : (const void*)display_shrink_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, proc_pixel_grid(a.small.w, a.small.h), dim3(32, 8), args, 0, stream), "display_shrink");
+}
+
 bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream)
 {
     if (a.outW <= 0 || a.outH <= 0) return true;

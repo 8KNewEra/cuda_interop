@@ -43,6 +43,33 @@ procgpu::ConvArgs convArgs(const FilterTaps& t, bool gaussian, bool sharpen, flo
     return a;
 }
 
+// 元画像の画素で決めた係数を、step 分の 1 に縮めた画像の画素に直す。係数 1 個ずつ、ずれ（元の画素 ÷ step）を周りの 3 画素に
+//   分ける（2 次の補間。広がり = 分散が変わらない。線形補間で分けると、小さいぼかしが元より強くなる）。どんな係数でも合計は変わらない
+void shrinkTaps(procgpu::ConvArgs& a, float step)
+{
+    if (step <= 1.0f) return;
+    const int r = a.radius, n = 2 * r + 1;
+    const int q = std::clamp(int(std::lround(float(r) / step)) + 1, 1, 4), m = 2 * q + 1;
+    auto split = [&](int t, int idx[3], float w[3]) {
+        const float d = float(t) / step;
+        const int   c = std::clamp(int(std::lround(d)), 1 - q, q - 1);
+        const float f = d - float(c);
+        for (int k = 0; k < 3; ++k) idx[k] = c + k - 1 + q;
+        w[0] = 0.5f * f * (f - 1.0f); w[1] = 1.0f - f * f; w[2] = 0.5f * f * (f + 1.0f);
+    };
+    float out[81] = {};
+    for (int j = -r; j <= r; ++j)
+        for (int i = -r; i <= r; ++i) {
+            int ix[3], iy[3]; float wx[3], wy[3];
+            split(i, ix, wx); split(j, iy, wy);
+            const float k = a.k[(j + r) * n + i + r];
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 3; ++x) out[iy[y] * m + ix[x]] += k * wy[y] * wx[x];
+        }
+    a.radius = q;
+    std::copy(out, out + 81, a.k);
+}
+
 // HDR 素材のピーキングの色: 設定の色（SDR の値）→ 補正の目盛りの値。SDR と同じ色・明るさ（白 = 203 nit）に見える
 void hdrPeakColor(const float sdr[3], const HdrGradeArgs& g, float out[3])
 {
@@ -58,6 +85,11 @@ void CUDA_ImageProcess::proc_release()
         b = ProcBuf{};
     }
     procBufW_ = procBufH_ = 0;
+    for (ProcBuf& b : viewBuf_) {
+        if (b.ptr) CUDA_OK(cudaFree(b.ptr));
+        b = ProcBuf{};
+    }
+    viewBufW_ = viewBufH_ = 0;
     if (procCurve_) CUDA_OK(cudaFree(procCurve_));
     procCurve_ = nullptr;
     procCurveSerial_ = ~0ull;
@@ -70,6 +102,7 @@ qint64 CUDA_ImageProcess::proc_buf_bytes() const
 {
     qint64 n = 0;
     for (const ProcBuf& b : procBuf_) if (b.ptr) n += qint64(b.pitch) * procBufH_;
+    for (const ProcBuf& b : viewBuf_) if (b.ptr) n += qint64(b.pitch) * viewBufH_;
     return n;
 }
 
@@ -241,6 +274,7 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
             procgpu::SobelArgs a{};
             a.mode = p.sobelMode;
             a.threshold = p.peakThreshold;
+            a.gain = a.cover = 1.0f;
             for (int c = 0; c < 3; ++c) a.color[c] = p.peakColor[c];
             if (hdr) hdrPeakColor(p.peakColor, ha.grade, a.color);
             ok = hdr ? proc_filter_hdr(in, out, w, h, nullptr, &a, ha, s) : proc_sobel(in, out, w, h, rgba16, a, pi, s);
@@ -256,5 +290,102 @@ bool CUDA_ImageProcess::proc_into(const procgpu::Image& src, const procgpu::Imag
         if (!ok) return false;
         in = out;
     }
+    return true;
+}
+
+bool CUDA_ImageProcess::proc_view(dispgpu::ViewArgs& a, const ProcParams& p, bool rgba16, bool hdr, cudaStream_t s)
+{
+    a.small = {};
+    if (!p.filterPass() || a.outW <= 0 || a.outH <= 0) return true;
+    procgpu::ConvArgs gauss = convArgs(p.gaussian, true, p.gaussianMode == 1, p.sharpenAmount);
+    procgpu::ConvArgs avg   = convArgs(p.averaging, false, false, 0.0f);
+
+    // 映す範囲（向きを直した画像の座標）→ 元画像の座標
+    float ua, va, ub, vb;
+    turnToSource(a.turn, float(a.srcW), float(a.srcH), a.sx, a.sy, ua, va);
+    turnToSource(a.turn, float(a.srcW), float(a.srcH), a.sx + a.sw, a.sy + a.sh, ub, vb);
+    const float u0 = std::min(ua, ub), u1 = std::max(ua, ub), v0 = std::min(va, vb), v1 = std::max(va, vb);
+    const bool swap = (a.turn & kTurnSwap) != 0;
+    dispgpu::ViewArgs::Small sm;
+    sm.w = swap ? a.outH : a.outW;
+    sm.h = swap ? a.outW : a.outH;
+    sm.stepX = (u1 - u0) / float(sm.w);
+    sm.stepY = (v1 - v0) / float(sm.h);
+    float step = std::sqrt(sm.stepX * sm.stepY);
+    if (step <= 1.0f) {
+        // 等倍・拡大: 見えている所を、フィルタが周りに使う分も足して元の画素のまま切り出す（係数もそのまま = 全画素にかけたのと同じ）
+        const int m = (p.gaussianOn ? gauss.radius : 0) + (p.sobelOn ? 1 : 0) + (p.averagingOn ? avg.radius : 0) + 1;
+        const int l = std::max(0, int(std::floor(u0)) - m), t = std::max(0, int(std::floor(v0)) - m);
+        sm.w = std::min(a.srcW, int(std::ceil(u1)) + m) - l;
+        sm.h = std::min(a.srcH, int(std::ceil(v1)) + m) - t;
+        sm.x0 = float(l); sm.y0 = float(t);
+        sm.stepX = sm.stepY = step = 1.0f;
+        sm.linear = a.nearest ? 0 : 1;
+    } else {
+        sm.x0 = u0; sm.y0 = v0;
+        shrinkTaps(gauss, step);
+        shrinkTaps(avg, step);
+    }
+    if (sm.w <= 0 || sm.h <= 0) return true;
+
+    if (sm.w > viewBufW_ || sm.h > viewBufH_ || !viewBuf_[0].ptr || !viewBuf_[1].ptr) {
+        viewBufW_ = std::max(viewBufW_, sm.w);
+        viewBufH_ = std::max(viewBufH_, sm.h);
+        for (ProcBuf& b : viewBuf_) {
+            if (b.ptr) CUDA_OK(cudaFree(b.ptr));   // cudaFree は GPU の仕事が終わるのを待ってから放す
+            b = ProcBuf{};
+        }
+        for (ProcBuf& b : viewBuf_)
+            if (!CUDA_OK(cudaMallocPitch(&b.ptr, &b.pitch, size_t(viewBufW_) * 8, size_t(viewBufH_)))) { b = ProcBuf{}; return false; }
+    }
+    auto image = [&](int i) { procgpu::Image im; im.ptr = viewBuf_[i].ptr; im.pitch = viewBuf_[i].pitch; return im; };
+
+    dispgpu::ViewArgs sa = a;
+    sa.small = sm;
+    sa.small.pitch = viewBuf_[0].pitch;
+    procgpu::HdrFilterArgs ha = {};
+    if (hdr) {
+        ha.grade = hdrGradeInit(p.hdrGrade().scale);   // 補正はもうかけてある
+        // ぼかし・平均化は目盛りの上の平均なので、縮めるときも目盛りの上で平均すると、全画素にかけてから縮めたものに近い
+        //   （明るい細い線の明るさが合う）。シャープ化と輪郭は、表示と同じリニアの平均の方が近い
+        sa.tapScale = (p.gaussianOn ? p.gaussianMode == 0 : !p.sobelOn) ? 1 : 0;
+        if (sa.tapScale && !sa.gradeOn) sa.grade = ha.grade;
+    }
+    if (!display_shrink(sa, viewBuf_[0].ptr, rgba16, hdr, s)) return false;
+
+    const int last = (p.gaussianOn ? 1 : 0) + (p.sobelOn ? 1 : 0) + (p.averagingOn ? 1 : 0) - 1;
+    int cur = 0, i = 0;
+    bool ok = true;
+    auto convolve = [&](const procgpu::ConvArgs& c) {
+        return hdr ? proc_filter_hdr(image(cur), image(1 - cur), sm.w, sm.h, &c, nullptr, ha, s)
+                   : proc_convolve(image(cur), image(1 - cur), sm.w, sm.h, true, c, nullptr, s);
+    };
+    auto pass = [&](auto&& run) {
+        if (!ok) return;
+        ha.srcLinear = i == 0 && !sa.tapScale;
+        ha.dstLinear = i == last;
+        ok = run();
+        cur = 1 - cur;
+        ++i;
+    };
+    if (p.gaussianOn) pass([&] { return convolve(gauss); });
+    if (p.sobelOn) pass([&] {
+        procgpu::SobelArgs e{};
+        e.mode = p.sobelMode;
+        e.threshold = p.peakThreshold;
+        // 縮めた画像の隣の画素は元の step 画素先。細い輪郭はそのまま、なだらかな変化は step 倍強く出るので、間を取って弱める。
+        //   線の幅は縮めた画像でも 2 画素 = 元の step 倍になるので、その分だけ薄くする
+        e.gain = 1.0f / std::sqrt(step);
+        e.cover = 1.0f / step;
+        for (int c = 0; c < 3; ++c) e.color[c] = p.peakColor[c];
+        if (hdr) hdrPeakColor(p.peakColor, ha.grade, e.color);
+        return hdr ? proc_filter_hdr(image(cur), image(1 - cur), sm.w, sm.h, nullptr, &e, ha, s)
+                   : proc_sobel(image(cur), image(1 - cur), sm.w, sm.h, true, e, nullptr, s);
+    });
+    if (p.averagingOn) pass([&] { return convolve(avg); });
+    if (!ok) return false;
+    sm.ptr   = viewBuf_[cur].ptr;
+    sm.pitch = viewBuf_[cur].pitch;
+    a.small  = sm;
     return true;
 }

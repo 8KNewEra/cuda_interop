@@ -65,6 +65,8 @@ struct SdrPx
     __device__ __forceinline__ static float limit(float v, const Args&) { return clamp01(v); }
     __device__ __forceinline__ static float edge(float gx, float gy) { return sqrtf(gx * gx + gy * gy); }
     __device__ __forceinline__ static float edgeValue(float mag, const Args&) { return mag; }
+    // p から q へ、割合 t だけ混ぜる（縮めるときの平均と同じ混ざり方: SDR は値のまま、HDR はリニア）
+    __device__ __forceinline__ static F3 blend(F3 p, F3 q, float t, const Args&) { return { mixf(p.r, q.r, t), mixf(p.g, q.g, t), mixf(p.b, q.b, t) }; }
     __device__ __forceinline__ static void  write(const Image& im, int x, int y, F3 c, const Args&) { storeRaw(im, x, y, fromF(c, (P*)nullptr)); }
 };
 
@@ -85,6 +87,11 @@ struct HdrPx
     __device__ __forceinline__ static float edge(float gx, float gy) { return sqrtf(gx * gx + gy * gy) * (1.0f / kHdrGradeStep); }
     // 輪郭だけのとき: SDR で同じ値を出したのと同じ明るさに（白 = 203 nit）
     __device__ __forceinline__ static float edgeValue(float mag, const Args& a) { return hdrToGrade(__powf(clamp01(mag), 2.2f), a.grade); }
+    __device__ __forceinline__ static float blend1(float p, float q, float t, const HdrGradeArgs& g) { return hdrToGrade(mixf(hdrFromGrade(p, g), hdrFromGrade(q, g), t), g); }
+    __device__ __forceinline__ static F3 blend(F3 p, F3 q, float t, const Args& a)
+    {
+        return { blend1(p.r, q.r, t, a.grade), blend1(p.g, q.g, t, a.grade), blend1(p.b, q.b, t, a.grade) };
+    }
     __device__ __forceinline__ static void write(const Image& im, int x, int y, F3 c, const Args& a)
     {
         c = { limit(c.r, a), limit(c.g, a), limit(c.b, a) };
@@ -211,16 +218,18 @@ __device__ __forceinline__ void sobelBody(const Image& src, const Image& dst, in
         }
         const float4 cv = tile[t0 + o + 1][threadIdx.x + 1];
         const F3 center{cv.x, cv.y, cv.z};
-        const float mag = X::edge(gx, gy);
+        const float mag = X::edge(gx, gy) * a.gain;
         F3 out;
         if (a.mode == 2) {
             // しきい値を超えた分に応じて色を濃くする（ちょうど超えたところは薄め）
             const float t = clamp01((mag - a.threshold) * 4.0f + 0.35f);
             out = center;
             if (mag > a.threshold) out = { mixf(center.r, a.color[0], t), mixf(center.g, a.color[1], t), mixf(center.b, a.color[2], t) };
+            if (a.cover < 1.0f && mag > a.threshold) out = X::blend(center, out, a.cover, pre);
         } else {
             const float v = X::edgeValue(mag, pre);
             out = { v, v, v };
+            if (a.cover < 1.0f) out = X::blend({ 0.0f, 0.0f, 0.0f }, { fminf(v, 1.0f), fminf(v, 1.0f), fminf(v, 1.0f) }, a.cover, pre);
         }
         X::write(dst, x, y, out, pre);
     }

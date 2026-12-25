@@ -160,6 +160,37 @@ Rectangle {
             }
         }
 
+        // 再生中のフィルタ（ガウシアン・ソーベル・平均化）を全画素でかけるか、画面の大きさに縮めてからかけるか
+        ColumnLayout {
+            visible: root.tab === "proc"
+            Layout.fillWidth: true
+            Layout.margins: 12
+            Layout.bottomMargin: 2
+            spacing: 6
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Text { text: "再生中のフィルタ"; color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+                Segmented {
+                    Layout.fillWidth: true
+                    enabled: player.controlsEnabled
+                    options: [{ text: "品質重視", value: false }, { text: "速さ重視", value: true }]
+                    value: player.filterFast
+                    onPicked: (v) => player.filterFast = v
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: player.filterSlow ? "再生が間に合っていません。速さ重視にすると軽くなります。"
+                    : player.filterFast ? "ぼかし・輪郭・平均化を、再生中だけ画面の大きさに縮めてかけます。一時停止・保存・エンコードは全画素です。"
+                                        : "ぼかし・輪郭・平均化を、いつも全画素にかけます。"
+                color: player.filterSlow ? Theme.warn : Theme.muted2
+                font.family: Theme.font; font.pixelSize: 11
+                lineHeight: 1.25
+            }
+        }
+
         Flickable {
             Layout.fillWidth: true
             Layout.fillHeight: true

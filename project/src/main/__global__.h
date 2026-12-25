@@ -96,6 +96,7 @@ struct AppSettings
     bool sobelfilterEnabled = false;
     bool gaussianfilterEnabled = false;
     bool averagingfilterEnabled = false;
+    bool filter_fast = false;           // 再生中のフィルタ: false = 品質重視（全画素）、true = 速さ重視（表示の大きさに縮めてから）
     // ---- 以下は QML 版の画像処理・表示ツール（ini の [Filter] に保存。logfile_control.cpp）----
     // フィルタの係数パラメータ（直接編集した係数は保存しない）
     int  gaussian_kernel_size = 7;      // 3 / 5 / 7 / 9

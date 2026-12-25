@@ -400,6 +400,7 @@ Page {
                 }
 
                 InfoPanel {
+                    id: infoPanel
                     z: 2      // 重なり順: タイル境界(1) < 各パネル(2) < 比較表示の境目(3)
                     visible: player.infoVisible && player.fileOpen   // 全画面でも表示トグルどおりに出す
                     anchors.top: parent.top
@@ -418,6 +419,7 @@ Page {
 
                 // 性能 HUD（左下。全画面中も出す。エンコード中は後ろが止まるので出さない）
                 PerfHud {
+                    id: perfHud
                     z: 2      // 重なり順は上と同じ
                     visible: player.perfVisible && player.fileOpen && !player.encoding
                     anchors.left: parent.left
@@ -754,6 +756,50 @@ Page {
                             enabled: win.canOperate
                             text: "この 1 枚だけ開く"
                             onClicked: player.openAsStill(true)
+                        }
+                    }
+                }
+
+                // 品質重視のフィルタで再生が間に合っていない知らせ（勝手には切り替えない。数秒で消える）
+                Rectangle {
+                    id: slowNotice
+                    z: 5
+                    property bool shown: false
+                    visible: shown && player.filterSlow && !player.encoding
+                    anchors.top: parent.top
+                    anchors.topMargin: seqNotice.visible ? 74 : 16
+                    width: slowRow.implicitWidth + 28
+                    height: 50
+                    // 中央。左の動画情報・性能 HUD、右のズームの案内に重なるなら、その間へずらす（入る幅が無ければ中央のまま）
+                    readonly property real below: anchors.topMargin + height + 8
+                    readonly property real minX: 16 + Math.max(infoPanel.visible ? infoPanel.x + infoPanel.width : 0,
+                                                               perfHud.visible && perfHud.y < below ? perfHud.x + perfHud.width : 0)
+                    readonly property real maxX: parent.width - 16 - width - (zoomNav.visible ? zoomNav.width + 16 : 0)
+                    readonly property real mid: (parent.width - width) / 2
+                    x: minX > maxX ? mid : Math.max(minX, Math.min(mid, maxX))
+                    radius: 12
+                    color: Theme.panel2
+                    border.color: Theme.dashed
+                    Connections {
+                        target: player
+                        function onFilterSlowNotice() { slowNotice.shown = true; slowTimer.restart() }
+                    }
+                    HoverHandler { id: slowHover; onHoveredChanged: if (!hovered && slowNotice.shown) slowTimer.restart() }
+                    Timer { id: slowTimer; interval: 8000; onTriggered: if (!slowHover.hovered) slowNotice.shown = false }
+                    Row {
+                        id: slowRow
+                        anchors.centerIn: parent
+                        spacing: 14
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "再生が間に合っていません（フィルタは全画素で処理中）"
+                            color: Theme.text; font.family: Theme.font; font.pixelSize: 13
+                        }
+                        ChipButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            enabled: win.canOperate
+                            text: "速さ重視にする"
+                            onClicked: player.filterFast = true
                         }
                     }
                 }

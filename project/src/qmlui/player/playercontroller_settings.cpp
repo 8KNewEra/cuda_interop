@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 // ==============================================================
 // 表示・フィルタ・再生設定
@@ -72,6 +73,47 @@ void PlayerController::setAveraging(bool on)
     g_AppSettings.averagingfilterEnabled = on;
     if (engine_) engine_->filter_change_flag = true;
     emit filterChanged();
+}
+
+void PlayerController::setFilterFast(bool on)
+{
+    if (g_AppSettings.filter_fast == on) return;
+    g_AppSettings.filter_fast = on;
+    if (engine_) engine_->filter_change_flag = true;
+    filterSlow_ = false;
+    filterSlowSecs_ = filterFineSecs_ = 0;
+    emit filterChanged();
+}
+
+void PlayerController::checkFilterSpeed()
+{
+    const AppSettings& g = g_AppSettings;
+    const bool full = !g.filter_fast && (g.gaussianfilterEnabled || g.sobelfilterEnabled || g.averagingfilterEnabled);
+    if (!full) {
+        filterSlowSecs_ = filterFineSecs_ = 0;
+        if (std::exchange(filterSlow_, false)) emit filterChanged();
+        return;
+    }
+    // 安定した順方向の再生だけ見る（止まっている間は前の判定のまま）
+    if (!engine_ || !render_active_ || reverse_flag || encode_state != STATE_NOT_ENCODE || engine_->fps <= 0) {
+        filterSlowSecs_ = filterFineSecs_ = 0;
+        return;
+    }
+    double target = VideoInfo.fps * (speed() > 0 ? speed() : 1.0);
+    qint64 vb = 0; double per = 0;
+    if (engine_->vblankGrid(vb, per) && per > 0) target = std::min(target, 1e9 / per);   // リフレッシュより速くは出ない
+    if (target <= 0) return;
+    const bool slow = engine_->fps < target * 0.9;
+    filterSlowSecs_ = slow ? filterSlowSecs_ + 1 : 0;
+    filterFineSecs_ = slow ? 0 : filterFineSecs_ + 1;
+    if (!filterSlow_ && filterSlowSecs_ >= 3) {
+        filterSlow_ = true;
+        emit filterChanged();
+        emit filterSlowNotice();
+    } else if (filterSlow_ && filterFineSecs_ >= 3) {
+        filterSlow_ = false;
+        emit filterChanged();
+    }
 }
 
 bool PlayerController::hasAlpha() const

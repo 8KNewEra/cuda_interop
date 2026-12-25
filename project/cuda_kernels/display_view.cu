@@ -62,8 +62,10 @@ template <> __device__ __forceinline__ F3 fetch<float4>(const SplitTex& t, int x
 template <typename P> __device__ __forceinline__ F3 graded(const ViewArgs&, bool, F3 c) { return c; }
 template <> __device__ __forceinline__ F3 graded<float4>(const ViewArgs& a, bool orig, F3 c)
 {
-    if (orig || !a.gradeOn) return c;
-    const HdrRgb v = hdrGrade({ c.r, c.g, c.b }, a.grade);
+    if (orig || (!a.gradeOn && !a.tapScale)) return c;
+    HdrRgb v = { c.r, c.g, c.b };
+    if (a.gradeOn) v = hdrGrade(v, a.grade);
+    if (a.tapScale) v = { hdrToGrade(v.r, a.grade), hdrToGrade(v.g, a.grade), hdrToGrade(v.b, a.grade) };
     return { v.r, v.g, v.b };
 }
 
@@ -88,6 +90,51 @@ __device__ F3 filtered(const ViewArgs& a, bool orig, float x0, float x1, float y
     }
     const float inv = 1.0f / float(nx * ny);
     return { r * inv, g * inv, b * inv };
+}
+
+// ---- 速さ重視のフィルタ用の小さい画像（ViewArgs::small）----
+template <typename P> __device__ __forceinline__ F3 smallValue(ushort4 v) { const float k = 1.0f / 65535.0f; return { v.x * k, v.y * k, v.z * k }; }
+template <> __device__ __forceinline__ F3 smallValue<float4>(ushort4 v)
+{
+    return { __half2float(__ushort_as_half(v.x)), __half2float(__ushort_as_half(v.y)), __half2float(__ushort_as_half(v.z)) };
+}
+template <typename P> __device__ __forceinline__ ushort4 smallPixel(F3 c)
+{
+    return make_ushort4((unsigned short)__float2uint_rn(clamp01(c.r) * 65535.0f), (unsigned short)__float2uint_rn(clamp01(c.g) * 65535.0f),
+                        (unsigned short)__float2uint_rn(clamp01(c.b) * 65535.0f), 65535);
+}
+template <> __device__ __forceinline__ ushort4 smallPixel<float4>(F3 c)
+{
+    return make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
+                        __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f)));
+}
+template <typename P> __device__ __forceinline__ F3 smallLoad(const ViewArgs::Small& s, int x, int y)
+{
+    const char* row = static_cast<const char*>(s.ptr) + size_t(clampi(y, 0, s.h - 1)) * s.pitch;
+    return smallValue<P>(reinterpret_cast<const ushort4*>(row)[clampi(x, 0, s.w - 1)]);
+}
+// 元画像の位置 (u, v) の値
+template <typename P> __device__ F3 smallAt(const ViewArgs::Small& s, float u, float v)
+{
+    const float fx = (u - s.x0) / s.stepX, fy = (v - s.y0) / s.stepY;
+    if (!s.linear) return smallLoad<P>(s, int(floorf(fx)), int(floorf(fy)));
+    const float gx = fx - 0.5f, gy = fy - 0.5f;
+    const int   ix = int(floorf(gx)), iy = int(floorf(gy));
+    const float ax = gx - float(ix), ay = gy - float(iy);
+    const F3 a = smallLoad<P>(s, ix, iy), b = smallLoad<P>(s, ix + 1, iy), c = smallLoad<P>(s, ix, iy + 1), d = smallLoad<P>(s, ix + 1, iy + 1);
+    auto mix = [&](float p, float q, float r, float t) { return (p + (q - p) * ax) * (1.0f - ay) + (r + (t - r) * ax) * ay; };
+    return { mix(a.r, b.r, c.r, d.r), mix(a.g, b.g, c.g, d.g), mix(a.b, b.b, c.b, d.b) };
+}
+// 小さい画像を作る: 縮めるときは表示と同じ平均、切り出し（step = 1）は画素をそのまま
+template <typename P> __device__ void shrinkBody(const ViewArgs& a, void* dst)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    const ViewArgs::Small& s = a.small;
+    if (x >= s.w || y >= s.h) return;
+    const float u = s.x0 + float(x) * s.stepX, v = s.y0 + float(y) * s.stepY;
+    const F3 c = s.stepX == 1.0f && s.stepY == 1.0f ? graded<P>(a, false, fetch<P>(a.proc, int(u), int(v)))
+                                                   : filtered<P>(a, false, u, u + s.stepX, v, v + s.stepY);
+    reinterpret_cast<ushort4*>(static_cast<char*>(dst) + size_t(y) * s.pitch)[x] = smallPixel<P>(c);
 }
 
 // アルファだけを同じ読み方で（市松模様のとき）
@@ -198,7 +245,8 @@ __device__ void viewBody(const ViewArgs& a)
         }
         useOrig = d < cut;
     }
-    F3 c = a.nearest ? graded<P>(a, useOrig, fetch<P>(useOrig ? a.orig : a.proc, iu, iv))
+    F3 c = !useOrig && a.small.ptr ? smallAt<P>(a.small, cu, cv)
+         : a.nearest ? graded<P>(a, useOrig, fetch<P>(useOrig ? a.orig : a.proc, iu, iv))
                      : filtered<P>(a, useOrig, u0, u1, v0, v1);
     const F3 src = c;
     const float peak = useOrig ? a.hdrPeakOrig : a.hdrPeak;
@@ -266,3 +314,8 @@ display_view_rgba16_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<ushort4>(a);
 
 extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
 display_view_rgba16f_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<float4>(a); }
+
+// 速さ重視のフィルタ用の小さい画像を作る（dst は a.small と同じ並びの線形バッファ）
+extern "C" __global__ void display_shrink_rgba8_kernel(dispgpu::ViewArgs a, void* dst)   { dispgpu::shrinkBody<uchar4>(a, dst); }
+extern "C" __global__ void display_shrink_rgba16_kernel(dispgpu::ViewArgs a, void* dst)  { dispgpu::shrinkBody<ushort4>(a, dst); }
+extern "C" __global__ void display_shrink_rgba16f_kernel(dispgpu::ViewArgs a, void* dst) { dispgpu::shrinkBody<float4>(a, dst); }

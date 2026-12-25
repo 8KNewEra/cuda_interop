@@ -129,6 +129,9 @@ public:
     //   引数は dispgpu::ViewArgs（cuda_kernels/display_view.h）。rgba16 は入力の形式（10bit 経路）。hdr なら入力は RGBA16F（a.hdrPeak を使う）
     // ==========================================================
     bool display_view(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream);
+    // 速さ重視のフィルタ（5.7）: a.proc（補正まで済んだもの）の映す範囲を小さい画像にして、フィルタ（ガウシアン・ソーベル・平均化）をかけ、
+    //   a.small を埋める（この後の display_view がそこから読む）。係数は縮めた分に合わせて狭める
+    bool proc_view(dispgpu::ViewArgs& a, const ProcParams& p, bool rgba16, bool hdr, cudaStream_t stream);
 
 private:
     // ---- 処理パスのカーネルの起動（cuda_imageprocess.cpp）----
@@ -144,6 +147,8 @@ private:
     // src をそのまま dst へ写す（ON のパスが無いとき。ふつうは呼ぶ側が処理後を作らず処理前を使う）
     bool proc_copy(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, cudaStream_t stream);
 
+    bool display_shrink(const dispgpu::ViewArgs& a, void* dst, bool rgba16, bool hdr, cudaStream_t stream);
+
     // ---- 処理パスの並びとバッファ（cuda_imageprocess_filters.cpp）----
     struct ProcBuf { void* ptr = nullptr; size_t pitch = 0; };
     bool proc_into(const procgpu::Image& src, const procgpu::Image& dst, int w, int h, bool rgba16, bool hdr,
@@ -157,6 +162,8 @@ private:
     ProcBuf procBuf_[kProcBufs];
     int     procBufW_ = 0, procBufH_ = 0;
     bool    procBuf16_ = false;
+    ProcBuf viewBuf_[2];                  // 速さ重視のフィルタの小さい画像（表示の大きさ。交互に使う）
+    int     viewBufW_ = 0, viewBufH_ = 0;
     float*  procCurve_ = nullptr;         // トーンカーブの表（デバイス。256 段 × RGB）
     QString procShortage_;                // 空きが足りずに確保しなかった説明（proc_vram_shortage）
     int     procFitBufs_ = kProcBufs;     // 今の空きで持てるバッファの数（proc_vram_fit_bufs）

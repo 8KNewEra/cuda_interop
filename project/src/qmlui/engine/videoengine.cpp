@@ -617,14 +617,15 @@ static bool procFast()
 bool VideoEngine::gradesOnUpload()
 {
     updateProcParams();
-    if (!onlyColor()) return false;   // フィルタもあるときは、最初のフィルタが入力を読むときに補正をかける
+    // フィルタもあるときは、最初のフィルタが入力を読むときに補正をかける（速さ重視の再生中は、フィルタが表示のときなので変換と一緒）
+    if (!procParams_.colorPass() || (procParams_.filterPass() && !fastFilters())) return false;
     if (hdr_) return (!procFast() || encode_state == STATE_ENCODING) && CUDA_IMG_Proc->hdr_grade_args(procParams_, gradeArgs_, interop_stream);
     return CUDA_IMG_Proc->proc_color_args(procParams_, colorArgs_, interop_stream);
 }
 
-bool VideoEngine::onlyColor() const
+bool VideoEngine::fastFilters() const
 {
-    return procParams_.colorPass() && !procParams_.filterPass();
+    return g_AppSettings.filter_fast && playing_ && procParams_.filterPass() && encode_state == STATE_NOT_ENCODE && !screenshot_flag;
 }
 
 bool VideoEngine::wantsInput() const
@@ -878,13 +879,14 @@ void VideoEngine::updateProcParams()
 // 処理パス: 全解像度の入力 → 処理後。ON のパスが無ければ処理後を作らず入力をそのまま使う（procIsInput_）
 bool VideoEngine::process()
 {
+    viewFiltered_ = fastFilters();
     if (std::exchange(uploadGraded_, false)) {   // 変換しながら補正した
         procIsInput_ = gradeLazy_ = sdrReady_ = false;
         procShortNotified_ = false;
         sdrShortage_.clear();
         return encodeSdrReady();
     }
-    if (hdr_ && !procParams_.filterPass()) {   // HDR 素材で補正だけ・何もなし（フィルタがあれば下の SDR と同じ流れ）
+    if (hdr_ && (viewFiltered_ || !procParams_.filterPass())) {   // HDR 素材で補正だけ・何もなし（フィルタがあれば下の SDR と同じ流れ）
         procShortNotified_ = false;
         const bool on = procParams_.colorPass();
         bool ok = true;
@@ -906,13 +908,19 @@ bool VideoEngine::process()
     }
     bool ok = true;
     sdrShortage_.clear();
-    if (CUDA_ImageProcess::proc_is_identity(procParams_)) {
+    ProcParams colorOnly;
+    if (viewFiltered_) {
+        colorOnly = procParams_;
+        colorOnly.gaussianOn = colorOnly.sobelOn = colorOnly.averagingOn = false;
+    }
+    const ProcParams& p = viewFiltered_ ? colorOnly : procParams_;
+    if (CUDA_ImageProcess::proc_is_identity(p)) {
         procIsInput_ = true;
         procShortNotified_ = false;
     } else {
         procIsInput_ = gradeLazy_ = sdrReady_ = false;
         perf_.filterCudaBegin(interop_stream);
-        ok = CUDA_IMG_Proc->proc_run(frames_.in().image(), frames_.proc().image(), width_, height_, rgba16_, hdr_, procParams_,
+        ok = CUDA_IMG_Proc->proc_run(frames_.in().image(), frames_.proc().image(), width_, height_, rgba16_, hdr_, p,
                                      interop_stream);
         perf_.filterCudaEnd(interop_stream);
         if (!ok) {
@@ -976,6 +984,7 @@ bool VideoEngine::rerenderNeeded(const VideoFrame& Frame) const
 {
     return !frame_valid_ || Frame.FrameNo != rendered_.frameNo
         || filter_change_flag || kernel_change_flag || screenshot_flag
+        || (viewFiltered_ && !playing_)   // 速さ重視で描いたコマで止まった: 全画素で描き直す
         || g_AppSettings.histgram_flag != histRendered_;
 }
 

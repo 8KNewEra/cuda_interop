@@ -58,7 +58,7 @@ struct ImageSequence
     QString key() const;
     // 画像 path が出るコマ（この並びに無ければ -1）
     int frameOf(const QString& path) const;
-    // このアプリが保存した画像の名前か（screenshot_…_No.120.png）。番号で終わるが連番ではない
+    // このアプリが保存した画像の名前か（screenshot_…_No.120.png、2 枚目からは …_No.120_2.png）。番号で終わるが連番ではない
     static bool isScreenshotName(const QString& path);
     // フォルダの中の画像のファイル名を、数字の大きさを見た名前順で（図2 → 図10）
     static QStringList imagesIn(const QString& dir);

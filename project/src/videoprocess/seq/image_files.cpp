@@ -100,7 +100,7 @@ int ImageSequence::frameOf(const QString& path) const
 // 名前は VideoEngine の画像保存（videoengine_screenshot.cpp）と合わせる
 bool ImageSequence::isScreenshotName(const QString& path)
 {
-    static const QRegularExpression re(QStringLiteral("^screenshot_.*_No\\.\\d+\\.[^.]+$"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression re(QStringLiteral("^screenshot_.*_No\\.\\d+(_\\d+)?\\.[^.]+$"), QRegularExpression::CaseInsensitiveOption);
     return re.match(QFileInfo(path).fileName()).hasMatch();
 }
 

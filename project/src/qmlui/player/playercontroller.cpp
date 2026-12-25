@@ -58,6 +58,10 @@ PlayerController::PlayerController(QObject* parent)
         collectPerf();
     });
 
+    filterSpeedTimer_.setInterval(1000);
+    connect(&filterSpeedTimer_, &QTimer::timeout, this, &PlayerController::checkFilterSpeed);
+    filterSpeedTimer_.start();
+
     infoTimer_.setInterval(500);
     connect(&infoTimer_, &QTimer::timeout, this, [this] {
         GuiActivity::Scope gui("infoTimer");
