@@ -1,7 +1,7 @@
 // ==============================================================
 // 10bit 経路: デコード結果 → RGBA16（全解像度の画像へ surface 経由で直接書く）
 //
-//   10bit 以上の素材のときだけ使う（8bit 素材は decode_8bit.cu の RGBA8 経路）。
+//   10bit 以上の素材と、8bit の HDR 素材（PQ / HLG。後半の *_nv12_to_rgba16f_*）で使う（8bit の SDR 素材は decode_8bit.cu の RGBA8 経路）。
 //   切り替えは VideoEngine::upload が素材ごとに自動で行う。
 //
 //   前半: NVDEC の P010（10bit を 16bit の上位に詰めた NV12 形式）。タイル分割（1〜16 本。tile_layout.h）は
@@ -54,7 +54,7 @@ __device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y
     write_linear16f(out, x, y, hdrToLinear(R, G, B, src), map);
 }
 
-// 10bit の Y / U / V → RGB（0..1）。BT.709 limited は以前の式・値そのまま
+// Y / U / V → RGB（0..1）。c は値のビット数で作った係数（HDR の NV12 だけ 8bit、ほかは 10bit）。BT.709 limited は以前の式・値そのまま
 __device__ __forceinline__ void yuv10_to_rgb(int Y10, int U10, int V10, const YuvCoef& c, float& R, float& G, float& B)
 {
     float Yf = (Y10 - c.yOff) / c.yDiv;
@@ -172,6 +172,13 @@ __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, i
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src, map });
 }
 
+// 8bit の HDR 素材（NV12）。c は 8bit で作ったもの。RGBA8 を通さず直接リニアにする（途中で丸めない）
+extern "C"
+__global__ void decode_rows_nv12_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
+{
+    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba16f{ out, c, src, map });
+}
+
 // Dolby Vision プロファイル 5（専用の色形式。dovi_color.h）。読み方は同じで、色の計算だけ違う
 namespace {
 struct WriteDovi {
@@ -226,9 +233,16 @@ __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSur
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade, map });
 }
 
-// 画素ごとの予備（先頭・pitch が 16 の倍数でないとき）
 extern "C"
-__global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
+__global__ void decode_rows_nv12_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
+                                                          YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map)
+{
+    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade, map });
+}
+
+// 画素ごとの予備（先頭・pitch が 16 の倍数でないとき）。T・SHIFT: P010 は uint16_t・6、NV12 は uint8_t・0
+template <typename T, int SHIFT>
+__device__ __forceinline__ void tiles_to_rgba16f(const SplitSurf& out, const P010Tiles& t, int outW, int outH, const YuvCoef& c, const HdrSource& src, const HdrPeakMap& map)
 {
     const int ox = blockIdx.x * blockDim.x + threadIdx.x;
     const int oy = blockIdx.y * blockDim.y + threadIdx.y;
@@ -237,10 +251,22 @@ __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, in
     const int q  = ty * t.cols + tx;
     if (tx >= t.cols || q >= t.count) return;
     const int sx = ox - tx * t.srcW, sy = oy - ty * t.srcH;
-    const uint16_t* y_row  = reinterpret_cast<const uint16_t*>(t.y[q]  + sy * t.yp[q]);
-    const uint16_t* uv_row = reinterpret_cast<const uint16_t*>(t.uv[q] + (sy >> 1) * t.uvp[q]);
+    const T* y_row  = reinterpret_cast<const T*>(t.y[q]  + sy * t.yp[q]);
+    const T* uv_row = reinterpret_cast<const T*>(t.uv[q] + (sy >> 1) * t.uvp[q]);
     const int uv_x = sx & ~1;
     float R, G, B;
-    yuv10_to_rgb(y_row[sx] >> 6, uv_row[uv_x] >> 6, uv_row[uv_x + 1] >> 6, c, R, G, B);
+    yuv10_to_rgb(y_row[sx] >> SHIFT, uv_row[uv_x] >> SHIFT, uv_row[uv_x + 1] >> SHIFT, c, R, G, B);
     write_rgba16f(out, ox, oy, R, G, B, src, map);
+}
+
+extern "C"
+__global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
+{
+    tiles_to_rgba16f<uint16_t, 6>(out, t, outW, outH, c, src, map);
+}
+
+extern "C"
+__global__ void nv12_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
+{
+    tiles_to_rgba16f<uint8_t, 0>(out, t, outW, outH, c, src, map);
 }

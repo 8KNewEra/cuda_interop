@@ -111,8 +111,9 @@ public:
     //   変えたら今のコマを描き直す（turnChanged で VideoItem が映す範囲を渡し直す）
     int     turn()            const { return turn_; }
     void    setTurn(int turn);
-    // 10bit 経路か（全解像度の画像が RGBA16）。10bit 以上の素材のとき upload が自動で切り替える
+    // 10bit 経路か（全解像度の画像が 1 画素 8 バイト）。10bit 以上か HDR の素材のとき upload が自動で切り替える
     bool    highBitDepth()    const { return rgba16_; }
+    bool    canBeHdr()        const { return canBeHdr_; }   // 今の素材を PQ / HLG として読めるか（「素材の種類」を選べるか）
     bool    hdrSource()       const { return hdr_; }   // 今の素材を HDR（RGBA16F）で処理している
     // HDR 素材の出し方（docs/RENDER_CORE.md 1.5）。PresentHost が表示モードとモニターの状態から決めて渡す（setHdrOut）。
     //   次に描くコマから使い、止まっていれば今のコマを描き直す
@@ -517,6 +518,8 @@ private:
     quint64 peakCurve_ = 0;
     float peakSrc_ = 0, peakProc_ = 1;
     bool wantsHdr(const VideoFrame& Frame) const;
+    bool canBeHdr(const VideoFrame& Frame) const;
+    bool canBeHdr_ = false;
     float hdrPeak() const;                              // 素材の最大の明るさ ÷ 203 nit
     // 場面ごとの明るさ（AppSettings::hdr_peak_scene。hdr_peak.h）: 圧縮の基準を毎コマ測る。false なら上の 2 つ（動画全体の最大）
     const float* scenePeaks();                          // 今のコマの値（デバイス）。使わない・測れないなら null

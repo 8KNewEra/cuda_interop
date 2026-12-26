@@ -1,6 +1,6 @@
 // ==============================================================
 // 8bit 経路: デコード結果 → RGBA8（全解像度の画像へ surface 経由で直接書く）
-//   8bit の素材だけが来る（9bit 以上の素材は decode_10bit.cu の RGBA16 経路。VideoEngine::wantsRgba16）
+//   8bit の SDR 素材だけが来る（9bit 以上と、8bit の HDR 素材は decode_10bit.cu の経路。VideoEngine::wantsRgba16）
 //
 //   前半: NVDEC の NV12。行ごとのカーネル（decode_rows_nv12_to_rgba8_kernel、decode_rows.cuh）が本線で、
 //         圧縮転送の詰めたタイルもこれで読む。画素ごとの nv12_tiles_to_rgba8_surf_kernel は先頭・pitch が 16 の倍数で

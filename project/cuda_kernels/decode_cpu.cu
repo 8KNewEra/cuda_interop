@@ -36,7 +36,7 @@ __global__ void cpu_to_rgba16_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L
     out.write(make_ushort4(p.r, p.g, p.b, p.a), x, y);
 }
 
-// HDR 素材（PQ / HLG。9bit 以上の整数）→ RGBA16F（BT.2020 のリニア。hdr_color.h）。信号の読み方は RGBA16 と同じ
+// HDR 素材（PQ / HLG。整数。8bit 以下も）→ RGBA16F（BT.2020 のリニア。hdr_color.h）。信号の読み方は RGBA16 と同じ
 extern "C"
 __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs)
 {

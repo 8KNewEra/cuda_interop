@@ -235,7 +235,7 @@ QString PlayerController::sourcePrimTag() const
     }
 }
 
-bool PlayerController::sourceHighBit() const { return run_decode_thread && !opening_ && engine_ && engine_->highBitDepth(); }
+bool PlayerController::sourceCanBeHdr() const { return run_decode_thread && !opening_ && engine_ && engine_->canBeHdr(); }
 
 void PlayerController::setHdrPeakDown10(int v)
 {

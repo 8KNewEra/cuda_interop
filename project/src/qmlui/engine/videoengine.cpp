@@ -328,7 +328,8 @@ void VideoEngine::upload(const VideoFrame& Frame)
     // 変換のストリーム: デコーダが枠の使い回しを待つコマ（consumed 付き）なら non-blocking、そうでなければ blocking
     setInteropNonBlocking(Frame.consumed != nullptr);
 
-    // 解像度・処理経路（10bit 以上の素材は RGBA16、それ以外は RGBA8）の変更に対応する
+    // 解像度・処理経路（10bit 以上と HDR の素材は 1 画素 8 バイト、それ以外は RGBA8）の変更に対応する
+    canBeHdr_ = canBeHdr(Frame);
     const int want_w = VideoInfo.width  * VideoInfo.width_scale;
     const int want_h = VideoInfo.height * VideoInfo.height_scale;
     const bool want16 = wantsRgba16(Frame);
@@ -554,6 +555,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
     bool aligned = false, packed = false;
     const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
     const YuvCoef c = yuvCoef();
+    const bool nv12 = VideoInfo.bitdepth <= 8;
     if (hdr_) {
         peakMap_ = g_AppSettings.hdr_peak_scene ? CUDA_IMG_Proc->hdr_peak_map(width_, height_) : HdrPeakMap{};
         if (!aligned && packed) {
@@ -571,7 +573,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
         }
         if (aligned && gradesOnUpload()) {
             area_ = writeArea();
-            uploadGraded_ = CUDA_IMG_Proc->decode_p010_to_rgba16f_graded(surf, frames_.proc().surf, area_, t, width_, height_, c,
+            uploadGraded_ = CUDA_IMG_Proc->decode_tiles_to_rgba16f_graded(surf, frames_.proc().surf, area_, t, nv12, width_, height_, c,
                                                                          VideoInfo.color.hdrSource(), gradeArgs_, peakMap_, interop_stream);
             if (uploadGraded_) {
                 peakMapped_ = peakMap_.px != nullptr;
@@ -579,7 +581,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
                 return true;
             }
         }
-        const bool ok = CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, VideoInfo.color.hdrSource(), !aligned,
+        const bool ok = CUDA_IMG_Proc->decode_tiles_to_rgba16f(surf, t, nv12, width_, height_, c, VideoInfo.color.hdrSource(), !aligned,
                                                               peakMap_, interop_stream);
         peakMapped_ = ok && peakMap_.px;
         return ok;
@@ -603,27 +605,34 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
                    : CUDA_IMG_Proc->nv12_tiles_to_rgba8_surf (surf, t, width_, height_, c, interop_stream);
 }
 
-// YUV → RGB の係数（素材の色の行列とレンジ。値のビット数は経路で決まる: RGBA16 は 10bit、RGBA8 は 8bit。docs/DECODE_CORE.md 5.4）
+// YUV → RGB の係数（素材の色の行列とレンジ。値のビット数は NVDEC の出力: P010 は 10bit、NV12 は 8bit。docs/DECODE_CORE.md 5.4）
 YuvCoef VideoEngine::yuvCoef() const
 {
-    return VideoInfo.color.yuv(rgba16_ ? 10 : 8);
+    return VideoInfo.color.yuv(VideoInfo.bitdepth > 8 ? 10 : 8);
 }
 
-// この素材を 10bit 経路（RGBA16）で処理するか（NVDEC: bitdepth が 9 以上。CPU デコード: 9bit 以上の成分・浮動小数のプレーン）
+// この素材を 10bit 経路（1 画素 8 バイト）で処理するか（HDR の素材。NVDEC: bitdepth が 9 以上。CPU デコード: 9bit 以上の成分・浮動小数のプレーン）
 bool VideoEngine::wantsRgba16(const VideoFrame& Frame) const
 {
+    if (wantsHdr(Frame)) return true;
     if (Frame.src_mode == SRC_NV12_TILE) return VideoInfo.bitdepth > 8;
     if (Frame.src_mode == SRC_CPU_PLANES) return Frame.plane_layout.wants16();
     return false;
 }
 
-// この素材を HDR（入力 RGBA16F）で処理するか。PQ / HLG の 9bit 以上だけ。浮動小数（EXR など）と透明度のある画像は今までどおり。
+// PQ / HLG として読める素材か（ビット数は問わない）。浮動小数（EXR など）と透明度のある画像は読めない
+bool VideoEngine::canBeHdr(const VideoFrame& Frame) const
+{
+    if (Frame.src_mode == SRC_NV12_TILE) return true;
+    return Frame.src_mode == SRC_CPU_PLANES && !Frame.plane_layout.is_float && !Frame.plane_layout.hasAlpha();
+}
+
+// この素材を HDR（入力 RGBA16F）で処理するか。印か手の指定が PQ / HLG のものだけ。
 //   CUDA_VIEWER_HDR=0 なら使わない（以前と同じ = PQ / HLG の値を SDR として出す）
 bool VideoEngine::wantsHdr(const VideoFrame& Frame) const
 {
     static const bool enabled = qEnvironmentVariable("CUDA_VIEWER_HDR").trimmed() != "0";
-    if (!enabled || VideoInfo.color.trc == HDR_TRC_NONE || !wantsRgba16(Frame)) return false;
-    return Frame.src_mode != SRC_CPU_PLANES || (!Frame.plane_layout.is_float && !Frame.plane_layout.hasAlpha());
+    return enabled && VideoInfo.color.trc != HDR_TRC_NONE && canBeHdr(Frame);
 }
 
 static bool procFast()
@@ -788,7 +797,7 @@ void VideoEngine::trimSdr()
 }
 
 // CPU デコードのプレーン → 全解像度の入力（画素形式によらない 1 本。読み方は Frame.plane_layout。docs/DECODE_CORE.md 4.1）
-//   YUV（と整数の GRAY）の係数は値のビット数で作る（8bit は RGBA8 の式、9bit 以上は RGBA16 の式。以前の 6 形式は同じ値）
+//   YUV（と整数の GRAY）の係数は値のビット数で作る（8bit の SDR は RGBA8 の式、9bit 以上と HDR は RGBA16 の式。以前の 6 形式は同じ値）
 bool VideoEngine::cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& surf, bool keepAlpha)
 {
     PlaneLayout L = Frame.plane_layout;

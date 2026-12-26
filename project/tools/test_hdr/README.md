@@ -37,6 +37,7 @@ HDR のままの書き出しを確かめるとき:
 | `pq_chart_sei4000` | 情報が映像の中（HEVC の SEI）だけにある。動画情報の Color が「4000 nit」で、`pq_chart_4000` と同じ結果になること |
 | `pq_chart_av1_4000` | 同じことを AV1 で（作るのに libsvtav1 が要る。再生は AV1 の NVDEC がある GPU） |
 | `hlg_chart` | HLG |
+| `hlg_chart_8bit` / `pq_chart_8bit` | 8bit の HLG / PQ。`hlg_chart` / `pq_chart_1000` とほぼ同じ絵になること（暗い灰色と色は、8bit の刻みの分だけずれる） |
 | `pq_chart_422_12bit` | 4:2:2 12bit。タイルとは別の変換を通る |
 | `pq_chart_8k_tiles2x2` | 8K をタイル 2×2 で。継ぎ目に線や段差が出ないこと |
 | `dv5_chart` | Dolby Vision プロファイル 5 の印と色形式だけで、補正（RPU）が無いもの。標準の行列だけで `pq_chart_1000` とほぼ同じ絵になること |

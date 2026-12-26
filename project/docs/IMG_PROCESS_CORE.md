@@ -153,7 +153,7 @@ sequenceDiagram
 
 | | 8bit 経路 | 10bit 経路 |
 |---|---|---|
-| 選ばれる素材 | 8bit 素材 | 9bit 以上（NVDEC の P010、CPU デコードの 10bit プレーン。`wantsRgba16`） |
+| 選ばれる素材 | 8bit の SDR 素材 | HDR（PQ / HLG。8bit も）と、9bit 以上（NVDEC の P010、CPU デコードの 10bit プレーン。`wantsRgba16`） |
 | 全解像度の画像 | RGBA8 | RGBA16 |
 | 処理パス | `*_rgba8_kernel`（値は 0..1 の float で計算し、RGBA8 へ丸めて書く） | `*_rgba16_kernel`（RGBA16 へ丸めて書く） |
 | 表示 | 組のテクスチャは RGBA16F（半精度。どちらの経路も同じ） | 同じ |

@@ -124,7 +124,7 @@ class PlayerController : public QObject
     Q_PROPERTY(int  hdrCurve     READ hdrCurve     WRITE setHdrCurve     NOTIFY hdrChanged)   // 明るい所の縮め方（HdrCurve）
     Q_PROPERTY(bool gamutSoft    READ gamutSoft    WRITE setGamutSoft    NOTIFY hdrChanged)   // BT.709 からはみ出す色を、色合いを保って収める
     Q_PROPERTY(int  dolbyOnly    READ dolbyOnly    NOTIFY stateChanged)   // 正しく出せない Dolby Vision なら、そのプロファイル（違えば 0）
-    Q_PROPERTY(bool sourceHighBit READ sourceHighBit NOTIFY stateChanged)                     // 9bit 以上（PQ / HLG として読める）
+    Q_PROPERTY(bool sourceCanBeHdr READ sourceCanBeHdr NOTIFY stateChanged)                   // PQ / HLG として読める（浮動小数・透明度つきの画像でない）
     Q_PROPERTY(bool hdrPeakScene READ hdrPeakScene WRITE setHdrPeakScene NOTIFY hdrChanged)   // 圧縮の基準: 場面ごと（false = 動画全体）
     Q_PROPERTY(int  hdrPeakDown10 READ hdrPeakDown10 WRITE setHdrPeakDown10 NOTIFY hdrChanged)   // 場面が暗くなるときに追いかける時間（0.1 秒単位）
     Q_PROPERTY(int  hdrSceneNit  READ hdrSceneNit  NOTIFY hdrSceneChanged)   // 今の場面の最大の明るさ（0 = 測っていない）
@@ -250,7 +250,7 @@ public:
     int  sourcePrim() const { return g_AppSettings.source_prim; }
     void setSourcePrim(int prim);
     QString sourcePrimTag() const;
-    bool sourceHighBit() const;
+    bool sourceCanBeHdr() const;
     bool hdrPeakScene() const { return g_AppSettings.hdr_peak_scene; }
     void setHdrPeakScene(bool on);
     int  hdrPeakDown10() const { return g_AppSettings.hdr_peak_down10; }

@@ -40,12 +40,13 @@ public:
                                int width, int height, const YuvCoef& c, HdrSource hs, cudaStream_t stream);
     //   map: 場面ごとの明るさの、測る点の値も書く（hdr_peak_map。px が null なら書かない）
     //   perPixel: 画素ごとの予備（先頭・pitch が 16 の倍数でないとき。詰めたタイルは扱えない）
-    bool decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+    //   nv12: 8bit の素材（c も 8bit で作る）。false なら P010
+    bool decode_tiles_to_rgba16f(SplitSurf out, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
                                 HdrSource hs, bool perPixel, const HdrPeakMap& map, cudaStream_t stream);
     //   Dolby Vision プロファイル 5（dovi_color.h）。行ごとのカーネルだけ
     bool decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const DoviParams& params, const HdrPeakMap& map, cudaStream_t stream);
     //   変換しながら補正をかけて out（処理後）へ。補正前が要る所は in へも（area）。行ごとのカーネルだけ
-    bool decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+    bool decode_tiles_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
                                        HdrSource hs, const HdrGradeArgs& grade, const HdrPeakMap& map, cudaStream_t stream);
     //   RGBA16F の画像 → SDR の RGBA16（保存・SDR での書き出し用）。peak: 処理後の最大の明るさ ÷ 203（scenePeak があればそこから）。grade があれば補正をかけてから（in は補正前）
     bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream);

@@ -709,7 +709,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 ### 5.1 8bit / 10bit の経路の選択
 
-- **10bit 経路（全解像度の入力 RGBA16）**: `wantsRgba16` が真のとき。NVDEC は `VideoInfo.bitdepth > 8`、CPU 系は 10bit のプレーン
+- **10bit 経路（全解像度の入力 RGBA16）**: `wantsRgba16` が真のとき。HDR（PQ / HLG）の素材（8bit も）、NVDEC は `VideoInfo.bitdepth > 8`、CPU 系は 10bit のプレーン
   （`YUV420P_10` / `YUV422P_10` / `GBRP_10`）。QML 版だけ。
 - **8bit 経路（RGBA8）**: それ以外。
 - 切り替えは素材ごとに自動（全解像度の画像を作り直す）。以降の画像処理・ヒストグラム・書き出しもこの深さで動く
@@ -726,7 +726,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 - 9bit 以上・浮動小数のプレーンは必ず 10bit 経路に入る（`wantsRgba16` → `PlaneLayout::wants16`）。
 - 以前の CPU デコードの 6 本（`yuv420p_to_RGBA_8bit_surf` / `yuv422p_…` / `uyvy422_…` / `yuv420p10_to_rgba16_surf` / `yuv422p10_…` / `gbrp10_…`）は
   2026-12-17 に `cpu_to_rgba8/16_kernel` の 1 組にした（同じ値になることを確かめた。4.1）。
-- 色の行列とレンジは素材ごと（5.4）。HDR（PQ / HLG）の 9bit 以上は RGBA16F（リニア）に直す（`PLAN_HDR.md`）。
+- 色の行列とレンジは素材ごと（5.4）。HDR（PQ / HLG）は RGBA16F（リニア）に直す（NV12 は `decode_rows_nv12_to_rgba16f_*`、P010 は `decode_rows_p010_to_rgba16f_*`。`PLAN_HDR.md`）。
 - NVDEC の本線は行ごとのカーネル（`decode_rows.cuh`）。1 ブロック = 1 タイルの Y 2 行 ＋ UV 1 行、1 スレッド 16 バイトずつ読み、
   タイルごとに読み方を切り替える（普段の NVDEC の並び / 圧縮転送の詰めた並び ＋ 差分戻し）。書き込みは共有メモリ経由でまとめる。
   タイル数によらず 1 回の起動（grid = (タイルの高さ / 2, タイル数)）。エンコード側の `encode_rows.cuh` と対。

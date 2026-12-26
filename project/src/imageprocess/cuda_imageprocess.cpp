@@ -72,8 +72,11 @@ extern "C"{
     // ---- HDR 素材（RGBA16F）: decode_cpu.cu / decode_10bit.cu / hdr_sdr.cu ----
     __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs);
     __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
+    __global__ void decode_rows_nv12_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     __global__ void decode_rows_p010_dovi_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, DoviParams p, HdrPeakMap map);
     __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map);
+    __global__ void decode_rows_nv12_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map);
+    __global__ void nv12_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     __global__ void encode_rows_rgba16f_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc);   // encode_10bit.cu
     __global__ void proc_color_rgba16f_kernel(SplitTex in, SplitSurf out, int width, int height, HdrGradeArgs a);   // proc_hdr.cu
@@ -144,7 +147,7 @@ bool CUDA_ImageProcess::cpu_frame_to_surf_hdr(SplitSurf out, const PlanePtrs& sr
     return launch_check(err, "cpu_to_rgba16f_kernel");
 }
 
-bool CUDA_ImageProcess::decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+bool CUDA_ImageProcess::decode_tiles_to_rgba16f(SplitSurf out, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
                                                HdrSource hs, bool perPixel, const HdrPeakMap& map, cudaStream_t stream)
 {
     HdrPeakMap m = map;
@@ -153,13 +156,15 @@ bool CUDA_ImageProcess::decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& t
     void* args[] = { &out, &t, &outW, &outH, &cc, &hs, &m };
     if (perPixel) {
         dim3 block(32, 32);
-        cudaError_t err = cudaLaunchKernel((const void*)p010_tiles_to_rgba16f_surf_kernel, plane_grid(outW, outH, block), block, args, 0, stream);
-        return launch_check(err, "p010_tiles_to_rgba16f_surf_kernel");
+        const void* k = nv12 ? (const void*)nv12_tiles_to_rgba16f_surf_kernel : (const void*)p010_tiles_to_rgba16f_surf_kernel;
+        cudaError_t err = cudaLaunchKernel(k, plane_grid(outW, outH, block), block, args, 0, stream);
+        return launch_check(err, nv12 ? "nv12_tiles_to_rgba16f_surf_kernel" : "p010_tiles_to_rgba16f_surf_kernel");
     }
     dim3 block(256);
     dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
-    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_to_rgba16f_kernel, grid, block, args, 0, stream);
-    return launch_check(err, "decode_rows_p010_to_rgba16f_kernel");
+    const void* k = nv12 ? (const void*)decode_rows_nv12_to_rgba16f_kernel : (const void*)decode_rows_p010_to_rgba16f_kernel;
+    cudaError_t err = cudaLaunchKernel(k, grid, block, args, 0, stream);
+    return launch_check(err, nv12 ? "decode_rows_nv12_to_rgba16f_kernel" : "decode_rows_p010_to_rgba16f_kernel");
 }
 
 bool CUDA_ImageProcess::decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const DoviParams& params, const HdrPeakMap& map, cudaStream_t stream)
@@ -175,7 +180,7 @@ bool CUDA_ImageProcess::decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Til
     return launch_check(err, "decode_rows_p010_dovi_to_rgba16f_kernel");
 }
 
-bool CUDA_ImageProcess::decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
+bool CUDA_ImageProcess::decode_tiles_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
                                                       HdrSource hs, const HdrGradeArgs& grade, const HdrPeakMap& map, cudaStream_t stream)
 {
     HdrPeakMap m = map;
@@ -186,8 +191,9 @@ bool CUDA_ImageProcess::decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf ou
     void* args[] = { &in, &out, &ar, &t, &outW, &outH, &cc, &hs, &g, &m };
     dim3 block(256);
     dim3 grid((t.srcH + 1) / 2, t.count);
-    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_to_rgba16f_graded_kernel, grid, block, args, 0, stream);
-    return launch_check(err, "decode_rows_p010_to_rgba16f_graded_kernel");
+    const void* k = nv12 ? (const void*)decode_rows_nv12_to_rgba16f_graded_kernel : (const void*)decode_rows_p010_to_rgba16f_graded_kernel;
+    cudaError_t err = cudaLaunchKernel(k, grid, block, args, 0, stream);
+    return launch_check(err, nv12 ? "decode_rows_nv12_to_rgba16f_graded_kernel" : "decode_rows_p010_to_rgba16f_graded_kernel");
 }
 
 bool CUDA_ImageProcess::hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream)

@@ -333,9 +333,9 @@ int seqdecode::try_open_gpu(const AVCodecParameters* par)
     GpuNeed n;
     n.frame = double(rowBytes) * info.height;
     n.file  = double(bytes.size());
-    // 開いたあとに画面側が取る分（全解像度の画像 2 枚と、その周りの予備で 3 枚分。8bit は RGBA8、ほかは RGBA16）も先に引く
+    // 開いたあとに画面側が取る分（全解像度の画像 2 枚と、その周りの予備で 3 枚分。8bit の SDR は RGBA8、ほかは 1 画素 8 バイト）も先に引く
     //   （8K の 32bit 浮動小数の TIFF で、ここで使い切って画面側の確保が VRAM 不足になった。2026-12-22）
-    n.display = 3.0 * double(info.width) * double(info.height) * (info.sample == GPUIMG_SAMPLE_UINT8 ? 4.0 : 8.0);
+    n.display = 3.0 * double(info.width) * double(info.height) * (info.sample == GPUIMG_SAMPLE_UINT8 && VideoInfo.color.trc == HDR_TRC_NONE ? 4.0 : 8.0);
     n.avail   = double(freeB) - vramKeepBytes(totalB) - 512.0 * 1048576.0 - n.display;
     // 上げる先の面（3 面）を持っていれば放すので、その分は空く（FFmpeg で読めない大きさのときは確保していない）
     n.ringBack = upload_ring_held() ? UploadRing::RING_SIZE * n.frame : 0.0;

@@ -56,10 +56,10 @@ ColumnLayout {
     Warn { visible: player.dolbyOnly > 0; text: "Dolby Vision " + player.dolbyOnly + " は未対応のため、正しい色で表示できません" }
     Choice {
         title: "素材の種類"
-        status: !player.sourceHighBit ? "8bit は SDR のみ" : player.sourceTag !== "" ? "ファイルの記載: " + player.sourceTag : ""
+        status: player.sourceTag === "" ? "" : player.sourceCanBeHdr ? "ファイルの記載: " + player.sourceTag : "SDR のみ"
         warn: player.sourceKind !== 0
         tip: "伝達特性（SDR / PQ / HLG）の指定\n保存・エンコードにも適用。ファイルごとに自動へリセット"
-        pickable: player.sourceHighBit
+        pickable: player.sourceCanBeHdr
         options: [{ text: "自動", value: 0, tip: "ファイルのメタデータに従う" }, { text: "SDR", value: 1, tip: "SDR として再生" },
                   { text: "PQ", value: 2, tip: "PQ（HDR10）として再生" }, { text: "HLG", value: 3, tip: "HLG として再生" }]
         value: player.sourceKind
