@@ -125,7 +125,7 @@ public:
     void    setHdrOut(const HdrOut& out);
     // 画面のガンマ（AppSettings::screen_gamma10。SDR で出すときの見え方だけ）。設定かモニターの HDR の状態が変わったら呼ぶ
     void    updateScreenGamma(bool monitorHdr);
-    // 素材の種類を変えた（decode_thread::apply_source_kind の後）: 次のコマから。止まっていれば今のコマを変換からやり直す（rerender）
+    // 素材の種類・色の範囲を変えた（decode_thread::apply_source_kind の後）: 次のコマから。止まっていれば今のコマを変換からやり直す（rerender）
     void    sourceKindChanged() { sourceDirty_ = true; }
     HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : HdrOut(); }   // 今の素材の出し方（SDR 素材なら off）
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
@@ -353,7 +353,7 @@ private:
     ScreenGamma screenGamma() const;
     ScreenGamma renderedGamma_;           // 最後に描いたコマが使ったもの
     bool   monitorHdr_ = false;           // 窓があるモニターの HDR がオン（updateScreenGamma）
-    bool   sourceDirty_ = false;          // 素材の種類を変えて、まだ変換していない
+    bool   sourceDirty_ = false;          // 素材の種類・色の範囲を変えて、まだ変換していない
     HdrOut renderedHdrOut_;               // 最後に描いたコマが使ったもの（描き直しが要るか）
     int    turn_ = 0;                     // 向き（setTurn。次のファイルを開くとき PlayerController が入れ直す）
     QSize  displayCap_;                   // 組のテクスチャの大きさ（窓がある画面 × 余白。頼まれた大きさが超えたら広げる）

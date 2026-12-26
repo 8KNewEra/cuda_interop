@@ -15,6 +15,7 @@
 #include <cuda_runtime.h>
 #include "split_image.h"   // SplitTex（1 辺 16384 を超える画像は面に分かれる）
 #include "orientation.h"   // 向き（回転・反転）
+#include "hdr_color.h"     // HdrPrim
 #include "hdr_grade.h"     // HdrGradeArgs
 
 namespace dispgpu {
@@ -73,6 +74,9 @@ struct ViewArgs
     //   （Windows の HDR がオンのモニターは SDR の窓を sRGB のカーブで読むので、読んだ結果がちょうど outGamma 乗になる）。0 = そのまま
     float outGamma = 0.0f;
     int   outSrgb = 0;
+
+    // SDR 素材の原色（HdrPrim）。BT.709 でなければ、読んだ値を BT.709 に直して出す（sdrTo709）。値を見るチャンネル表示と、ゼブラ・タイル境界の判定は元の値
+    int   sdrPrim = HDR_PRIM_BT709;
 
     // ---- HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う。式は hdr_color.h）----
     float hdrPeak = 1.0f;               // 処理後の最大の明るさ ÷ 203 nit（補正していなければ素材のもの）

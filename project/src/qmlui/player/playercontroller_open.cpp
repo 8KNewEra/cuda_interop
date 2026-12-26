@@ -90,8 +90,9 @@ bool PlayerController::openPath(const QString& filePath, OpenAs as)
         return false;
     }
     qDebug() << "Open file:" << filePath;
-    if (!sameFile && g_AppSettings.source_kind != SOURCE_AUTO) {   // 素材の種類は開いたファイルだけのもの
+    if (!sameFile && (g_AppSettings.source_kind != SOURCE_AUTO || g_AppSettings.source_prim != SOURCE_PRIM_AUTO)) {   // 素材の種類・色の範囲は開いたファイルだけのもの
         g_AppSettings.source_kind = SOURCE_AUTO;
+        g_AppSettings.source_prim = SOURCE_PRIM_AUTO;
         emit hdrChanged();
     }
     openNs_ = mono_now_ns();

@@ -121,6 +121,11 @@ QVariantMap PlayerController::buildVideoInfo() const
             static const char* const kKind[] = { "", "SDR", "PQ", "HLG" };
             px += tr("（%1 として読む）").arg(QLatin1String(kKind[std::clamp(g_AppSettings.source_kind, 0, 3)]));
         }
+        if (g_AppSettings.source_prim != SOURCE_PRIM_AUTO) {
+            static const char* const kPrim[] = { "", "BT.709", "P3", "BT.2020" };
+            px += tr("（色の範囲は %1 として読む）").arg(QLatin1String(kPrim[std::clamp(g_AppSettings.source_prim, 0, 3)]));
+        }
+        if (const QString wide = wideSdr(); !wide.isEmpty()) px += tr(" · 色の範囲 %1 → BT.709").arg(wide);
         if (engine_ && engine_->hdrSource()) {   // HDR 素材: どう出しているか（docs/RENDER_CORE.md 1.5）
             const VideoEngine::HdrOut out = engine_->hdrOut();
             const int peak = qRound(VideoInfo.hdr_peak_nit);

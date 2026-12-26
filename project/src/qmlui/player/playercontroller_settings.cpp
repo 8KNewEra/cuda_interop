@@ -178,7 +178,20 @@ void PlayerController::setSourceKind(int kind)
     kind = std::clamp(kind, int(SOURCE_AUTO), int(SOURCE_HLG));
     if (g_AppSettings.source_kind == kind || !run_decode_thread || opening_ || !controls_enabled_ || encoding()) return;
     g_AppSettings.source_kind = kind;
-    decode_thread::apply_source_kind(kind);
+    applySource();
+}
+
+void PlayerController::setSourcePrim(int prim)
+{
+    prim = std::clamp(prim, int(SOURCE_PRIM_AUTO), int(SOURCE_PRIM_2020));
+    if (g_AppSettings.source_prim == prim || !run_decode_thread || opening_ || !controls_enabled_ || encoding()) return;
+    g_AppSettings.source_prim = prim;
+    applySource();
+}
+
+void PlayerController::applySource()
+{
+    decode_thread::apply_source_kind(g_AppSettings.source_kind, g_AppSettings.source_prim);
     if (engine_) engine_->sourceKindChanged();
     emit hdrChanged();
     emit stateChanged();
@@ -189,6 +202,19 @@ QString PlayerController::sourceTag() const
 {
     if (!run_decode_thread || opening_) return {};
     return VideoInfo.tag_trc == HDR_TRC_PQ ? QStringLiteral("PQ") : VideoInfo.tag_trc == HDR_TRC_HLG ? QStringLiteral("HLG") : QStringLiteral("SDR");
+}
+
+QString PlayerController::sourcePrimTag() const
+{
+    if (!run_decode_thread || opening_) return {};
+    switch (VideoInfo.tag_primaries) {   // AVColorPrimaries の番号
+    case 1:                 return QStringLiteral("BT.709");
+    case 5: case 6: case 7: return QStringLiteral("BT.601");
+    case 9:                 return QStringLiteral("BT.2020");
+    case 11: case 12:       return QStringLiteral("P3");
+    case 0: case 2: case 3: return tr("記載なし");
+    default:                return tr("その他");
+    }
 }
 
 bool PlayerController::sourceHighBit() const { return run_decode_thread && !opening_ && engine_ && engine_->highBitDepth(); }
@@ -214,11 +240,7 @@ int PlayerController::hdrMovieNit() const { return hdrSource() ? qRound(VideoInf
 QString PlayerController::wideSdr() const
 {
     if (!run_decode_thread || opening_ || hdrSource()) return {};
-    switch (VideoInfo.color_primaries) {   // AVColorPrimaries の番号
-    case 9:           return QStringLiteral("BT.2020");
-    case 11: case 12: return QStringLiteral("P3");
-    default:          return {};
-    }
+    return VideoInfo.sdr_prim == HDR_PRIM_P3 ? QStringLiteral("P3") : VideoInfo.sdr_prim == HDR_PRIM_BT2020 ? QStringLiteral("BT.2020") : QString();
 }
 
 // 窓があるモニターの HDR の状態（PresentHost::hdrStateChanged から。qmlapp.cpp）

@@ -1018,7 +1018,7 @@ void VideoEngine::rerender(const VideoFrame& Frame)
         upload(Frame);
         return;
     }
-    // 素材の種類（SDR / PQ / HLG）を変えた: 変換からやり直す
+    // 素材の種類・色の範囲を変えた: 変換からやり直す
     if (sourceDirty_ && encode_state == STATE_NOT_ENCODE) {
         keepAllInput_ = true;
         upload(Frame);

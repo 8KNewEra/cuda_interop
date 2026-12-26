@@ -119,12 +119,14 @@ class PlayerController : public QObject
     Q_PROPERTY(int  screenGamma  READ screenGamma  WRITE setScreenGamma  NOTIFY hdrChanged)   // 画面のガンマ: 0 そのまま / 22 / 24
     Q_PROPERTY(int  sourceKind   READ sourceKind   WRITE setSourceKind   NOTIFY hdrChanged)   // 素材の種類（SourceKind。今のファイルだけ）
     Q_PROPERTY(QString sourceTag READ sourceTag    NOTIFY stateChanged)                       // 素材に書いてある種類（"SDR"・"PQ"・"HLG"）
+    Q_PROPERTY(int  sourcePrim   READ sourcePrim   WRITE setSourcePrim   NOTIFY hdrChanged)   // 素材の色の範囲（SourcePrim。今のファイルだけ）
+    Q_PROPERTY(QString sourcePrimTag READ sourcePrimTag NOTIFY stateChanged)                  // 素材に書いてある色の範囲（"記載なし" もある。開いていなければ空）
     Q_PROPERTY(bool sourceHighBit READ sourceHighBit NOTIFY stateChanged)                     // 9bit 以上（PQ / HLG として読める）
     Q_PROPERTY(bool hdrPeakScene READ hdrPeakScene WRITE setHdrPeakScene NOTIFY hdrChanged)   // 圧縮の基準: 場面ごと（false = 動画全体）
     Q_PROPERTY(int  hdrPeakDown10 READ hdrPeakDown10 WRITE setHdrPeakDown10 NOTIFY hdrChanged)   // 場面が暗くなるときに追いかける時間（0.1 秒単位）
     Q_PROPERTY(int  hdrSceneNit  READ hdrSceneNit  NOTIFY hdrSceneChanged)   // 今の場面の最大の明るさ（0 = 測っていない）
     Q_PROPERTY(int  hdrMovieNit  READ hdrMovieNit  NOTIFY stateChanged)   // 動画全体の最大の明るさ
-    Q_PROPERTY(QString wideSdr   READ wideSdr      NOTIFY stateChanged)   // SDR 素材の原色が BT.709 より広ければその名前（画面では BT.709 とみなす）
+    Q_PROPERTY(QString wideSdr   READ wideSdr      NOTIFY stateChanged)   // SDR 素材の原色が BT.709 より広ければその名前（画面では BT.709 に直す）
     Q_PROPERTY(QVariantMap filterParams READ filterParams NOTIFY filterChanged)
 
     // ---- 再生設定 ----
@@ -237,6 +239,9 @@ public:
     int  sourceKind() const { return g_AppSettings.source_kind; }
     void setSourceKind(int kind);
     QString sourceTag() const;
+    int  sourcePrim() const { return g_AppSettings.source_prim; }
+    void setSourcePrim(int prim);
+    QString sourcePrimTag() const;
     bool sourceHighBit() const;
     bool hdrPeakScene() const { return g_AppSettings.hdr_peak_scene; }
     void setHdrPeakScene(bool on);
@@ -579,7 +584,8 @@ private:
     DecodeSettings* decodeSettings_ = nullptr;     // デコード設定（マルチ GPU デコード）
     // デコード設定を反映するために開き直したとき、開き終わったらこのフレームへ戻す（-1 = なし）
     int reopen_frame_ = -1;
-    bool keepSourceKind_ = false;   // 次の openPath は同じファイルの開き直し（素材の種類を自動に戻さない）
+    bool keepSourceKind_ = false;   // 次の openPath は同じファイルの開き直し（素材の種類・色の範囲を自動に戻さない）
+    void applySource();             // 選んだ素材の種類・色の範囲を、開いているファイルに当てる
     void reopenForDecodeSettings();
 
     decode_thread* decodestream = nullptr;

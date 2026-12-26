@@ -539,7 +539,7 @@ static hdrlight::Light container_light(const AVCodecParameters* par)
 //   最大の明るさは MaxCLL → 作ったモニターの最大 → 1000 nit の順。どちらも、入れ物に書いてあるものを先に、無ければ映像の中のもの（read_hdr_light）を使う
 void decode_thread::set_hdr_info(const AVCodecParameters* par)
 {
-    VideoInfo.color_primaries = par->color_primaries;
+    VideoInfo.tag_primaries = par->color_primaries;
     VideoInfo.tag_trc = par->color_trc == AVCOL_TRC_SMPTE2084 ? HDR_TRC_PQ : par->color_trc == AVCOL_TRC_ARIB_STD_B67 ? HDR_TRC_HLG : HDR_TRC_NONE;
 
     // 明るさの情報は PQ でなくても控える（後から PQ として読むことがある）
@@ -556,35 +556,45 @@ void decode_thread::set_hdr_info(const AVCodecParameters* par)
     VideoInfo.tag_peak_nit = nit > 0 ? float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit))) : kHdrDefaultPeakNit;
     if (VideoInfo.tag_trc == HDR_TRC_PQ)
         qInfo().noquote() << QString("[decode] 素材の最大の明るさ: %1 nit（%2）").arg(VideoInfo.tag_peak_nit, 0, 'f', 0).arg(from);
-    apply_source_kind(g_AppSettings.source_kind);
+    apply_source_kind(g_AppSettings.source_kind, g_AppSettings.source_prim);
 }
 
-// 素材の種類（SourceKind）を当てて、変換・表示・書き出しが使う値を作る。開くときと、再生中に選び直したとき（GUI スレッド）
-//   印が HDR でないものを PQ / HLG として読むときは、印そのものが当てにならないので、行列は BT.2020、原色は P3 と書いてなければ BT.2020 とみなす
-void decode_thread::apply_source_kind(int kind)
+// 素材の種類（SourceKind）と色の範囲（SourcePrim）を当てて、変換・表示・書き出しが使う値を作る。開くときと、再生中に選び直したとき（GUI スレッド）
+//   印が HDR でないものを PQ / HLG として読むときは、印そのものが当てにならないので、行列は BT.2020、原色は（選んでいなければ）P3 と書いてなければ BT.2020 とみなす。
+//   行列の印が無くて BT.2020 の範囲を選んだときも、行列は BT.2020 とみなす（範囲だけ BT.2020 の動画は普通無い）
+void decode_thread::apply_source_kind(int kind, int prim)
 {
     DecodeInfo& v = DecodeInfoManager::getInstance().getSettingsNonConst();
     v.hdr_trc = kind == SOURCE_SDR ? HDR_TRC_NONE : kind == SOURCE_PQ ? HDR_TRC_PQ : kind == SOURCE_HLG ? HDR_TRC_HLG : v.tag_trc;
     const bool forced = v.hdr_trc != HDR_TRC_NONE && v.tag_trc == HDR_TRC_NONE;
-    v.yuv_matrix    = forced ? int(YUVMAT_BT2020) : v.tag_matrix;
-    v.color_guessed = !forced && v.tag_matrix_guessed;
+    const bool matrix2020 = forced || (prim == SOURCE_PRIM_2020 && v.tag_matrix_guessed);
+    v.yuv_matrix    = matrix2020 ? int(YUVMAT_BT2020) : v.tag_matrix;
+    v.color_guessed = !matrix2020 && v.tag_matrix_guessed;
+    v.color_primaries = prim == SOURCE_PRIM_709 ? int(AVCOL_PRI_BT709) : prim == SOURCE_PRIM_P3 ? int(AVCOL_PRI_SMPTE432)
+                      : prim == SOURCE_PRIM_2020 ? int(AVCOL_PRI_BT2020) : v.tag_primaries;
+    v.sdr_prim = v.color_primaries == AVCOL_PRI_BT2020 ? HDR_PRIM_BT2020
+               : v.color_primaries == AVCOL_PRI_SMPTE432 || v.color_primaries == AVCOL_PRI_SMPTE431 ? HDR_PRIM_P3 : HDR_PRIM_BT709;
     v.hdr_prim     = HDR_PRIM_BT2020;
     v.hdr_peak_nit = v.hdr_trc == HDR_TRC_PQ ? v.tag_peak_nit : kHdrDefaultPeakNit;
     v.hdr_light    = v.hdr_trc == HDR_TRC_PQ ? v.tag_light : hdrlight::Light{};
-    if (v.hdr_trc == HDR_TRC_NONE) return;
+    if (v.hdr_trc == HDR_TRC_NONE) {
+        if (v.sdr_prim != HDR_PRIM_BT709)
+            qInfo().noquote() << QString("[decode] 色の範囲が広い SDR 素材: %1%2（画面では BT.709 に直す）").arg(v.sdr_prim == HDR_PRIM_P3 ? "P3" : "BT.2020", prim == SOURCE_PRIM_AUTO ? "" : "（手動）");
+        return;
+    }
 
-    QString prim = "BT.2020";
+    QString name = "BT.2020";
     switch (v.color_primaries) {
     case AVCOL_PRI_BT2020:      break;
-    case AVCOL_PRI_UNSPECIFIED: prim = "BT.2020（推定）"; break;
+    case AVCOL_PRI_UNSPECIFIED: name = "BT.2020（推定）"; break;
     case AVCOL_PRI_BT709:
-        if (forced) { prim = "BT.2020（推定）"; break; }
-        v.hdr_prim = HDR_PRIM_BT709; prim = "BT.709"; break;
+        if (forced && prim == SOURCE_PRIM_AUTO) { name = "BT.2020（推定）"; break; }
+        v.hdr_prim = HDR_PRIM_BT709; name = "BT.709"; break;
     case AVCOL_PRI_SMPTE432:
-    case AVCOL_PRI_SMPTE431:    v.hdr_prim = HDR_PRIM_P3; prim = "P3"; break;   // 431（劇場の白）も D65 として扱う（近似）
-    default: prim = QString("BT.2020 として扱う（%1）").arg(av_color_primaries_name(AVColorPrimaries(v.color_primaries))); break;
+    case AVCOL_PRI_SMPTE431:    v.hdr_prim = HDR_PRIM_P3; name = "P3"; break;   // 431（劇場の白）も D65 として扱う（近似）
+    default: name = QString("BT.2020 として扱う（%1）").arg(av_color_primaries_name(AVColorPrimaries(v.color_primaries))); break;
     }
-    qInfo().noquote() << QString("[decode] HDR 素材: %1%2、原色 %3、最大 %4 nit").arg(v.hdr_trc == HDR_TRC_PQ ? "PQ" : "HLG", kind == SOURCE_AUTO ? "" : "（手動）", prim)
+    qInfo().noquote() << QString("[decode] HDR 素材: %1%2、原色 %3、最大 %4 nit").arg(v.hdr_trc == HDR_TRC_PQ ? "PQ" : "HLG", kind == SOURCE_AUTO ? "" : "（手動）", name + (prim == SOURCE_PRIM_AUTO ? "" : "（手動）"))
                              .arg(v.hdr_peak_nit, 0, 'f', 0);
 }
 

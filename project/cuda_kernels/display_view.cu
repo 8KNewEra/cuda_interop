@@ -160,8 +160,15 @@ template <> __device__ __forceinline__ F3 toSdr<float4>(float peak, F3 c)
     const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, peak);
     return { s.r, s.g, s.b };
 }
-// 読んだ値 → 画面に出す色。HDR で出すとき（hdrOutScale）だけ SDR の色と違う（hdrToExt の値。1.0 を超える・負になる）
-template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs&, float peak, F3 c) { return toSdr<P>(peak, c); }
+// 読んだ値 → 画面に出す色。SDR の色と違うのは、HDR で出すとき（hdrOutScale。hdrToExt の値で、1.0 を超える・負になる）と、
+//   原色が BT.709 でない SDR 素材（BT.709 に直す）
+__device__ __forceinline__ bool convertsPrim(const ViewArgs& a) { return a.sdrPrim != HDR_PRIM_BT709 && a.channel < 0; }
+template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, float, F3 c)
+{
+    if (!convertsPrim(a)) return c;
+    const HdrRgb v = sdrTo709({ c.r, c.g, c.b }, a.sdrPrim);
+    return { v.r, v.g, v.b };
+}
 template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, float peak, F3 c)
 {
     if (a.hdrOutScale <= 0.0f) return toSdr<float4>(peak, c);
@@ -171,7 +178,10 @@ template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, f
     return { s.r, s.g, s.b };
 }
 // ゼブラの判定に使う輝度。shown は画面に出す色の輝度
-template <typename P> __device__ __forceinline__ float judgeLuma(const ViewArgs&, float, F3, float shown) { return shown; }
+template <typename P> __device__ __forceinline__ float judgeLuma(const ViewArgs& a, float, F3 src, float shown)
+{
+    return convertsPrim(a) ? 0.2126f * src.r + 0.7152f * src.g + 0.0722f * src.b : shown;
+}
 template <> __device__ __forceinline__ float judgeLuma<float4>(const ViewArgs& a, float peak, F3 src, float shown)
 {
     if (a.hdrOutScale <= 0.0f || !a.zebraOn) return shown;

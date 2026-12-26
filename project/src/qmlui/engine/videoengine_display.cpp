@@ -186,6 +186,7 @@ bool VideoEngine::renderDisplay()
         a.hdrOutScale = kHdrWhiteNit / renderedHdrOut_.whiteNit;
         a.hdrOutMax   = renderedHdrOut_.maxNit / kHdrWhiteNit;
     }
+    if (!hdr_) a.sdrPrim = VideoInfo.sdr_prim;   // 原色が BT.709 でない SDR 素材は直して出す
     renderedGamma_ = screenGamma();
     a.outGamma = renderedGamma_.power;
     a.outSrgb  = renderedGamma_.srgb ? 1 : 0;

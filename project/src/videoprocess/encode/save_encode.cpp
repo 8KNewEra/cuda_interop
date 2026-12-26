@@ -521,7 +521,7 @@ void save_encode::release_all(bool finalize)
 // ==============================================================
 // 色の印と、HDR の明るさの情報（docs/ENCODE_CORE.md 4.1.1）
 //   HDR のまま: BT.2020（非定輝度）limited、伝達特性は素材と同じ PQ / HLG（encode_rows_rgba16f_to_p010_kernel の出力）
-//   SDR       : BT.709 limited（encode_8bit.cu / encode_10bit.cu の出力）。原色は、SDR 素材なら画素の値を変えていないので素材の印のまま
+//   SDR       : BT.709 limited（encode_8bit.cu / encode_10bit.cu の出力）。原色は、SDR 素材なら画素の値を変えていないので素材の印のまま（色の範囲を選んでいれば、その印）
 // ==============================================================
 void save_encode::set_color_tags(AVCodecContext* c) const
 {

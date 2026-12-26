@@ -142,6 +142,20 @@ HDR_HD float hdrSrgbCurve(float v)
     return v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
 }
 
+HDR_HD float hdrSrgbToLinear(float e)
+{
+    e = hdrClamp01(e);
+    return e <= 0.04045f ? e / 12.92f : powf((e + 0.055f) / 1.055f, 2.4f);
+}
+
+// 原色が BT.709 でない SDR 素材の値（0..1）→ BT.709 の値（画面に出すときだけ。docs/RENDER_CORE.md 1.8）。BT.709 からはみ出す色は切る。
+//   白・グレーは変わらない。カーブはモニターが読むもの（sRGB）とみなす
+HDR_HD HdrRgb sdrTo709(HdrRgb c, int prim)
+{
+    const HdrRgb v = hdr2020To709(hdrPrimTo2020({ hdrSrgbToLinear(c.r), hdrSrgbToLinear(c.g), hdrSrgbToLinear(c.b) }, prim));
+    return { hdrSrgbCurve(v.r), hdrSrgbCurve(v.g), hdrSrgbCurve(v.b) };
+}
+
 // 0..1 の外まで延ばした sRGB のカーブ（負の値は符号を付け直す）
 HDR_HD float hdrExtCurve(float v)
 {

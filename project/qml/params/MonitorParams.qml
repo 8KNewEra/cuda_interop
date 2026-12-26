@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import ".."
 
 // 「モニター」タブの中身: 開いている素材を画面にどう出すか（FilterPanel。docs/RENDER_CORE.md 1.5・1.6）
-//   並び: 素材の種類（いつも）、表示・モニターの最大・明るさの基準（HDR 素材）、画面のガンマ（SDR で出しているとき）
+//   並び: 素材の種類・色の範囲（いつも）、表示・モニターの最大・明るさの基準（HDR 素材）、画面のガンマ（SDR で出しているとき）
 //   動かすとすぐ映像に効く。表示の切り替えは D キーでもできる（MainView）
 ColumnLayout {
     id: root
@@ -39,12 +39,33 @@ ColumnLayout {
         }
     }
 
+    // ---- 色の範囲（いつも。8bit でも選べる）----
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 6
+        Head { text: "素材の色の範囲" }
+        Segmented {
+            Layout.fillWidth: true
+            enabled: player.sourcePrimTag !== ""
+            options: [{ text: "自動", value: 0 }, { text: "BT.709", value: 1 }, { text: "P3", value: 2 }, { text: "BT.2020", value: 3 }]
+            value: player.sourcePrim
+            onPicked: (v) => player.sourcePrim = v
+        }
+        Note {
+            text: player.sourcePrim !== 0 ? (player.sourcePrimTag === "記載なし" ? "" : "ファイルの記載（" + player.sourcePrimTag + "）を使わず、") + "選んだ範囲として読みます。"
+                  + (player.hdrSource ? "保存・エンコードにも効きます。" : "エンコードでは、この範囲をファイルに書きます。") + "別のファイルを開くと自動に戻ります。"
+                : player.sourcePrimTag === "記載なし" ? "ファイルに書いていないので、" + (player.hdrSource ? "BT.2020" : "BT.709（普通の色）") + "とみなします。色が薄い・濃すぎるときに選びます。"
+                : "ファイルに書いてあるとおり" + (player.sourcePrimTag !== "" ? "（" + player.sourcePrimTag + "）" : "") + "に読みます。色が薄い・濃すぎるときに選びます。"
+            color: player.sourcePrim !== 0 ? Theme.warn : Theme.muted2
+        }
+    }
+
     // ---- SDR 素材 ----
     Note {
         visible: !player.hdrSource
         font.pixelSize: 12
-        color: player.wideSdr !== "" ? Theme.warn : Theme.muted2
-        text: player.wideSdr !== "" ? "この動画は色の範囲が広い SDR（" + player.wideSdr + "）です。画面では普通の色（BT.709）として出すので、色が少し薄く見えます。"
+        color: Theme.muted2
+        text: player.wideSdr !== "" ? "色の範囲が広い SDR（" + player.wideSdr + "）です。画面には BT.709 に直して出します（はみ出す鮮やかな色は切れます）。画像保存とエンコードの色の値は変えません。"
                                     : "SDR の動画・画像です。そのままの色で出しています。"
     }
 

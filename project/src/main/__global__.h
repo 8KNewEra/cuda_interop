@@ -64,6 +64,8 @@ enum HdrDisplayMode {
 
 // 素材の種類（AppSettings::source_kind）。素材に書いてある印を使わず、選んだものとして読む
 enum SourceKind { SOURCE_AUTO = 0, SOURCE_SDR = 1, SOURCE_PQ = 2, SOURCE_HLG = 3 };
+// 素材の色の範囲（原色。AppSettings::source_prim）。同じく、印を使わず選んだものとして読む
+enum SourcePrim { SOURCE_PRIM_AUTO = 0, SOURCE_PRIM_709 = 1, SOURCE_PRIM_P3 = 2, SOURCE_PRIM_2020 = 3 };
 
 struct AppSettings
 {
@@ -80,6 +82,7 @@ struct AppSettings
     int  hdr_max_nit = 0;               //   手で決めた値（100..4000。0 = まだ決めていない）
     int  screen_gamma10 = 0;            // 画面のガンマ（SDR で出すとき）: 0 = そのまま、22、24（docs/RENDER_CORE.md 1.7）
     int  source_kind = SOURCE_AUTO;     // SourceKind。今のファイルだけ（ini に入れない。次のファイルで自動に戻す）
+    int  source_prim = SOURCE_PRIM_AUTO;   // SourcePrim。同上
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";
@@ -386,9 +389,11 @@ struct DecodeInfo {
     float hdr_peak_nit = 1000.0f;
     int   hdr_prim     = 0;             // HDR 素材の原色（HdrPrim。読み込むときに BT.2020 へ直す）
     hdrlight::Light hdr_light;          // PQ 素材に書いてあった明るさの情報（HDR のまま書き出すときに引き継ぐ。無ければ 0）
-    // 原色の印（AVColorPrimaries。2 = 書いていない）。SDR の書き出しに同じ印を付ける（表示の色の変換はしない）
+    // 原色（AVColorPrimaries。2 = 書いていない）。色の範囲を選んでいれば、その値。SDR の書き出しに同じ印を付ける
     int   color_primaries = 2;
-    // 素材に書いてあったまま（素材の種類を変えても残す。decode_thread::apply_source_kind が上の値を作る）
+    int   sdr_prim = 1;                 // SDR 素材の原色（HdrPrim。1 = BT.709）。違えば画面に出すときに BT.709 へ直す（docs/RENDER_CORE.md 1.8）
+    // 素材に書いてあったまま（素材の種類・色の範囲を変えても残す。decode_thread::apply_source_kind が上の値を作る）
+    int   tag_primaries = 2;            // AVColorPrimaries
     int   tag_trc = 0;                  // HdrTrc
     int   tag_matrix = 0;               // YuvMatrixId（無ければ推定）
     bool  tag_matrix_guessed = false;

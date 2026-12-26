@@ -55,8 +55,8 @@ public:
     explicit decode_thread(QString FilePath,QObject *parent = nullptr);
     ~decode_thread() override;
 
-    // 素材の種類（SourceKind）を、開いているファイルの情報（DecodeInfo）に当てる。GUI スレッドから。次に変換するコマから効く
-    static void apply_source_kind(int kind);
+    // 素材の種類（SourceKind）と色の範囲（SourcePrim）を、開いているファイルの情報（DecodeInfo）に当てる。GUI スレッドから。次に変換するコマから効く
+    static void apply_source_kind(int kind, int prim);
 
     // ★ GUIスレッドが書き、デコードスレッドが読むので atomic 必須。
     //   非atomicだとループ内でキャッシュされ、状態遷移が見えない。
