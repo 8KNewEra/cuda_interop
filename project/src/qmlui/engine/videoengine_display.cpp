@@ -1,7 +1,7 @@
 // ==============================================================
 // VideoEngine の表示まわり: 映す範囲（setView）、表示用の縮小と表示ツール（renderDisplay → 裏の組）、
 //   一時停止中の描き直し（redisplay）、ヒストグラム（全解像度から集計 → 組ごと → 表のコマの統計）。すべて GUI スレッド
-//   組のテクスチャは表示の大きさ（displayCap_ = 画面の大きさの最大）。全解像度の画像は FrameStore（CUDA の array）
+//   組のテクスチャは表示の大きさ（displayCap_ = 窓がある画面の大きさ × 余白）。全解像度の画像は FrameStore（CUDA の array）
 // ==============================================================
 #include "src/qmlui/engine/videoengine.h"
 #include "src/main/renderdebug.h"
@@ -82,20 +82,33 @@ void VideoEngine::setHdrOut(const HdrOut& out)
     }
 }
 
-// 組のテクスチャの大きさ: 全部の画面のうち一番大きい幅・高さ（実画素）× 余白の分（kOverscan）。頼まれた大きさがそれを超えたら広げる。
-//   縮めない（窓を動かすたびに作り直さない）。変わったら組は acquireBack が回ってきたときに作り直す
+// 窓がある画面が決まった・変わった（PresentHost）。px は画面の実画素。組の大きさと数を決め直す（組は acquireBack が作り直す）
+void VideoEngine::setScreenPx(const QSize& px)
+{
+    if (px.isEmpty() || px == screenPx_) return;
+    screenPx_ = px;
+    const qint64 made = slotsMade_ * DisplayTexture::bytes(displayCap_);
+    displayCap_ = QSize();   // 小さい画面へ移ったら縮める
+    updateDisplayCap();
+    if (ringDecided_) ringSize_ = decideRingSize(DisplayTexture::bytes(displayCap_), made);
+}
+
+// 組のテクスチャの大きさ: 窓がある画面（実画素）× 余白の分（kOverscan）。頼まれた大きさがそれを超えたら広げる。
+//   全部の画面の最大にはしない（2026-12-26: 使っていない側の画面が DSR の 12288x6480 で、18432x9720 を頼んで作れなかった）。
+//   余白を足して D3D11 の上限（1 辺 16384）を超える分は切る（余白が減るだけ: renderDisplay）。
+//   変わったら組は acquireBack が回ってきたときに作り直す
 void VideoEngine::updateDisplayCap(const QSize& atLeast)
 {
     QSize cap = displayCap_.expandedTo(atLeast);
-    for (QScreen* sc : QGuiApplication::screens()) {
-        const qreal dpr = sc->devicePixelRatio();
-        const double k = dpr * (1.0 + 2.0 * kOverscan);
-        cap = cap.expandedTo(QSize(qCeil(sc->geometry().width() * k), qCeil(sc->geometry().height() * k)));
-    }
-    if (cap.width() <= 0 || cap.height() <= 0) cap = QSize(3840, 2160);   // 画面が取れないとき
+    const QSize screen = screenPx_.isEmpty() ? QSize(3840, 2160) : screenPx_;   // 窓がまだ無いとき
+    const double k = 1.0 + 2.0 * kOverscan;
+    cap = cap.expandedTo(QSize(qCeil(screen.width() * k), qCeil(screen.height() * k)));
+    cap = cap.boundedTo(QSize(16384, 16384));
     if (cap == displayCap_) return;
-    RENDER_LOG << QString("[VideoEngine] 組のテクスチャ（表示の大きさ）: %1x%2 RGBA16F（%3 MB）")
-                          .arg(cap.width()).arg(cap.height()).arg(DisplayTexture::bytes(cap) / 1e6, 0, 'f', 0);
+    if (!screenPx_.isEmpty())
+        qInfo().noquote() << QString("[VideoEngine] 組のテクスチャ（表示の大きさ）: %1x%2 RGBA16F（1 枚 %3 MB。窓がある画面 %4x%5）")
+                                 .arg(cap.width()).arg(cap.height()).arg(DisplayTexture::bytes(cap) / 1e6, 0, 'f', 0)
+                                 .arg(screen.width()).arg(screen.height());
     displayCap_ = cap;
 }
 

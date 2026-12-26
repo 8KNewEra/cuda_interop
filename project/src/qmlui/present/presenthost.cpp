@@ -57,6 +57,11 @@ protected:
 private:
     PresentHost* host_;
 };
+// 画面の実画素の大きさ
+QSize screenPx(const QScreen* s)
+{
+    return s ? (QSizeF(s->geometry().size()) * s->devicePixelRatio()).toSize() : QSize();
+}
 } // namespace
 
 // ==============================================================
@@ -96,7 +101,10 @@ bool PresentHost::initialize(QString* error)
         if (error) *error = "描画と CUDA の順番のフェンスを作れない: " + why;
         return false;
     }
-    if (eng) eng->attachDisplay(&frameSync_);
+    if (eng) {
+        eng->attachDisplay(&frameSync_);
+        eng->setScreenPx(screenPx(screen()));
+    }
     trace_.setFrameSync(&frameSync_);
     trace_.setSwapChain(&swapChain_);
     if (!createQuick(error)) return false;
@@ -134,6 +142,7 @@ bool PresentHost::createQuick(QString* error)
     connect(rc_, &QQuickRenderControl::sceneChanged,    this, &PresentHost::requestFrame);
     connect(this, &QWindow::screenChanged, this, [this](QScreen* s) {
         qw_->setScreen(s);
+        if (VideoEngine* eng = VideoEngine::instance()) eng->setScreenPx(screenPx(s));
         sizeDirty_ = true;
         pollHdrDisplay(true);
         requestFrame();
@@ -410,9 +419,25 @@ bool PresentHost::matchHdrCanvas()
 void PresentHost::resizeScene()
 {
     if (!qw_) return;
-    qw_->setGeometry(QRect(QPoint(0, 0), size()));
-    qw_->contentItem()->setSize(size());
-    if (root_) root_->setSize(size());
+    const QSizeF s = sceneSize();
+    qw_->setGeometry(QRect(QPoint(0, 0), s.toSize()));
+    qw_->contentItem()->setSize(s);
+    if (root_) root_->setSize(s);
+}
+
+// Qt の size() は実寸とずれることがある（1px の端数は除く。docs/RENDER_CORE.md 1.1 の「大きさ」）:
+//   ・表示倍率 500% など: 論理の整数では数 px の端数が出る
+//   ・最大化のまま倍率の違う画面へ移った: 窓の枠は前の倍率の幅のまま、Qt は今の倍率の幅で計算する
+//   ずれたまま使うと、場面の右や下が窓の外に切れるか、canvas の端が白く残る
+QSizeF PresentHost::sceneSize() const
+{
+    const QSize client = pixelSize();
+    const qreal dpr = devicePixelRatio();
+    const QSize scene = (QSizeF(size()) * dpr).toSize();
+    if (client.isEmpty() || dpr <= 0
+        || (std::abs(client.width() - scene.width()) <= 1 && std::abs(client.height() - scene.height()) <= 1))
+        return size();
+    return QSizeF(client) / dpr;
 }
 
 QSize PresentHost::pixelSize() const
@@ -423,8 +448,8 @@ QSize PresentHost::pixelSize() const
     return size() * devicePixelRatio();
 }
 
-// 診断: canvas（GetClientRect の実寸）と Qt Quick の場面（size() × DPR）が食い違うと、
-//   場面が覆わない canvas の端は QQuickWindow の既定色（白）で塗られる。
+// 診断: canvas（GetClientRect の実寸）と Qt の窓の大きさ（size() × DPR）の食い違い。
+//   場面は sceneSize が実寸に合わせる（合わせないと場面が切れるか、覆わない canvas の端が白く残る）。
 //   全画面の出入りで Qt が持つ大きさ・枠の幅と Win32 の実寸がずれていないかを並べて出す
 void PresentHost::logSizes(const char* where) const
 {
@@ -452,7 +477,7 @@ void PresentHost::logSizes(const char* where) const
         .arg(client.width()).arg(client.height())
         .arg(scene.width()).arg(scene.height())
         .arg(width()).arg(height()).arg(dpr)
-        .arg(!off ? QString("一致") : QString("★食い違い（%1, %2）").arg(client.width() - scene.width()).arg(client.height() - scene.height()))
+        .arg(!off ? QString("一致") : QString("食い違い（%1, %2）→ 場面は実寸に合わせた").arg(client.width() - scene.width()).arg(client.height() - scene.height()))
         .arg(wr.left).arg(wr.top).arg(wr.right - wr.left).arg(wr.bottom - wr.top)
         .arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height())
         .arg(fg.x()).arg(fg.y()).arg(fg.width()).arg(fg.height())

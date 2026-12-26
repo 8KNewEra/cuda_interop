@@ -13,7 +13,7 @@ D3D11 化（2-1〜2-3）の後、環境や操作の条件を変えても同じ�
 | H | 性能 HUD | 描画 fps が目標どおり（再生できる重さのファイルで）。vsync オンなら Skipped がほぼ増えない・Jitter が小さい。Display の時間が 1ms 未満 |
 | P | 一時停止 | 一時停止すると GPU 使用率が下がる（再生中と同じにならない）。一時停止中に画像処理を変えると、すぐ表示に反映される |
 | D | 動画情報の Process/Render Depth | 下の「10bit」の表の期待どおり |
-| S | `[size]` のログ | 全画面の出入り・ウィンドウの大きさ変更の後に `★食い違い` が残らない（出入りの途中に一瞬出るのは可） |
+| S | `[size]` のログ | 全画面の出入り・ウィンドウの大きさ変更の後に `食い違い` が残らない（出入りの途中に一瞬出るのと、500% など倍率の端数は可。場面は実寸に合わせてある） |
 
 注: `[nvdec] primary_ctx 失敗: "Error number -129 occurred"` と FFmpeg の `Primary context already active with incompatible flags.`
 `Using current CUDA context.` は、FFmpeg に CUDA のコンテキストを渡す 1 つ目のやり方が毎回断られて、2 つ目（今のコンテキストを使う）で

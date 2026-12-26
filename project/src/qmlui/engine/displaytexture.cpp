@@ -36,7 +36,7 @@ bool DisplayTexture::create(ID3D11Device* dev, const QSize& sz, QString* why)
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
     HRESULT hr = dev->CreateTexture2D(&td, nullptr, &tex);
-    if (FAILED(hr)) { tex = nullptr; return fail(hrText("CreateTexture2D（表示の組）", hr)); }
+    if (FAILED(hr)) { tex = nullptr; return fail(hrText("CreateTexture2D（表示の組）", hr) + QString("。大きさ %1x%2").arg(sz.width()).arg(sz.height())); }
     size = sz;
 
     IDXGIResource1* r = nullptr;

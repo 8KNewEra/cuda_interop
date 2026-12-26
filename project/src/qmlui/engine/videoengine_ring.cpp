@@ -25,8 +25,8 @@ constexpr int kMaxSlots = 4;   // 表 ＋ 処理済み 2 ＋ 裏。3 周期分�
 // 組を作る（ファイルを開いたとき・組のテクスチャの大きさが変わったとき）
 // ==============================================================
 
-// 表示用 GPU の空きから、全体の 1 割を残して何組増やせるか
-int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
+// 表示用 GPU の空きから、全体の 1 割を残して何組持てるか。madeBytes: 今ある組の合計（作り直すと空く分）
+int VideoEngine::decideRingSize(qint64 bytesPerSlot, qint64 madeBytes) const
 {
     size_t freeB = 0, totalB = 0;
     if (cudaMemGetInfo(&freeB, &totalB) != cudaSuccess || totalB == 0 || bytesPerSlot <= 0) {
@@ -34,8 +34,8 @@ int VideoEngine::decideRingSize(qint64 bytesPerSlot) const
         return kMinSlots;
     }
     const qint64 avail = qint64(freeB) - qint64(vramKeepBytes(totalB));
-    const int extra = avail > 0 ? int(avail / bytesPerSlot) : 0;
-    const int n = std::clamp(slotsMade_ + extra, kMinSlots, kMaxSlots);
+    const int fits = int(std::clamp<qint64>((std::max<qint64>(avail, 0) + madeBytes) / bytesPerSlot, 0, kMaxSlots));
+    const int n = std::max(fits, kMinSlots);
     RENDER_LOG << QString("[VideoEngine] 表示の組: %1 組（最大 %2。1 組 %3 GB、表示用 GPU の空き %4 GB / %5 GB、"
                                   "1 割は残す%6）")
                           .arg(n).arg(kMaxSlots).arg(bytesPerSlot / 1e9, 0, 'f', 2)
@@ -66,7 +66,7 @@ void VideoEngine::rebuildRing()
     }
     spare_.erase(std::remove_if(spare_.begin(), spare_.end(), [](const SpareSlot& sp) { return !sp.slot.tex.valid(); }),
                  spare_.end());
-    ringSize_ = decideRingSize(DisplayTexture::bytes(displayCap_));
+    ringSize_ = decideRingSize(DisplayTexture::bytes(displayCap_), slotsMade_ * DisplayTexture::bytes(displayCap_));
     ringDecided_ = true;
     ringCompleteSent_ = false;
     // 余った空きの組は消す（前のファイルより組を減らした）
@@ -108,7 +108,7 @@ bool VideoEngine::createSlot(Slot& s, const QSize& texSize)
     if (!sync_) return false;   // 表示がまだつながっていない（PresentHost::initialize の前）
     QString why;
     if (!s.tex.create(sync_->device(), texSize, &why)) {
-        qWarning().noquote() << "[VideoEngine] 組を作れない（表示用 GPU のメモリが足りない など）:" << why;
+        qWarning().noquote() << "[VideoEngine] 組を作れない:" << why;
         return false;
     }
     return true;

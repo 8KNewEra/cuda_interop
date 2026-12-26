@@ -91,8 +91,9 @@ private:
     void pollHdrDisplay(bool force);   // モニターの HDR の状態を見る
     void updateHdrOut();            // 表示モードとモニターの状態から出し方を決めて engine に渡す
     bool matchHdrCanvas();          // 今描いた表のコマ（HDR 用 / SDR 用）に canvas を合わせる。変えたら描き直す
-    void resizeScene();             // 見えない QQuickWindow・その中身（contentItem）・QML のルートを窓の大きさ（論理）に合わせる
+    void resizeScene();             // 見えない QQuickWindow・その中身（contentItem）・QML のルートを sceneSize に合わせる
     QSize pixelSize() const;
+    QSizeF sceneSize() const;      // Qt Quick の場面の大きさ（論理）。普段は size()、実寸と 2px 以上ずれていれば実寸から
     void logSizes(const char* where) const;   // 診断: Win32 の実寸と Qt の大きさを並べて出す（全画面から戻ったときの下の白い帯）
 
     void logStats();

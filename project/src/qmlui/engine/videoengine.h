@@ -134,6 +134,8 @@ public:
     //   次に描くコマから、組のテクスチャをこの範囲・大きさで作る。新しいコマが来ない（一時停止など）ときは
     //   今のコマを描き直す（redisplay）。大きさは組のテクスチャ（displayCap）までに抑える
     void    setView(const QRectF& srcRect, const QSize& outPx);
+    // 窓がある画面の大きさ（実画素。PresentHost が最初と、画面が変わったときに渡す）
+    void    setScreenPx(const QSize& px);
 
     // ---- 描画の sync から（VideoItem / HistogramItem::updatePaintNode）----
     //   syncFront: 出してよく GPU の処理も終わった一番新しいコマを表に入れる。何回呼んでもよい（入れ替えは 1 回）
@@ -338,7 +340,8 @@ private:
     HdrOut hdrOut_;                       // setHdrOut の値
     HdrOut renderedHdrOut_;               // 最後に描いたコマが使ったもの（描き直しが要るか）
     int    turn_ = 0;                     // 向き（setTurn。次のファイルを開くとき PlayerController が入れ直す）
-    QSize  displayCap_;                   // 組のテクスチャの大きさ（画面の大きさの最大。頼まれた大きさが超えたら広げる）
+    QSize  displayCap_;                   // 組のテクスチャの大きさ（窓がある画面 × 余白。頼まれた大きさが超えたら広げる）
+    QSize  screenPx_;                     // setScreenPx の値（空 = まだ）
     void   updateDisplayCap(const QSize& atLeast = QSize());
     bool   renderDisplay();               // 処理後 → 裏の組（表示用の縮小と表示ツール）
     bool   redisplayPending_ = false;     // 描き直しを頼んだ（まとめて 1 回）
@@ -575,7 +578,7 @@ private:
     void   commitBack(const ShownFrame& shown, qint64 releaseAtNs, quint64 releaseAtGen);   // 書き終えた裏を処理済みへ
     void   dropAllReady();                         // 処理済みのコマを出さずに空きへ（reset）
     void   rebuildRing();                          // ファイルを開いた: 組の数を決めてそろえる
-    int    decideRingSize(qint64 bytesPerSlot) const;   // 表示用 GPU の空きメモリから（2〜4）
+    int    decideRingSize(qint64 bytesPerSlot, qint64 madeBytes) const;   // 表示用 GPU の空きメモリから（2〜4）
     bool   ringDecided_ = false;                   // 今のファイルの組の数を決めた（reset で false）
     bool   ringCompleteSent_ = false;              // ringCompleted を出した（組の数を決め直すと false）
     // ファイルの後始末（releaseFileResources）

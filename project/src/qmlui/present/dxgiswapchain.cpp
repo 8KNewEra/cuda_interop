@@ -151,8 +151,10 @@ bool DxgiSwapChain::create(void* hwndPtr, quint64 adapterLuid, bool tenBit, bool
         adapter = adapterOfWindow(f4.Get(), hwnd);
         d_->adapterChoice = QStringLiteral("窓のモニターの GPU");
     }
+    // 11_1 を頼む（指定しないと 11_0 になる）。全解像度の画像のデバイス（d3d11planes.cpp）と同じ
+    const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     hr = D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-                           nullptr, 0, D3D11_SDK_VERSION, &d_->dev, nullptr, &d_->ctx);
+                           levels, 2, D3D11_SDK_VERSION, &d_->dev, nullptr, &d_->ctx);
     if (FAILED(hr)) return fail(hrText("D3D11CreateDevice", hr));
     if (adapter) {
         DXGI_ADAPTER_DESC1 ad{};
