@@ -530,18 +530,18 @@ void save_encode::set_color_tags(AVCodecContext* c) const
         c->colorspace      = AVCOL_SPC_BT709;
         c->color_primaries = AVCOL_PRI_BT709;
         c->color_trc       = AVCOL_TRC_BT709;
-        const auto pri = static_cast<AVColorPrimaries>(VideoInfo.color_primaries);
-        if (VideoInfo.hdr_trc == HDR_TRC_NONE && pri != AVCOL_PRI_UNSPECIFIED && pri != AVCOL_PRI_RESERVED && av_color_primaries_name(pri))
+        const auto pri = static_cast<AVColorPrimaries>(VideoInfo.color.primaries);
+        if (VideoInfo.color.trc == HDR_TRC_NONE && pri != AVCOL_PRI_UNSPECIFIED && pri != AVCOL_PRI_RESERVED && av_color_primaries_name(pri))
             c->color_primaries = pri;
         return;
     }
     c->colorspace      = AVCOL_SPC_BT2020_NCL;
     c->color_primaries = AVCOL_PRI_BT2020;
-    c->color_trc       = VideoInfo.hdr_trc == HDR_TRC_HLG ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
+    c->color_trc       = VideoInfo.color.trc == HDR_TRC_HLG ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
 
     // 素材にあった明るさの情報を引き継ぐ（NVENC が映像の中に書く。入れ物には copy_light_info）。書けなくても続ける
     //   補正をかけたら MaxCLL / MaxFALL は書かない（書き終わるまで正しい値が分からない）。作ったモニターの情報は残す
-    const hdrlight::Light& l = VideoInfo.hdr_light;
+    const hdrlight::Light& l = VideoInfo.color.light;
     if (l.maxCll > 0 && !hdrGraded_) {
         if (AVFrameSideData* sd = av_frame_side_data_new(&c->decoded_side_data, &c->nb_decoded_side_data,
                                                          AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, sizeof(AVContentLightMetadata), 0)) {
@@ -847,7 +847,7 @@ void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
         const NV12Tiles t = encodeRowsTiles(slot);
         bool ok;
         if (hdrOut)
-            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.hdr_trc, st);
+            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.color.trc, st);
         else if (!srcRgba16)
             ok = CUDA_IMG_Proc->encode_rows_rgba8_to_nv12(srcTex, t, texW_, texH_, st);
         else if (out10)

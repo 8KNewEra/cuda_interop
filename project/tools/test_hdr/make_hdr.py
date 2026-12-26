@@ -4,7 +4,7 @@
 #   --big: 速さを見る 16K / 32K のタイル動画も作る（NVENC が要る）
 #   要るもの: numpy・Pillow、libx265 入りの FFmpeg（環境変数 FFMPEG → ../../3rdparty/ffmpeg/bin → PATH の順に探す）
 #   期待値の式は cuda_kernels/hdr_color.h と同じ。向こうを変えたらこちらも変える
-import argparse, json, math, os, shutil, struct, subprocess, sys, time
+import argparse, base64, json, math, os, shutil, struct, subprocess, sys, time
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -226,19 +226,74 @@ IPT = np.array([[0.4, 0.4, 0.2], [4.455, -4.851, 0.396], [0.8056, 0.3572, -1.162
 TOIPT = (np.eye(3) * 0.94 + 0.02) @ LMS @ XYZ2020      # 2% ずつ混ぜる
 
 
+def dv5_chart_ipt(name, title, w, h):
+    """pq_chart_1000 と同じ絵を IPT で（0..1、色差は +0.5）"""
+    frame, info = chart(name, 'pq', 1000, title=title, w=w, h=h)
+    Y, U, V = np.split(np.frombuffer(frame, np.uint16), [w * h, w * h * 5 // 4])
+    up = lambda c: c.reshape(h // 2, w // 2).repeat(2, 0).repeat(2, 1)
+    rgb = np.moveaxis(codes_to_rgb([Y.reshape(h, w).astype(np.float32), up(U).astype(np.float32), up(V).astype(np.float32)], '2020', 10), 0, -1)
+    return pq_enc(np.maximum(pq_dec(rgb) @ TOIPT.T, 0)) @ IPT.T + [0, .5, .5], info
+
+
+def dv5_planes(ipt):
+    code = np.clip(np.rint(ipt * 1023), 0, 1023).astype(np.uint16)
+    return b''.join([code[..., 0].tobytes(), code[0::2, 0::2, 1].tobytes(), code[0::2, 0::2, 2].tobytes()])
+
+
+# RPU（HEVC の NAL。dv5_rpu_gen.rs で作った）: 補正なし / 多項式だけ / 色差が MMR（輝度と色差を混ぜる式）
+DV5_RPU = [
+    'fAEZCAkAQGG2UG8AP/gB/8AP/9AAAAgAAAaAAABAAAA0AAADAgAAAwHIAADHwaRIAD8WwRDIAABC+pXAAAADAAIAAAMAAgAAAwAQrn+o/6j/qNCuf6j/qP+o0K5//8AAAAMAAAMAAAMAGQgD4DhUwB'
+    'AKAAADAAADAAADACQYD6AABA+gBkCgMBwAQAQAAgkAf8AARQsBAAADAE8QoFCA',
+    'fAEZCAkAQGG2UG6ACAH/gB/8AP/9AAADAczMzVMzM1AAABzMzNozMzeZmZtGZmbzMzNyAAAx8GkSAA/FsEQyAAAQvqVwAAADAACAAAADAIAAAAQrn+o/6j/qNCuf6j/qP+o0K5//8AAAAwAAAwAAAw'
+    'AGQgD4DhUwEAoAAAMAAAMAAAMAJBgPoAAED6AGQKAwHABABAACCQB/wABFCwEAAAMAAhB4dYA=',
+    'fAEZCAkAQGG2UG6ACAH/gB/8AP/9AAADAczMzVMzM1AAABzMzMmGZmZ+Zma8zMzgAAAjMzNgAAAgAAAgAAAhR64gAAAgAAAgAAAgAAAgAAAgAAATDMzM/MzNQAAAeZmZwAAARmZmwAAAQAAAQo9cQA'
+    'AAQAAAQAAAQAAAQAAAQAAAcgAAMfBpEgAPxbBEMgAAEL6lcAAAAwAAgAAAAwCAAAAEK5/qP+o/6jQrn+o/6j/qNCuf//AAAAMAAAMAAAMABkIA+A4VMBAKAAADAAADAAADACQYD6AABA+gBkCgMBwA'
+    'QAQAAgkAf8AARQsBAAADAL90l+SA',
+]
+
+
+def dv5_store(ipt, kind):
+    """RPU の補正をかけると ipt になる値（補正の逆。式は dv5_rpu_gen.rs）"""
+    if kind == 0: return ipt
+    Y, C = ipt[..., :1], ipt[..., 1:]
+    y = np.where(Y < 0.4, Y / 0.8, np.sqrt(np.maximum(Y - 0.2, 0) / 0.8))
+    c = (C - 0.1) / 0.8 if kind == 1 else (C - 0.05 + 0.05 * y - 0.04 * y * y) / (0.9 + 0.1 * y)
+    return np.concatenate([y, c], -1)
+
+
+def dv5_rpu_video(name):
+    """コマごとの補正（RPU）入りのプロファイル 5。1 秒ごとに補正が変わる。正しく対応すれば、3 つとも同じ絵（pq_chart_1000 と同じ）になる"""
+    def make():
+        w, h, each = 3840, 2160, 24
+        raw, info = [], None
+        for kind, title in enumerate(('no reshaping', 'polynomial', 'MMR')):
+            ipt, info = dv5_chart_ipt(name, f'Dolby Vision P5 + RPU  {kind + 1}/3 {title}', w, h)
+            raw.append(dv5_planes(dv5_store(ipt, kind)) * each)
+        path = os.path.join(OUT, name + '.mp4')
+        ff = [find_ffmpeg(), '-hide_banner', '-v', 'error', '-y']
+        es = subprocess.run(ff + ['-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-s', f'{w}x{h}', '-r', '24', '-i', '-', '-vf', 'setparams=range=pc', '-c:v', 'libx265', '-preset', 'fast', '-crf', '6',
+                                  '-x265-params', 'log-level=error:keyint=24:min-keyint=24:no-open-gop=1:bframes=0:range=full:slices=1', '-color_range', 'pc', '-pix_fmt', 'yuv420p10le', '-f', 'hevc', '-'],
+                            input=b''.join(raw), check=True, stdout=subprocess.PIPE).stdout
+        # 絵の NAL（種類 0〜31）の後ろに RPU（種類 62）を足す。1 コマ = 1 スライス
+        out, n = [], 0
+        for u in es.replace(b'\0\0\0\1', b'\0\0\1').split(b'\0\0\1')[1:]:
+            out.append(u)
+            if (u[0] >> 1 & 63) < 32:
+                out.append(base64.b64decode(DV5_RPU[n // each])); n += 1
+        assert n == 3 * each, f'スライスの数が合わない（{n}）'
+        subprocess.run(ff + ['-f', 'hevc', '-framerate', '24', '-i', '-', '-c', 'copy', '-video_track_timescale', '24000', '-tag:v', 'hvc1', path], input=b''.join(b'\0\0\0\1' + u for u in out), check=True)
+        add_dolby_box(path, 5, 0, b'dvh1')
+        with open(os.path.join(OUT, name + '.json'), 'w', encoding='utf-8') as f:
+            json.dump(info, f, ensure_ascii=False, indent=1)
+    return make
+
+
 def dv5_video(name):
     """pq_chart_1000 と同じ絵を、プロファイル 5 の色形式（IPT、フルレンジ）で。対応していないアプリでは色が崩れるのが正しい。
-    本物にはコマごとの補正の情報（RPU）が入るが、これには無い（見分けと知らせを試すためのもの）"""
+    本物にはコマごとの補正の情報（RPU）が入るが、これには無い（見分けと知らせを試すためのもの。入っているのは dv5_rpu）"""
     def make():
         w, h = 3840, 2160
-        frame, _ = chart(name, 'pq', 1000, title='Dolby Vision P5 (IPT)', w=w, h=h)
-        a = np.frombuffer(frame, np.uint16)
-        Y, U, V = np.split(a, [w * h, w * h * 5 // 4])
-        up = lambda c: c.reshape(h // 2, w // 2).repeat(2, 0).repeat(2, 1)
-        rgb = np.moveaxis(codes_to_rgb([Y.reshape(h, w).astype(np.float32), up(U).astype(np.float32), up(V).astype(np.float32)], '2020', 10), 0, -1)
-        ipt = pq_enc(np.maximum(pq_dec(rgb) @ TOIPT.T, 0)) @ IPT.T
-        code = np.clip(np.rint((ipt + [0, .5, .5]) * 1023), 0, 1023).astype(np.uint16)
-        out = b''.join([code[..., 0].tobytes(), code[0::2, 0::2, 1].tobytes(), code[0::2, 0::2, 2].tobytes()])
+        out = dv5_planes(dv5_chart_ipt(name, 'Dolby Vision P5 (IPT)', w, h)[0])
         path = os.path.join(OUT, name + '.mp4')
         cmd = [find_ffmpeg(), '-hide_banner', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-s', f'{w}x{h}', '-r', '24', '-i', '-',
                '-vf', 'setparams=range=pc', '-c:v', 'libx265', '-preset', 'fast', '-crf', '6',
@@ -253,6 +308,27 @@ def dv_compat(name, profile, compat, make_base):
     def make():
         make_base()
         add_dolby_box(os.path.join(OUT, name + '.mp4'), profile, compat)
+    return make
+
+
+def retagged(name, make_base, codes, sei=b'', dolby=None):
+    """映像の色の印（原色・伝達特性・行列の番号）だけを書き換える。sei: キーフレームの前に入れる SEI、dolby: (プロファイル, 互換の番号)"""
+    def make():
+        make_base()
+        path, tmp = os.path.join(OUT, name + '.mp4'), os.path.join(OUT, f'_{name}.mp4')
+        ff = [find_ffmpeg(), '-hide_banner', '-v', 'error', '-y']
+        bsf = 'hevc_mp4toannexb,hevc_metadata=colour_primaries={}:transfer_characteristics={}:matrix_coefficients={}'.format(*codes)
+        es = subprocess.run(ff + ['-i', path, '-c', 'copy', '-bsf:v', bsf, '-f', 'hevc', '-'], check=True, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL).stdout
+        out = []
+        for u in es.replace(b'\0\0\0\1', b'\0\0\1').split(b'\0\0\1')[1:]:
+            if sei and 16 <= (u[0] >> 1 & 63) < 24: out.append(sei)
+            out.append(u)
+        try:
+            subprocess.run(ff + ['-f', 'hevc', '-framerate', '24', '-i', '-', '-c', 'copy', '-video_track_timescale', '24000', '-tag:v', 'hvc1', tmp], input=b''.join(b'\0\0\0\1' + u for u in out), check=True)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp): os.remove(tmp)
+        if dolby: add_dolby_box(path, *dolby)
     return make
 
 
@@ -408,8 +484,13 @@ ITEMS = [
     ('sdr_chart_10bit', 'SDR 10bit。今までと同じ値で出ること',           chart_video('sdr_chart_10bit', 'sdr', 0, title='SDR BT.709 10bit')),
     ('sdr_chart_8bit',  'SDR 8bit。今までと同じ値で出ること',            chart_video('sdr_chart_8bit', 'sdr', 0, bits=8, title='SDR BT.709 8bit')),
     ('dv5_chart',       'Dolby Vision プロファイル 5。知らせが出て、色が崩れること（判定は無い）', dv5_video('dv5_chart')),
+    ('dv5_rpu',         'プロファイル 5 ＋ コマごとの補正（RPU）。1 秒ごとに補正なし → 多項式 → MMR。対応すれば 3 つとも pq_chart_1000 と同じ絵になる', dv5_rpu_video('dv5_rpu')),
     ('dv81_chart',      'Dolby Vision 8.1（HDR10 と互換）。知らせは出ず、pq_chart_1000 と同じ結果になること', dv_compat('dv81_chart', 8, 1, chart_video('dv81_chart', 'pq', 1000, box=1000, title='Dolby Vision 8.1 (HDR10)'))),
     ('dv84_chart',      'Dolby Vision 8.4（HLG と互換。iPhone と同じ種類）。知らせは出ず、hlg_chart と同じ結果になること', dv_compat('dv84_chart', 8, 4, chart_video('dv84_chart', 'hlg', 1000, title='Dolby Vision 8.4 (HLG)'))),
+    ('hlg_chart_sei147', '放送の HLG。映像の印は SDR（BT.2020）で、SEI 147 にだけ HLG と書いてある。hlg_chart と同じ結果になること',
+     retagged('hlg_chart_sei147', chart_video('hlg_chart_sei147', 'hlg', 1000, title='HLG  in SEI 147 only'), (9, 14, 9), sei=bytes.fromhex('4e0193011280'))),
+    ('dv81_notag',      'Dolby Vision 8.1 で、映像に色の印が無い。pq_chart_noinfo と同じ結果になること',
+     retagged('dv81_notag', chart_video('dv81_notag', 'pq', 1000, title='Dolby Vision 8.1  no color tags'), (2, 2, 2), dolby=(8, 1))),
     ('pq_ramp',         '階調（縞・明部のつぶれ・色の回り）',             ramp),
     ('pq_motion_1080p60', '夜景風の動き（ちらつき・なめらかさ）',         motion),
 ]

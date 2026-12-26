@@ -246,7 +246,7 @@ public:
     void setHdrCurve(int curve);
     bool gamutSoft() const { return g_AppSettings.gamut_soft; }
     void setGamutSoft(bool on);
-    int  dolbyOnly() const { return run_decode_thread && !opening_ && VideoInfo.dv_only ? VideoInfo.dv_profile : 0; }
+    int  dolbyOnly() const { return run_decode_thread && !opening_ && VideoInfo.tag.dvOnly ? VideoInfo.tag.dvProfile : 0; }
     int  sourcePrim() const { return g_AppSettings.source_prim; }
     void setSourcePrim(int prim);
     QString sourcePrimTag() const;
@@ -481,7 +481,7 @@ private:
     //   受け取りの返事は出したときに 1 枚ずつ返す（待ち行列は「GUI の未受け取り ≦ 2」の枠の中）
     std::deque<VideoFrame> presentQueue_;
     QTimer  presentTimer_;              // 裏が空かないまま 100ms 経ったら上書きして進める（描画が止まっているときの保険）
-    qint64  nextIdealNs_ = 0;           // 次のコマの理想の表示時刻（0 = 起点を取り直す）
+    qint64  nextIdealNs_ = 0;           // 次のコマの理想の表示時刻（素材の抜けの分 pts_slip を足す前。0 = 起点を取り直す）
     qint64  pacedFrameDurNs_ = 0;       // 1 コマの長さ（fps × 再生速度から）
     int     pacingEnv_ = -1;            // CUDA_VIEWER_PACING（0 で切る）。-1 = 未読
     quint64 lastTargetGen_ = 0;         // 最後に裏に描いたコマを入れる sync の回数（VideoEngine::setNextReleaseGen）

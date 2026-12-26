@@ -139,6 +139,7 @@ HEADERS += \
     $$PWD/src/videoprocess/encode/save_encode_common.h \
     $$PWD/src/videoprocess/common/xfer_codec.h \
     $$PWD/src/videoprocess/common/hdr_light.h \
+    $$PWD/src/videoprocess/common/source_color.h \
     $$PWD/src/info/info_thread.h \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \

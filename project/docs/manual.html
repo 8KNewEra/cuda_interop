@@ -335,6 +335,7 @@ figure.shot figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; 
   <tr><th>Skipped / shown</th><td>飛ばしたフレームの累計 / 画面に出したフレームの累計（ファイルごと）。
     Skipped には、リフレッシュより速い再生で画面に出さなかったフレーム（デコーダが送らずに捨てたものを含む）が入ります。意図どおりの間引きなので、それだけでは異常ではありません</td></tr>
   <tr><th>└ overwritten</th><td>Skipped のうち、処理まではしたのに画面に出す前に次のフレームで上書きしたもの</td></tr>
+  <tr><th>Source gaps</th><td>動画ファイルに元から無いフレームの累計（あるときだけ表示）。再生側で落としたものではありません</td></tr>
   <tr><th>NVDEC</th><td>デコードに使っている GPU のデコーダの使用率（マルチ GPU デコードでは GPU ごと）</td></tr>
   <tr><th>Decode limit (est.)</th><td>NVDEC の使用率から見積もったデコードの上限 fps。目標の fps に近いと橙になります。マルチ GPU では何で決まっているか（NVDEC-bound / transfer-bound）も出します</td></tr>
 </table>

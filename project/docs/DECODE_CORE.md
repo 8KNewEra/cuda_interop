@@ -251,7 +251,7 @@ sequenceDiagram
 
 ### 3.4 音声
 
-- 再生の音声は `audio_decode`（別スレッド。`audio_decode.h` の先頭に設計理由）。映像の位置（`play_pos_us_`、pts を秒にしたもの）に合わせる。
+- 再生の音声は `audio_decode`（別スレッド。`audio_decode.h` の先頭に設計理由）。映像の位置（`play_pos_`、pts を秒にしたもの）に合わせる。
   音を出すのは順方向の通常再生中だけ。
 - `decode_thread::get_decode_audio` はエンコードの入力（`Frame.audio_pcm`）を作るだけ（エンコード中だけ動く）。
 - 音声のデコーダは `open_audio_decoder`（3 経路共通）。開けなければ音声なしで続ける（ファイルを開く失敗にはしない）。
@@ -764,11 +764,12 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 ### 5.4 色の行列とレンジ（`decode_thread::set_color_info`・`cuda_kernels/yuv_matrix.h`）
 
-- デコーダが開くときにストリームの `color_space` / `color_range` から決めて `VideoInfo.yuv_matrix` / `yuv_full_range` に入れる。
-  VideoEngine が毎コマ `makeYuvCoef`（行列・レンジ・値のビット数 → 係数）で作り、変換カーネルへ値渡しする（`YuvCoef`）。
+- デコーダが開くときにストリームの `color_space` / `color_range` から決めて `VideoInfo.tag`（`SourceTag`）の `matrix` / `fullRange` に入れる。
+  手で選んだ素材の種類・色域を当てた、使う値は `VideoInfo.color`（`SourceColor`。`source_color.h`）。
+  VideoEngine が毎コマ `SourceColor::yuv` → `makeYuvCoef`（行列・レンジ・値のビット数 → 係数）で作り、変換カーネルへ値渡しする（`YuvCoef`）。
 - 行列: BT.709 / BT.601（BT.470BG・SMPTE 170M）/ BT.2020（非定輝度。定輝度も同じ係数で読む）/ SMPTE 240M / FCC。
   **情報が無いとき（unspecified）は大きさで決める**: 全体（タイル分割は並べた全体）の幅が 1280 以上か高さが 576 を超えれば BT.709、
-  それ以外は BT.601（mpv などと同じ。2026-12-15 に決めた）。動画情報の画素形式に「BT.601（推定）」のように出る。
+  それ以外は BT.601（mpv などと同じ。2026-12-15 に決めた）。動画情報の画素形式に「BT.601 (guessed)」のように出る。
   扱えない行列（YCgCo など）も大きさで決め、ログに `[decode] 未対応の色行列。解像度から推定` を出す。
 - レンジ: `color_range` が JPEG か、画素形式が `yuvj*`（MJPEG など）なら full、それ以外は limited。動画情報に「· Full」が付く。
 - BT.709 の係数は以前のカーネルに書いていた値（8bit: 1.1644 / 1.7927 / 0.2132 / 0.5329 / 2.1124、10bit: 1.5748 / 0.1873 / 0.4681 / 1.8556）

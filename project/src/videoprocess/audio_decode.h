@@ -37,9 +37,9 @@ class audio_decode : public QObject
 {
     Q_OBJECT
 public:
-    // video_pos_us : 映像の位置（コンテナ時間・µs）。フレーム番号ではない。
+    // video_pos : 映像の位置（コンテナ時間・µs）。フレーム番号ではない。
     explicit audio_decode(const QString& path,
-                          const std::atomic<qint64>* video_pos_us,
+                          const VideoPosClock* video_pos,
                           QObject* parent = nullptr);
     ~audio_decode() override;
 
@@ -102,7 +102,7 @@ private:
     // ★ 映像の位置（µs）。フレーム番号で受け取ってはいけない。番号を fps で
     //   割り戻すと pts_per_frame の丸めが毎コマ積もり、音声だけ先行する。
     //   しかもこちらから見た誤差は 0 のままなので合わせ直しも効かない。
-    const std::atomic<qint64>* video_pos_us_ = nullptr;
+    const VideoPosClock* video_pos_ = nullptr;
 
     // 映像と音声の開始 pts の差（秒）。同じ pts 値が同じ瞬間を指さない
     // ファイルがあるので、openFile() で控えて引く。

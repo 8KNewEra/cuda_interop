@@ -1,3 +1,4 @@
+#include <utility>
 #include "src/videoprocess/decode_thread.h"
 #include <algorithm>
 #include "src/videoprocess/audio_decode.h"
@@ -19,9 +20,8 @@ extern "C" {
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/dovi_meta.h>
 }
-#include "cuda_kernels/yuv_matrix.h"
 #include "cuda_kernels/hdr_color.h"
-#include "src/videoprocess/common/hdr_light.h"
+#include "src/videoprocess/common/source_color.h"
 
 #include <cmath>
 
@@ -213,6 +213,9 @@ bool decode_thread::prepare_next_frame()
 
 void decode_thread::flush_decoders()
 {
+    slip_last_ts_ = INT64_MIN;   // シーク: 前のコマとの間隔は続かない
+    slip_acc_ = 0;
+    play_pos_.clearHold();
     if (audio_ctx) avcodec_flush_buffers(audio_ctx);
     for (auto& dec : vd) avcodec_flush_buffers(dec.codec_ctx);
 }
@@ -505,12 +508,12 @@ void decode_thread::set_color_info(const AVCodecParameters* par, int fullW, int 
     const bool full = par->color_range == AVCOL_RANGE_JPEG || yuvj
                    || (stillImage && par->color_range == AVCOL_RANGE_UNSPECIFIED);
 
-    VideoInfo.tag_matrix         = m;
-    VideoInfo.tag_matrix_guessed = guessed;
-    VideoInfo.yuv_full_range = full;
+    VideoInfo.tag.matrix         = m;
+    VideoInfo.tag.matrixGuessed = guessed;
+    VideoInfo.tag.fullRange     = full;
 
     set_hdr_info(par);
-    qDebug().noquote() << "[decode] 色:" << yuvMatrixName(VideoInfo.yuv_matrix) << (VideoInfo.color_guessed ? "(推定)" : "")
+    qDebug().noquote() << "[decode] 色:" << yuvMatrixName(VideoInfo.color.matrix) << (VideoInfo.color.matrixGuessed ? "(推定)" : "")
                        << (full ? "full" : "limited") << QString("%1x%2").arg(fullW).arg(fullH);
 }
 
@@ -540,18 +543,27 @@ static hdrlight::Light container_light(const AVCodecParameters* par)
 //   最大の明るさは MaxCLL → 作ったモニターの最大 → 1000 nit の順。どちらも、入れ物に書いてあるものを先に、無ければ映像の中のもの（read_hdr_light）を使う
 void decode_thread::set_hdr_info(const AVCodecParameters* par)
 {
-    VideoInfo.tag_primaries = par->color_primaries;
-    VideoInfo.tag_trc = par->color_trc == AVCOL_TRC_SMPTE2084 ? HDR_TRC_PQ : par->color_trc == AVCOL_TRC_ARIB_STD_B67 ? HDR_TRC_HLG : HDR_TRC_NONE;
+    VideoInfo.tag.primaries = par->color_primaries;
+    // 映像の中の「優先する伝達特性」（SEI 147）があれば、そちらが本当の値。放送の HLG は、HDR を知らないテレビのために SDR（BT.2020）の印を付け、ここに HLG と書く
+    const int trc = stream_light_.preferredTrc > 0 ? stream_light_.preferredTrc : int(par->color_trc);
+    VideoInfo.tag.trc = trc == AVCOL_TRC_SMPTE2084 ? HDR_TRC_PQ : trc == AVCOL_TRC_ARIB_STD_B67 ? HDR_TRC_HLG : HDR_TRC_NONE;
 
     // Dolby Vision（入れ物に書いてある設定）。互換の番号が 0 のもの（プロファイル 5 など）は専用の色形式なので、知らせるだけにする
-    VideoInfo.dv_profile = 0;
-    VideoInfo.dv_only = false;
+    VideoInfo.tag.dvProfile = 0;
+    VideoInfo.tag.dvOnly = false;
     if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF)) {
         const auto* c = reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sd->data);
-        VideoInfo.dv_profile = c->dv_profile;
-        VideoInfo.dv_only    = c->dv_bl_signal_compatibility_id == 0;
+        VideoInfo.tag.dvProfile = c->dv_profile;
+        VideoInfo.tag.dvOnly    = c->dv_bl_signal_compatibility_id == 0;
         qInfo().noquote() << QString("[decode] Dolby Vision プロファイル %1（%2）").arg(c->dv_profile)
-                                 .arg(VideoInfo.dv_only ? "普通の HDR と互換が無い。色は正しく出ない" : "互換の HDR / SDR として出す");
+                                 .arg(VideoInfo.tag.dvOnly ? "普通の HDR と互換が無い。色は正しく出ない" : "互換の HDR / SDR として出す");
+        // 映像に色の印が無くても、互換の番号から中身が分かる（1・6 = HDR10、4 = HLG）。変換し直したファイルで印が落ちていることがある
+        const int compat = c->dv_bl_signal_compatibility_id;
+        if (trc == AVCOL_TRC_UNSPECIFIED && (compat == 1 || compat == 6 || compat == 4)) {
+            VideoInfo.tag.trc = compat == 4 ? HDR_TRC_HLG : HDR_TRC_PQ;
+            if (VideoInfo.tag.primaries == AVCOL_PRI_UNSPECIFIED) VideoInfo.tag.primaries = AVCOL_PRI_BT2020;
+            if (VideoInfo.tag.matrixGuessed) { VideoInfo.tag.matrix = YUVMAT_BT2020; VideoInfo.tag.matrixGuessed = false; }
+        }
     }
 
     // 明るさの情報は PQ でなくても控える（後から PQ として読むことがある）
@@ -560,54 +572,36 @@ void decode_thread::set_hdr_info(const AVCodecParameters* par)
     const bool boxCll = box.maxCll > 0;
     l.maxCll  = boxCll ? box.maxCll  : in.maxCll;
     l.maxFall = boxCll ? box.maxFall : in.maxFall;
-    VideoInfo.tag_light = l;
+    VideoInfo.tag.light = l;
     double nit = 0;
     QString from = "情報なし";
     if (l.maxCll > 0)            { nit = l.maxCll;       from = boxCll ? "入れ物の MaxCLL" : "映像の中の MaxCLL"; }
     else if (l.masteringMax > 0) { nit = l.masteringMax; from = box.masteringMax > 0 ? "入れ物の作ったモニターの最大" : "映像の中の作ったモニターの最大"; }
-    VideoInfo.tag_peak_nit = nit > 0 ? float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit))) : kHdrDefaultPeakNit;
-    if (VideoInfo.tag_trc == HDR_TRC_PQ)
-        qInfo().noquote() << QString("[decode] 素材の最大の明るさ: %1 nit（%2）").arg(VideoInfo.tag_peak_nit, 0, 'f', 0).arg(from);
+    VideoInfo.tag.peakNit = nit > 0 ? float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit))) : kHdrDefaultPeakNit;
+    if (VideoInfo.tag.trc == HDR_TRC_PQ)
+        qInfo().noquote() << QString("[decode] 素材の最大の明るさ: %1 nit（%2）").arg(VideoInfo.tag.peakNit, 0, 'f', 0).arg(from);
     apply_source_kind(g_AppSettings.source_kind, g_AppSettings.source_prim);
 }
 
-// 素材の種類（SourceKind）と色の範囲（SourcePrim）を当てて、変換・表示・書き出しが使う値を作る。開くときと、再生中に選び直したとき（GUI スレッド）
-//   印が HDR でないものを PQ / HLG として読むときは、印そのものが当てにならないので、行列は BT.2020、原色は（選んでいなければ）P3 と書いてなければ BT.2020 とみなす。
-//   行列の印が無くて BT.2020 の範囲を選んだときも、行列は BT.2020 とみなす（範囲だけ BT.2020 の動画は普通無い）
+// 素材の種類（SourceKind）と色の範囲（SourcePrim）を当てて、変換・表示・書き出しが使う値を作る（決め方は SourceColor::resolve）。
+//   開くときと、再生中に選び直したとき（GUI スレッド）
 void decode_thread::apply_source_kind(int kind, int prim)
 {
     DecodeInfo& v = DecodeInfoManager::getInstance().getSettingsNonConst();
-    v.hdr_trc = kind == SOURCE_SDR ? HDR_TRC_NONE : kind == SOURCE_PQ ? HDR_TRC_PQ : kind == SOURCE_HLG ? HDR_TRC_HLG : v.tag_trc;
-    const bool forced = v.hdr_trc != HDR_TRC_NONE && v.tag_trc == HDR_TRC_NONE;
-    const bool matrix2020 = forced || (prim == SOURCE_PRIM_2020 && v.tag_matrix_guessed);
-    v.yuv_matrix    = matrix2020 ? int(YUVMAT_BT2020) : v.tag_matrix;
-    v.color_guessed = !matrix2020 && v.tag_matrix_guessed;
-    v.color_primaries = prim == SOURCE_PRIM_709 ? int(AVCOL_PRI_BT709) : prim == SOURCE_PRIM_P3 ? int(AVCOL_PRI_SMPTE432)
-                      : prim == SOURCE_PRIM_2020 ? int(AVCOL_PRI_BT2020) : v.tag_primaries;
-    v.sdr_prim = v.color_primaries == AVCOL_PRI_BT2020 ? HDR_PRIM_BT2020
-               : v.color_primaries == AVCOL_PRI_SMPTE432 || v.color_primaries == AVCOL_PRI_SMPTE431 ? HDR_PRIM_P3 : HDR_PRIM_BT709;
-    v.hdr_prim     = HDR_PRIM_BT2020;
-    v.hdr_peak_nit = v.hdr_trc == HDR_TRC_PQ ? v.tag_peak_nit : kHdrDefaultPeakNit;
-    v.hdr_light    = v.hdr_trc == HDR_TRC_PQ ? v.tag_light : hdrlight::Light{};
-    if (v.hdr_trc == HDR_TRC_NONE) {
-        if (v.sdr_prim != HDR_PRIM_BT709)
-            qInfo().noquote() << QString("[decode] 色の範囲が広い SDR 素材: %1%2（画面では BT.709 に直す）").arg(v.sdr_prim == HDR_PRIM_P3 ? "P3" : "BT.2020", prim == SOURCE_PRIM_AUTO ? "" : "（手動）");
+    v.color = SourceColor::resolve(v.tag, kind, prim);
+    const SourceColor& c = v.color;
+    static const char* const kPrim[] = { "BT.2020", "BT.709", "P3" };   // HdrPrim の順
+    const QString primSet = prim == SOURCE_PRIM_AUTO ? "" : "（手動）";
+    if (c.trc == HDR_TRC_NONE) {
+        if (c.sdrPrim != HDR_PRIM_BT709)
+            qInfo().noquote() << QString("[decode] 色の範囲が広い SDR 素材: %1%2（画面では BT.709 に直す）").arg(QLatin1String(kPrim[c.sdrPrim]), primSet);
         return;
     }
-
-    QString name = "BT.2020";
-    switch (v.color_primaries) {
-    case AVCOL_PRI_BT2020:      break;
-    case AVCOL_PRI_UNSPECIFIED: name = "BT.2020（推定）"; break;
-    case AVCOL_PRI_BT709:
-        if (forced && prim == SOURCE_PRIM_AUTO) { name = "BT.2020（推定）"; break; }
-        v.hdr_prim = HDR_PRIM_BT709; name = "BT.709"; break;
-    case AVCOL_PRI_SMPTE432:
-    case AVCOL_PRI_SMPTE431:    v.hdr_prim = HDR_PRIM_P3; name = "P3"; break;   // 431（劇場の白）も D65 として扱う（近似）
-    default: name = QString("BT.2020 として扱う（%1）").arg(av_color_primaries_name(AVColorPrimaries(v.color_primaries))); break;
-    }
-    qInfo().noquote() << QString("[decode] HDR 素材: %1%2、原色 %3、最大 %4 nit").arg(v.hdr_trc == HDR_TRC_PQ ? "PQ" : "HLG", kind == SOURCE_AUTO ? "" : "（手動）", name + (prim == SOURCE_PRIM_AUTO ? "" : "（手動）"))
-                             .arg(v.hdr_peak_nit, 0, 'f', 0);
+    // 原色の印が無い・使わなかったときは、BT.2020 とみなしたことが分かるように書く
+    const bool assumed = c.hdrPrim == HDR_PRIM_BT2020 && c.primaries != AVCOL_PRI_BT2020;
+    qInfo().noquote() << QString("[decode] HDR 素材: %1%2、原色 %3%4%5、最大 %6 nit").arg(c.trc == HDR_TRC_PQ ? "PQ" : "HLG", kind == SOURCE_AUTO ? "" : "（手動）",
+                                                                                         QLatin1String(kPrim[c.hdrPrim]), assumed ? "（推定）" : "", primSet)
+                             .arg(c.peakNit, 0, 'f', 0);
 }
 
 // ==============================================================
@@ -676,7 +670,7 @@ int decode_thread::detect_pts_per_frame(int stream_index)
 
 void decode_thread::fix_frame_grid(int stream_index, double time_base_d)
 {
-    // audio_decode へ渡す位置を pts から作るのに使う（play_pos_us_ 参照）
+    // audio_decode へ渡す位置を pts から作るのに使う（play_pos_ 参照）
     video_time_base_ = time_base_d;
 
     const int observed = detect_pts_per_frame(stream_index);
@@ -710,8 +704,27 @@ void decode_thread::fix_frame_grid(int stream_index, double time_base_d)
 //     戻し/スライダー : 呼び出し側が決めているので触らない
 //     通常再生   : 直前に出したコマ（欠番があっても実在する番号になる）
 // =============================================================================
+double decode_thread::pts_slip(int64_t ts)
+{
+    const int64_t prev = slip_last_ts_;
+    const double  ppf  = VideoInfo.pts_per_frame;
+    slip_last_ts_ = (ppf > 0.0 && ts != AV_NOPTS_VALUE) ? ts : INT64_MIN;
+    if (prev == INT64_MIN || slip_last_ts_ == INT64_MIN || video_reverse_flag) { slip_acc_ = 0; return 0; }
+    const double step = double(ts - prev) / ppf;   // 前のコマから何コマ分進んだか
+    // 戻った・10 秒より長く飛んだ: 間隔ではなく時刻のつなぎ目（ループ・録画の継ぎ目）とみなして待たない
+    if (step <= 0.0 || step > 10.0 * std::max(1.0, VideoInfo.fps)) { slip_acc_ = 0; return 0; }
+    slip_acc_ += step - 1.0;
+    if (!slip_uneven_) {
+        if (std::fabs(slip_acc_) < 0.75) return 0;
+        slip_uneven_ = true;
+        qInfo().noquote() << QString("[decode] コマの間隔が一定でない素材: 以後は pts どおりに出す（FrameNo=%1）").arg(pts_to_frame(ts));
+    }
+    return std::exchange(slip_acc_, 0.0);
+}
+
 void decode_thread::advance_frame_no(int64_t ts)
 {
+    Frame.pts_slip = float(pts_slip(ts));
     const bool ok = (VideoInfo.pts_per_frame > 0.0 && ts != AV_NOPTS_VALUE);
     const int  no = ok ? pts_to_frame(ts) : Frame.FrameNo;
 
@@ -722,14 +735,15 @@ void decode_thread::advance_frame_no(int64_t ts)
     }
 
     Frame.FrameNo = no;
+    ++Frame.decode_seq;
     slider_No     = no;
     seek_flag     = false;
 
     // ★ audio_decode が読む。渡すのは番号ではなく pts を秒へ直したもの
-    //   （no / fps で作り直すと丸めが毎コマ積もる。play_pos_us_ 参照）。
+    //   （no / fps で作り直すと丸めが毎コマ積もる。play_pos_ 参照）。
     if (ok && video_time_base_ > 0.0) {
-        play_pos_us_.store((qint64)llround((double)ts * video_time_base_ * 1e6),
-                           std::memory_order_release);
+        const double holdSec = VideoInfo.fps > 0.0 && g_pts_paced.load(std::memory_order_acquire) ? Frame.pts_slip / VideoInfo.fps : 0.0;
+        play_pos_.set((qint64)llround((double)ts * video_time_base_ * 1e6), holdSec, g_AppSettings.video_speed_ratio);
     }
 
     const double time = (VideoInfo.fps > 0.0) ? Frame.FrameNo / VideoInfo.fps : 0.0;
@@ -814,9 +828,11 @@ void decode_thread::read_hdr_light()
 {
     stream_light_ = {};
     const AVCodecParameters* par = fmt_ctx->streams[vd[0].stream_index]->codecpar;
-    if (par->color_trc != AVCOL_TRC_SMPTE2084) return;
+    // PQ の明るさの情報と、「優先する伝達特性」（伝達特性の印が BT.2020 の SDR か、無いもの）。BT.709 などの普通の動画では読まない
+    const bool pq = par->color_trc == AVCOL_TRC_SMPTE2084;
+    if (!pq && par->color_trc != AVCOL_TRC_BT2020_10 && par->color_trc != AVCOL_TRC_BT2020_12 && par->color_trc != AVCOL_TRC_UNSPECIFIED) return;
     const hdrlight::Light box = container_light(par);
-    if (box.maxCll > 0 && box.masteringMax > 0) return;   // 入れ物に全部書いてある
+    if (pq && box.maxCll > 0 && box.masteringMax > 0) return;   // 入れ物に全部書いてある
     hdrlight::Codec codec;
     switch (par->codec_id) {
     case AV_CODEC_ID_HEVC: codec = hdrlight::Codec::Hevc; break;
@@ -933,7 +949,7 @@ void decode_thread::start_audio_decode()
 
     audio_thread_ = new QThread;
     audio_decode_ = new audio_decode(QString::fromStdString(VideoInfo.Path),
-                                     &play_pos_us_);
+                                     &play_pos_);
     audio_decode_->moveToThread(audio_thread_);
 
     connect(audio_thread_, &QThread::started, audio_decode_, &audio_decode::start);
@@ -966,6 +982,7 @@ void decode_thread::stop_audio_decode()
 //   位置の飛びは audio_decode 側が映像との差で気づいて合わせ直す。
 void decode_thread::sync_audio_state()
 {
+    if (!video_play_flag || video_reverse_flag) play_pos_.clearHold();   // 止めたら画面も待つのをやめる
     if (!audio_decode_) return;
     audio_decode_->setPlaying(video_play_flag && !video_reverse_flag &&
                               !high_res_slider_flag &&

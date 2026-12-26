@@ -129,7 +129,7 @@ public:
     // 素材の種類・色の範囲を変えた（decode_thread::apply_source_kind の後）: 次のコマから。止まっていれば今のコマを変換からやり直す（rerender）
     void    sourceKindChanged() { sourceDirty_ = true; }
     HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : wideSdr() ? wideOut_ : HdrOut(); }   // 今の素材の出し方（普通の SDR 素材なら off）
-    bool    wideSdr()         const { return !hdr_ && VideoInfo.sdr_prim != HDR_PRIM_BT709; }   // 原色が BT.709 でない SDR 素材
+    bool    wideSdr()         const { return !hdr_ && VideoInfo.color.sdrPrim != HDR_PRIM_BT709; }   // 原色が BT.709 でない SDR 素材
     static HdrLook hdrLook() { return { g_AppSettings.hdr_curve, g_AppSettings.gamut_soft ? 1 : 0 }; }
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
@@ -547,6 +547,7 @@ private:
     struct ShownFrame {
         quint64 serial   = 0;    // frame_serial_（0 = なし）
         int     frameNo  = -1;
+        quint32 decodeSeq = 0;   // VideoFrame::decode_seq（飛ばしたコマを数える）
         qint64  uploadNs = -1;   // upload の先頭（一時停止中の描き直しは描いた時刻）
         qint64  releaseOffNs = -1;   // その upload の前に描いた拍で、描画を頼んでから次のコマを積んでよくなるまで（frameCycleMs）
         quint32 cycleEpoch = 0;      // upload したときの cycleEpoch_
@@ -676,6 +677,7 @@ private:
     ShownFrame presented_;              // 最後に画面に出たフレーム
     qint64     lastPresentNs_ = -1;     // 前に出た時刻（-1 = 起点なし）
     int        lastPresentFrame_ = -1;
+    quint32    lastPresentSeq_ = 0;         // 前に画面に出たコマの decode_seq
     // 安定した順方向の再生が始まるたびに増やす（setSteadyPlayback）。飛ばしたコマ（Skipped）を数えるのは、前に出たコマと今のコマが
     //   同じ区切りの中で描かれたときだけ（逆再生・一時停止・シークの間に描いたコマが、再開した後に画面に出ても比べない）
     quint32    steadySession_ = 0;

@@ -389,9 +389,12 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     //   逆再生中に描いたコマが出ても、その番号の差を飛ばしとして数えない）
     const bool   sameRun    = lastPresentFrame_ >= 0 && painted.steadySession != 0 && painted.steadySession == lastPresentSession_;
     const int    step       = sameRun ? frameStepSince(lastPresentFrame_, painted.frameNo) : 1;
+    // 番号の飛びのうち、デコードしたのに出さなかった枚数（skipped）と、素材に元から無い枚数（srcGap。番号は pts から作る）
+    const int    skipped    = sameRun ? std::max(0, int(painted.decodeSeq - lastPresentSeq_) - 1) : 0;
+    const int    srcGap     = std::max(0, step - 1 - skipped);
     const int    overwritten = overwrittenSince_;
 
-    if (steady_) perf_.addPresent(intervalMs, latencyMs, step, overwritten);
+    if (steady_) perf_.addPresent(intervalMs, latencyMs, skipped, srcGap, overwritten);
 
     // 取りこぼしの分類（表示の間隔とデコードの上限が使う。CSV の miss）。予定の間隔は presentEveryVblanks
     const int missCls = classifyMiss(intervalMs, painted);
@@ -413,7 +416,7 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
                                 "miss,target_fps,cap_fps,over,"
                                 "proc_q_ms,proc_gpu_ms,proc_end_to_sync_ms,proc_end_to_v_ms,rnd_q_ms,rnd_gpu_ms,rnd_end_to_v_ms,"
                                 "data_ready_ms,conv_done_ms,ready_to_v_ms,interop_nb,"
-                                "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms,gpu_work_ms,ready_span_ms,feedback,free_to_up_ms\n";
+                                "hist_gpu_ms,disp_prio,not_ready,ready_lat_ms,gpu_work_ms,ready_span_ms,feedback,free_to_up_ms,skipped,src_gap\n";
                 qDebug().noquote() << "[RenderDebug] コマごとの記録:" << path;
             } else {
                 qWarning() << "[RenderDebug] コマごとの記録を開けません:" << path;
@@ -488,7 +491,8 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
                      << num(proc.histGpuMs) << ','
                      << displayPrio_ << ',' << notReadyHolds_.exchange(0) << ',' << num(readyLatencyMs()) << ',' << num(gpuWorkMs()) << ','
                      << num(readySpanMs()) << ',' << (hasDisplayFeedback() ? 1 : 0) << ','
-                     << num(span(presented_.syncNs, f.uploadNs)) << '\n';   // 裏が空いてから upload を始めるまで（GUI スレッドの待ち）
+                     << num(span(presented_.syncNs, f.uploadNs)) << ','
+                     << skipped << ',' << srcGap << '\n';   // 裏が空いてから upload を始めるまで（GUI スレッドの待ち）
         if (++presentLogLines_ % 120 == 0) presentLog_->flush();
         prevTickNs_    = f.tickNs;
         prevVblankIdx_ = vbIdx;
@@ -502,6 +506,7 @@ void VideoEngine::onFrameShown(qint64 now, qint64 afterRender, const ShownFrame&
     presented_        = painted;
     lastPresentNs_    = now;
     lastPresentFrame_ = painted.frameNo;
+    lastPresentSeq_   = painted.decodeSeq;
     lastPresentSession_ = painted.steadySession;
     overwrittenSince_ = 0;
 }

@@ -20,9 +20,9 @@
 #define HDR_HD inline
 #endif
 
-// 素材の伝達特性（DecodeInfo::hdr_trc。decode_thread::set_color_info が決める）
+// 素材の伝達特性（SourceColor::trc。source_color.h）
 enum HdrTrc { HDR_TRC_NONE = 0, HDR_TRC_PQ = 1, HDR_TRC_HLG = 2 };
-// 素材の原色（DecodeInfo::hdr_prim）。BT.2020 でなければ、読み込むときに BT.2020 へ直す
+// 素材の原色（SourceColor::hdrPrim）。BT.2020 でなければ、読み込むときに BT.2020 へ直す
 enum HdrPrim { HDR_PRIM_BT2020 = 0, HDR_PRIM_BT709 = 1, HDR_PRIM_P3 = 2 };   // P3 は白が D65 のもの
 // デコードの変換カーネルへ渡す素材の情報
 struct HdrSource { int trc, prim; };

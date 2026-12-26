@@ -60,19 +60,21 @@ Rectangle {
     }
     // ---- 表示（画面に出たフレーム）の推移と累計（PerfMeter::addPresent）----
     //   present: 表示間隔 {avg, max, n, sd}、latency: upload → 表示、presentIntervals: 表示間隔の列
-    //   frameSkips / overwritten: 区間の番号の飛び / 未表示の上書き。累計は再生している間だけ足す（ファイルごと）
+    //   frameSkips / srcGaps / overwritten: 区間の飛ばした枚数 / 素材に元から無い枚数 / 未表示の上書き。累計は再生している間だけ足す（ファイルごと）
     readonly property var pv: perf.present || ({})
     property int skipTotal: 0
+    property int gapTotal: 0
     property int overTotal: 0
     property int shownTotal: 0
     function addPresent() {
         const add = perf.presentIntervals || []
         presentSpark.append(add)
         skipTotal  += perf.frameSkips  || 0
+        gapTotal   += perf.srcGaps     || 0
         overTotal  += perf.overwritten || 0
         shownTotal += add.length
     }
-    onFileKeyChanged: { ivSpark.clearValues(); presentSpark.clearValues(); skipTotal = 0; overTotal = 0; shownTotal = 0 }
+    onFileKeyChanged: { ivSpark.clearValues(); presentSpark.clearValues(); skipTotal = 0; gapTotal = 0; overTotal = 0; shownTotal = 0 }
 
     // NVDEC 使用率（%。PlayerController::perf。player.gpus は動画情報が出ている間しか更新されないので使わない）
     //   nvdec: デコードに使っている GPU の最大（-1 = 取れない）、nvdecs: GPU ごと [{id, dec, tiles, engines}]（表示用 GPU が先頭）
@@ -323,7 +325,7 @@ Rectangle {
                     font.family: Theme.mono; font.pixelSize: 12
                 }
             }
-            // 画面に出たコマの番号の飛び（累計。リフレッシュより速い再生でデコーダが捨てたコマも入る）/ 画面に出した枚数
+            // デコードしたのに画面に出さなかった枚数（累計。リフレッシュより速い再生でデコーダが捨てたコマも入る）/ 画面に出した枚数
             RowLayout {
                 Layout.fillWidth: true
                 Text { text: "Skipped / shown"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12; Layout.minimumWidth: implicitWidth }
@@ -341,6 +343,18 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
                     text: root.overTotal
+                    color: Theme.text2
+                    font.family: Theme.mono; font.pixelSize: 12
+                }
+            }
+            // 素材に元から無いコマ（時刻の抜け）。アプリが落としたものではない。あるときだけ出す
+            RowLayout {
+                visible: root.gapTotal > 0
+                Layout.fillWidth: true
+                Text { text: "Source gaps"; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12; Layout.minimumWidth: implicitWidth }
+                Text {
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
+                    text: root.gapTotal
                     color: Theme.text2
                     font.family: Theme.mono; font.pixelSize: 12
                 }

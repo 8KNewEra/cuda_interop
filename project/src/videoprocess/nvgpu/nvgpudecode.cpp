@@ -520,6 +520,7 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
         if (mismatch_skips_ < kMaxMismatchSkips) {
             mismatch_skips_++;
             resend_last_frame();
+            ++Frame.decode_seq;   // 出さなかったコマも数える（再送した後に。Skipped）
             return;
         }
         qWarning().noquote()

@@ -393,8 +393,10 @@ flowchart LR
 
 - 映像の左下。表示は英語の用語（下の表）。段ごとの時間（直近 0.5 秒の avg・max ms）と Upload interval の推移（直近 300 フレーム、破線 = budget）、NVDEC 使用率。
 - Presented frames: Present interval（画面に入った合図の間隔）・Upload→present・Jitter (σ)（budget の 10% 超で橙、25% 超で赤）・
-  Skipped / shown（画面に出たコマの番号の飛びの累計 / 画面に出した枚数。ファイルごと）・└ overwritten（そのうち表に入る前に上書きした枚数）と Present interval の推移。
-  リフレッシュより速い再生では、デコーダが送らずに捨てたコマも番号の飛びに入る（意図どおりの間引き）。
+  Skipped / shown（デコードしたのに画面に出さなかった枚数の累計 / 画面に出した枚数。ファイルごと）・└ overwritten（そのうち表に入る前に上書きした枚数）と Present interval の推移。
+  リフレッシュより速い再生では、デコーダが送らずに捨てたコマも Skipped に入る（意図どおりの間引き）。
+  Source gaps（あるときだけ出る）= コマの番号は飛んでいるが、デコーダからも出てこなかった枚数。番号は pts から作るので、素材の時刻に抜けがあると増える。
+  アプリが落としたものではない。`VideoFrame::decode_seq`（デコードした順の通し番号）の差と番号の差を比べて分ける（`VideoEngine::onFrameShown`）。
   範囲の終わりから始めへ戻る（ループ）ときは、終わりまでと始めからの分だけを数える（`VideoEngine::frameStepSince`。以前は番号の差を
   そのまま使い、一周するたびに範囲の長さぶん増えていた）。
   数えるのは、前に出たコマと同じ安定した再生（`steadySession_`。順方向の再生が始まるたびに変わる）の中で描いたコマどうしだけ。
@@ -420,7 +422,8 @@ flowchart LR
   | Compress / Transfer / Decompress | マルチ GPU デコードの圧縮・転送・展開（内訳: Fetch / nvCOMP decompress / Delta decode + write） |
   | Upload interval | 新しいコマを upload した間隔（画面に出た間隔ではない） |
   | Present interval / Upload→present / Jitter (σ) | 画面に出たコマの間隔・upload から画面に入るまで・間隔の標準偏差 |
-  | Skipped / shown・└ overwritten | 画面に出たコマの番号の飛びの累計 / 画面に出した枚数。overwritten = 処理したのに出ずに上書きした枚数 |
+  | Skipped / shown・└ overwritten | デコードしたのに画面に出さなかった枚数の累計 / 画面に出した枚数。overwritten = 処理したのに出ずに上書きした枚数 |
+  | Source gaps | 素材に元から無いコマの累計（あるときだけ） |
   | NVDEC / Decode limit (est.) | NVDEC の使用率と、そこから見たデコードの上限 fps（NVDEC-bound / transfer-bound） |
 
 - 列幅は TextMetrics でその環境の文字幅から決める（最小 320）。文字の行の値は桁が一番多いときの見本で幅を決め、それでも足りなければ省略（…）する（桁が増えてもはみ出さない）。画面に収まらないときは縦スクロール。

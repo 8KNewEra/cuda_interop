@@ -563,14 +563,14 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
         if (aligned && gradesOnUpload()) {
             area_ = writeArea();
             uploadGraded_ = CUDA_IMG_Proc->decode_p010_to_rgba16f_graded(surf, frames_.proc().surf, area_, t, width_, height_, c,
-                                                                         HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, gradeArgs_, peakMap_, interop_stream);
+                                                                         VideoInfo.color.hdrSource(), gradeArgs_, peakMap_, interop_stream);
             if (uploadGraded_) {
                 peakMapped_ = peakMap_.px != nullptr;
                 inValid_ = area_.inAll != 0;
                 return true;
             }
         }
-        const bool ok = CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, !aligned,
+        const bool ok = CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, VideoInfo.color.hdrSource(), !aligned,
                                                               peakMap_, interop_stream);
         peakMapped_ = ok && peakMap_.px;
         return ok;
@@ -597,7 +597,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
 // YUV → RGB の係数（素材の色の行列とレンジ。値のビット数は経路で決まる: RGBA16 は 10bit、RGBA8 は 8bit。docs/DECODE_CORE.md 5.4）
 YuvCoef VideoEngine::yuvCoef() const
 {
-    return makeYuvCoef(VideoInfo.yuv_matrix, VideoInfo.yuv_full_range, rgba16_ ? 10 : 8);
+    return VideoInfo.color.yuv(rgba16_ ? 10 : 8);
 }
 
 // この素材を 10bit 経路（RGBA16）で処理するか（NVDEC: bitdepth が 9 以上。CPU デコード: 9bit 以上の成分・浮動小数のプレーン）
@@ -613,7 +613,7 @@ bool VideoEngine::wantsRgba16(const VideoFrame& Frame) const
 bool VideoEngine::wantsHdr(const VideoFrame& Frame) const
 {
     static const bool enabled = qEnvironmentVariable("CUDA_VIEWER_HDR").trimmed() != "0";
-    if (!enabled || VideoInfo.hdr_trc == HDR_TRC_NONE || !wantsRgba16(Frame)) return false;
+    if (!enabled || VideoInfo.color.trc == HDR_TRC_NONE || !wantsRgba16(Frame)) return false;
     return Frame.src_mode != SRC_CPU_PLANES || (!Frame.plane_layout.is_float && !Frame.plane_layout.hasAlpha());
 }
 
@@ -682,7 +682,7 @@ WriteArea VideoEngine::writeArea()
     return a;
 }
 
-float VideoEngine::hdrPeak() const { return VideoInfo.hdr_peak_nit / kHdrWhiteNit; }
+float VideoEngine::hdrPeak() const { return VideoInfo.color.peakNit / kHdrWhiteNit; }
 
 float VideoEngine::hdrProcPeak()
 {
@@ -789,13 +789,13 @@ bool VideoEngine::cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& su
     L.alpha_bg      = sourceHasAlpha_ ? alphaBgUsed_ : ALPHA_BG_IGNORE;
     if (keepAlpha && sourceHasAlpha_) L.alpha_bg = ALPHA_BG_KEEP;
     alphaStored_    = L.alpha_bg == ALPHA_BG_CHECKER || L.alpha_bg == ALPHA_BG_KEEP;
-    const YuvCoef c = makeYuvCoef(VideoInfo.yuv_matrix, VideoInfo.yuv_full_range, L.usesYuvMath() ? L.c[0].depth : 8);
+    const YuvCoef c = VideoInfo.color.yuv(L.usesYuvMath() ? L.c[0].depth : 8);
     PlanePtrs src;
     for (int i = 0; i < 3; i++) {
         src.p[i]     = Frame.d_plane[i];
         src.pitch[i] = Frame.plane_pitch[i];
     }
-    if (hdr_) return CUDA_IMG_Proc->cpu_frame_to_surf_hdr(surf, src, L, width_, height_, c, HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, interop_stream);
+    if (hdr_) return CUDA_IMG_Proc->cpu_frame_to_surf_hdr(surf, src, L, width_, height_, c, VideoInfo.color.hdrSource(), interop_stream);
     return CUDA_IMG_Proc->cpu_frame_to_surf(surf, src, L, width_, height_, c, rgba16_, interop_stream);
 }
 
@@ -877,6 +877,7 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
     frame_serial_++;
     rendered_.serial   = frame_serial_;
     rendered_.frameNo  = Frame.FrameNo;
+    rendered_.decodeSeq = Frame.decode_seq;
     rendered_.uploadNs = pendingUploadNs_ >= 0 ? pendingUploadNs_ : mono_now_ns();
     rendered_.releaseOffNs = heartbeat_ ? drawReleaseOffNs_ : -1;
     rendered_.cycleEpoch   = cycleEpoch_;

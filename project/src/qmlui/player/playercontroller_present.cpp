@@ -14,6 +14,8 @@ namespace {
 // 表示の間隔（presentEveryVblanks / notePresentMiss）
 constexpr qint64 kLowerWaitMinNs   = 1000000000LL;    // 下げるまで待つ長さ（下げてすぐ上げた後。初めは待たない）
 constexpr qint64 kLowerWaitMaxNs   = 16000000000LL;   // 同（最大）
+// 通常のペース（tryPresent）: 出す vblank を 1 つずらすのを、理想の時刻から半周期ではなく「半周期 ＋ この割合」離れるまで待つ
+constexpr double kPhaseHold        = 0.15;            // vblank の周期に対する割合
 }
 
 // ==============================================================
@@ -198,6 +200,7 @@ void PlayerController::tryPresent(bool force)
     const int everyN = presentEveryVblanks(per, now);
     quint64 G = 0;
     int dropped = 0;
+    auto slipNs = [this](const VideoFrame& fr) { return qint64(double(fr.pts_slip) * double(pacedFrameDurNs_)); };   // 素材の間隔のずれ
     if (overRefresh_) {
         // リフレッシュより速い再生: 前の sync の N 回後（間に合わなければ一番早い sync）に一番新しいコマを入れる
         G = gMin;
@@ -208,18 +211,38 @@ void PlayerController::tryPresent(bool force)
             // 起点 = 届いた時刻 ＋ 遅延（1 コマ、25ms か 2 コマの短い方以上）。揃うのを待ったならその分後ろへ
             const qint64 recv = presentQueue_.front().t_recv_ns > 0 ? presentQueue_.front().t_recv_ns : now;
             nextIdealNs_ = std::max(now, recv + std::max<qint64>(pacedFrameDurNs_, std::min<qint64>(25000000, 2 * pacedFrameDurNs_)));
+            presentQueue_.front().pts_slip = 0;   // 前のコマが無いので、間隔のずれも無い
         }
+        // 素材のコマの抜け: 空いている分だけ出す時刻を遅らせる（前のコマが画面に残る）
+        qint64 ideal = nextIdealNs_ + slipNs(presentQueue_.front());
         // 理想の時刻に一番近い sync。ただし前の sync の N 回後以降、かつ間に合う一番早い sync 以降（遅れたら追いつく）
-        const qint64 k = std::llround(double(nextIdealNs_ - s0) / per) - 1;   // shownAt(g0 + k) が理想の時刻に一番近い
+        const qint64 k = std::llround(double(ideal - s0) / per) - 1;   // shownAt(g0 + k) が理想の時刻に一番近い
         G = quint64(std::max<qint64>(qint64(g0) + k, 1));
+        // 1 コマがほぼ vblank の整数倍（60fps を 59.94Hz、30fps を 60Hz など）なら、いつもの間隔を kPhaseHold の分だけ粘る。
+        // ちょうど半周期の所では、vblank の時刻のわずかな揺れで「1 コマ捨てる」と「1 回待つ」を繰り返すため（RENDER_CORE.md 2）
+        // 間隔が一定でない素材では、直前のコマからの実際の間隔で見る（pts の 1ms の丸めの分だけ広く許す）
+        auto beatOf = [&](qint64 ns) {   // vblank の何倍か（整数倍から離れていれば 0）
+            const double ratio = double(ns) / per;
+            const int    b     = int(std::lround(ratio));
+            return b >= 1 && std::abs(ratio - b) < (ns == pacedFrameDurNs_ ? 0.02 : 0.07) ? b : 0;
+        };
+        const int beat = beatOf(pacedFrameDurNs_ + slipNs(presentQueue_.front()));
+        if (beat > 0 && lastTargetGen_ > 0) {
+            const quint64 usual = lastTargetGen_ + quint64(beat);
+            if (std::abs(double(ideal - shownAt(usual))) <= per * (0.5 + kPhaseHold)) G = usual;
+        }
         if (lastTargetGen_ > 0 && G < lastTargetGen_ + quint64(everyN)) G = lastTargetGen_ + quint64(everyN);
         if (G < gMin) G = gMin;
         // 次のコマも揃っているときだけ捨てる。捨てたコマの返事は次のデコードを促さない
-        while (presentQueue_.size() >= 2 && nextIdealNs_ + pacedFrameDurNs_ <= shownAt(G) + iper / 2
-               && frameDataReady(presentQueue_[1])) {
+        auto nextIsDue = [&] {
+            const qint64 step = pacedFrameDurNs_ + slipNs(presentQueue_[1]);
+            return ideal + step <= shownAt(G) + qint64(per * (beatOf(step) == 1 ? 0.5 - kPhaseHold : 0.5));
+        };
+        while (presentQueue_.size() >= 2 && nextIsDue() && frameDataReady(presentQueue_[1])) {
             presentQueue_.pop_front();
             replyDecode(false);
-            nextIdealNs_ += pacedFrameDurNs_;
+            nextIdealNs_ = ideal + pacedFrameDurNs_;
+            ideal = nextIdealNs_ + slipNs(presentQueue_.front());
             ++dropped;
         }
     }
@@ -250,7 +273,7 @@ void PlayerController::tryPresent(bool force)
 
     // 次のコマの理想の時刻。遅れても起点は取り直さず、理想を過ぎたコマを捨てて追いつく（0.25 秒以上遅れたら取り直す）
     if (!overRefresh_) {
-        nextIdealNs_ += pacedFrameDurNs_;
+        nextIdealNs_ += slipNs(f) + pacedFrameDurNs_;
         if (nextIdealNs_ < now - std::max<qint64>(250000000, 4 * pacedFrameDurNs_)) nextIdealNs_ = 0;
     }
 }
@@ -384,6 +407,7 @@ void PlayerController::syncDecodeSkip()
     // 出せる速さより速い再生では、出ないコマをデコーダが送らずに捨てる（can_skip_for_display。RENDER_CORE.md 2.3）
     g_display_back_busy.store(active, std::memory_order_release);
     g_decode_skip_active.store(active, std::memory_order_release);
+    g_pts_paced.store(pacingOn_ && !overRefresh_, std::memory_order_release);
 }
 
 // ==============================================================

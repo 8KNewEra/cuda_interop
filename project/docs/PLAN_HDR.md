@@ -33,11 +33,11 @@
   「モニターに合わせる」ならモニターの最大。その後 BT.709 の色へ直す（SDR でははみ出しを切り、HDR では負の値のまま残す）。
 - **素材の種類を手で選ぶ**（`SourceKind`。「モニター」タブ）: 自動 / SDR / PQ / HLG。印が無い・間違っている動画用で、今のファイルだけ（別のファイルを開くと自動に戻る。
   デコード設定などで同じファイルを開き直したときは残す）。8bit の素材では選べない。
-  - 開くときに書いてあったままの値を `DecodeInfo::tag_*` に控え、`decode_thread::apply_source_kind` が変換・表示・書き出しの使う値を作る。
+  - 開くときに書いてあったままの値を `DecodeInfo::tag`（`SourceTag`）に控え、`decode_thread::apply_source_kind` が `SourceColor::resolve` で変換・表示・書き出しの使う値（`DecodeInfo::color`）を作る。どちらも `source_color.h`。
     変換のカーネルは毎コマその値を見るので、開き直さずに切り替わる（止まっていれば `VideoEngine::rerender` が変換からやり直す）。
   - 印が HDR でないものを PQ / HLG として読むときは、行列は BT.2020、原色は P3 と書いてなければ BT.2020 とみなす。
 - **色の範囲を手で選ぶ**（`SourcePrim`。同じタブ）: 自動 / BT.709 / P3 / BT.2020。扱いは素材の種類と同じ（今のファイルだけ、開き直さずに切り替わる）。8bit でも選べる。
-  - 選んだ値は `DecodeInfo::color_primaries` に入り、HDR の読み込み（`hdr_prim`）・SDR の表示（`sdr_prim`）・SDR のエンコードの印が使う。
+  - 選んだ値は `SourceColor::primaries` に入り、HDR の読み込み（`hdrPrim`）・SDR の表示（`sdrPrim`）・SDR のエンコードの印が使う。
   - YUV の行列は別のもの。行列の印が無い素材で BT.2020 を選んだときだけ、行列も BT.2020 とみなす。
 - 圧縮の基準は、既定では毎コマ測った最大（`RENDER_CORE.md` 1.6）。「動画全体」にすると次の値。
 - 素材の最大の明るさ: MaxCLL → 作ったモニターの最大 → 1000 nit の順。どちらも入れ物（mp4 / mkv）のものを先に、無ければ映像の中のもの
@@ -66,7 +66,11 @@
 | HDR10・HLG | 正しく出る |
 | HDR10+、HDR10 / HLG と互換の Dolby Vision（8.1・8.4。iPhone は 8.4） | HDR10 / HLG として出る。コマごとの明るさの情報は使わない |
 | ProRes などの PQ / HLG | 出る（CPU デコード） |
-| Dolby Vision プロファイル 5 | **色が崩れる**（専用の色形式）。開いたときと「モニター」タブで知らせる（入れ物の設定を見る: `DecodeInfo::dv_only`。設定の無い生のストリームは見分けられない） |
+| Dolby Vision プロファイル 5 | **色が崩れる**（専用の色形式）。開いたときと「モニター」タブで知らせる（入れ物の設定を見る: `SourceTag::dvOnly`。設定の無い生のストリームは見分けられない） |
+| 放送の HLG（映像の印は SDR の BT.2020 で、SEI 147 に HLG と書くもの） | HLG として出る（`hdr_light.h` の `preferredTrc`。HEVC / H.264） |
+| Dolby Vision 8.x で、映像に色の印が無いもの | 互換の番号から HDR10 / HLG と分かる（`set_hdr_info`） |
+| 8bit の PQ / HLG（一部のカメラの HLG） | **SDR と見なすので眠い絵になる**（HDR の読み込みは 9bit 以上だけ） |
+| 信号が 100% を超える HLG（カメラの撮影のまま） | 100%（1000 nit）で頭打ち |
 | PQ / HLG の印が無いファイル | SDR と見なすので眠い絵になる |
 | Log 素材（S-Log3 など）、透明度つきの PQ / HLG | HDR として扱わない |
 

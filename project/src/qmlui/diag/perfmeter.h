@@ -45,8 +45,8 @@ public:
     void addDecodeBreakdown(const QVariantList& parts);
     // ---- VideoEngine::onFrameShown から（画面に出たコマ）----
     //   intervalMs: 前に出てからの間隔（< 0 = 起点なし）、latencyMs: upload → 表示、
-    //   frameStep: 番号の差、overwritten: その間に出ないまま上書きした枚数
-    void addPresent(double intervalMs, double latencyMs, int frameStep, int overwritten);
+    //   skipped: その間にデコードしたのに出さなかった枚数、srcGap: 素材に元から無い枚数（pts の抜け）、overwritten: その間に出ないまま上書きした枚数
+    void addPresent(double intervalMs, double latencyMs, int skipped, int srcGap, int overwritten);
     // 間隔の起点を捨てる（一時停止・シークの明け。受け取り間隔も）
     void resetTiming() { haveLast_ = false; }
     // 前回からの集計（平均・最大）とフレーム間隔の列。呼ぶと区間をリセットする
@@ -85,7 +85,7 @@ private:
     std::vector<float> intervals_;    // take() までのフレーム間隔（ms）
     Acc present_, latency_;           // 表示間隔、upload → 表示
     std::vector<float> presentIntervals_;   // take() までの表示間隔（ms。推移とばらつき用）
-    int frameSkips_ = 0, overwritten_ = 0;  // take() までの番号の飛び・未表示の上書き
+    int frameSkips_ = 0, srcGaps_ = 0, overwritten_ = 0;  // take() までの飛ばした枚数・素材の抜け・未表示の上書き
     struct Part { QString key, label; Acc acc; };
     std::vector<Part> parts_;         // デコード（待ち）の内訳（来た順）
 

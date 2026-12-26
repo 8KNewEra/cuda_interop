@@ -10,9 +10,11 @@
 #include "cuda_kernels/hdr_grade.h"     // HdrGradeScale
 #include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
 #include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
-#include "src/videoprocess/common/hdr_light.h"   // hdrlight::Light（HDR の明るさの情報）
+#include "src/videoprocess/common/source_color.h"   // SourceTag / SourceColor（素材の色）
+#include <algorithm>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <chrono>
 #include <cstdint>
 
@@ -24,6 +26,33 @@ inline int64_t mono_now_ns()
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+// 映像の位置（素材の時間・µs）。デコーダが 1 コマごとに書き、音声のスレッドが読む（audio_decode の時計）。
+//   素材にコマの抜けがあると、画面は次のコマの時刻まで前のコマを出して待つ。デコーダの位置は先に抜けの後ろへ進むので、
+//   待つ長さを添えて渡し、読む側には待つ間もなだらかに進む位置を見せる（添えないと音声だけが抜けの後ろへ飛ぶ）
+class VideoPosClock
+{
+public:
+    // posUs: コマの時刻、holdSec: 1 コマ分より余計に空いている長さ（素材の秒。負 = 詰まっている）、speed: 再生速度
+    void set(int64_t posUs, double holdSec, double speed)
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        const int64_t now = mono_now_ns();
+        speed_     = speed > 0.01 ? speed : 1.0;
+        holdEndNs_ = std::max<int64_t>(now, std::max<int64_t>(holdEndNs_, now) + int64_t(holdSec / speed_ * 1e9));
+        posUs_     = posUs;
+    }
+    void clearHold() { std::lock_guard<std::mutex> lock(m_); holdEndNs_ = 0; }
+    int64_t nowUs() const
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        const int64_t left = std::max<int64_t>(0, holdEndNs_ - mono_now_ns());
+        return posUs_ - int64_t(double(left) / 1000.0 * speed_);
+    }
+private:
+    mutable std::mutex m_;
+    int64_t posUs_ = 0, holdEndNs_ = 0;
+    double  speed_ = 1.0;
+};
 // vsync（NVIDIA ドライバの「垂直同期」設定から起動時に決める。DisplayProbe::vsyncPolicy、main.cpp の prepareQmlUi）
 //   g_vsync_paced = true（オン）: 表示のペース（docs/RENDER_CORE.md 2）で vblank ごとに 1 コマを選んで出す。リフレッシュより速い再生も同じ
 //   g_vsync_paced = false（オフ・高速）: 表示のペースを使わず、届いたらすぐ描く（ティアリングは覚悟。ベンチマーク向け）
@@ -38,6 +67,8 @@ inline QString g_vsync_text;            // 動画情報・ログ用（例「On �
 //   g_display_back_busy : 表示の裏に出すのを待っているコマがある（空いていれば次に届いたコマはすぐ裏に描かれて必ず出る）
 //   g_vblank_anchor_ns / g_vblank_period_ns: vblank の格子（mono_now_ns の時計）
 inline std::atomic<bool>    g_decode_skip_active{false};
+//   g_pts_paced: 通常のペース（コマの時刻どおりに待って出す）の最中。素材のコマの抜けで画面が待つので、音声の位置も待たせる（VideoPosClock）
+inline std::atomic<bool>    g_pts_paced{false};
 inline std::atomic<bool>    g_display_back_busy{false};
 inline std::atomic<int64_t> g_vblank_anchor_ns{0};
 inline std::atomic<int64_t> g_vblank_period_ns{0};
@@ -61,11 +92,6 @@ enum HdrDisplayMode {
     HDR_SHOW_ASIS = 1,   // そのまま
     HDR_SHOW_FIT  = 2,   // モニターに合わせる
 };
-
-// 素材の種類（AppSettings::source_kind）。素材に書いてある印を使わず、選んだものとして読む
-enum SourceKind { SOURCE_AUTO = 0, SOURCE_SDR = 1, SOURCE_PQ = 2, SOURCE_HLG = 3 };
-// 素材の色の範囲（原色。AppSettings::source_prim）。同じく、印を使わず選んだものとして読む
-enum SourcePrim { SOURCE_PRIM_AUTO = 0, SOURCE_PRIM_709 = 1, SOURCE_PRIM_P3 = 2, SOURCE_PRIM_2020 = 3 };
 
 struct AppSettings
 {
@@ -381,28 +407,9 @@ struct DecodeInfo {
     int height=2160;
     int width_scale=1;
     int height_scale=1;
-    // YUV → RGB の色の行列（YuvMatrixId、cuda_kernels/yuv_matrix.h）とレンジ。デコーダが開くときに決める（decode_thread::set_color_info）
-    //   color_guessed: ストリームに行列の情報が無く、大きさから決めた（docs/DECODE_CORE.md 5.4）
-    int  yuv_matrix     = 0;
-    bool yuv_full_range = false;
-    bool color_guessed  = false;
-    // HDR 素材の伝達特性（HdrTrc、cuda_kernels/hdr_color.h。0 = SDR）と最大の明るさ（nit）。set_color_info が決める（docs/PLAN_HDR.md）
-    int   hdr_trc      = 0;
-    float hdr_peak_nit = 1000.0f;
-    int   hdr_prim     = 0;             // HDR 素材の原色（HdrPrim。読み込むときに BT.2020 へ直す）
-    hdrlight::Light hdr_light;          // PQ 素材に書いてあった明るさの情報（HDR のまま書き出すときに引き継ぐ。無ければ 0）
-    // 原色（AVColorPrimaries。2 = 書いていない）。色の範囲を選んでいれば、その値。SDR の書き出しに同じ印を付ける
-    int   color_primaries = 2;
-    int   sdr_prim = 1;                 // SDR 素材の原色（HdrPrim。1 = BT.709）。違えば画面に出すときに BT.709 へ直す（docs/RENDER_CORE.md 1.8）
-    int   dv_profile = 0;               // Dolby Vision のプロファイル（0 = 違う）
-    bool  dv_only = false;              //   普通の HDR と互換が無い（プロファイル 5 など。専用の色形式なので正しく出ない）
-    // 素材に書いてあったまま（素材の種類・色の範囲を変えても残す。decode_thread::apply_source_kind が上の値を作る）
-    int   tag_primaries = 2;            // AVColorPrimaries
-    int   tag_trc = 0;                  // HdrTrc
-    int   tag_matrix = 0;               // YuvMatrixId（無ければ推定）
-    bool  tag_matrix_guessed = false;
-    float tag_peak_nit = 1000.0f;       // PQ として読むときの最大
-    hdrlight::Light tag_light;
+    // 素材の色（src/videoprocess/common/source_color.h）: 書いてあったまま / 手で選んだ種類と色域を当てた、使う値
+    SourceTag   tag;
+    SourceColor color;
     QString decode_mode="";
     // 色でない EXR のレイヤー（深度・法線など）: 画面の黒と白にした値（同じ = 使っていない。seqdecode が最初のコマで決める）
     double layer_lo = 0, layer_hi = 0;
@@ -564,6 +571,12 @@ struct VideoFrame {
     int64_t t_wake_ns         = 0;   // 表示のペース: 実際に upload を始めた時刻（presentTick。swap 待ちの延長の後）
     uint8_t pend_waits        = 0;   // 表示のペース: 前のコマの swap 待ちで 1ms 延ばした回数
     uint8_t paced_dropped     = 0;   // 表示のペース: このコマを出す前に、同じ vblank に重なって upload せず捨てたコマの数
+    // デコードしたコマの通し番号（advance_frame_no が 1 ずつ進める。送らずに捨てたコマも数え、前のコマの再送は同じ番号のまま）。
+    //   FrameNo は pts から作るので、素材にコマの抜けがあると飛ぶ。こちらの差と比べて「アプリが飛ばした」と「素材に無い」を分ける
+    quint32 decode_seq        = 0;
+    // 前のコマから 1 コマ分より余計に空いている長さ（コマ数。負 = 詰まっている、0 = 普段どおり）。素材の pts から
+    //   decode_thread::pts_slip が決め、PlayerController::tryPresent がその分だけ出す時刻をずらす（RENDER_CORE.md 2.1）
+    float   pts_slip          = 0;
     uint16_t decode_skipped   = 0;   // このコマの前に、デコーダが表示に回らないとして送らずに捨てたコマの数（g_display_queue_busy）
 };
 

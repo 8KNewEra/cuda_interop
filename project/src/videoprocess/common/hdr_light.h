@@ -3,7 +3,7 @@
 
 // ==============================================================
 // 映像の中に書かれた HDR の明るさの情報（MaxCLL / MaxFALL と、作ったモニター）を、デコードせずにパケットから読む
-//   HEVC / H.264: SEI の 144（content light level）と 137（mastering display）。AV1: metadata OBU の 1 と 2
+//   HEVC / H.264: SEI の 144（content light level）と 137（mastering display）、147（優先する伝達特性。放送の HLG）。AV1: metadata OBU の 1 と 2
 //   *_cuvid のデコーダはこの情報をコマに付けないので、開くときに最初の映像のパケットから読む（decode_thread::read_hdr_light）。
 //   入れ物（mp4 / mkv）に書いてあるものは FFmpeg が読む（decode_thread::set_color_info）。FFmpeg・Qt に依存しない（単体で試せる）
 //   壊れたデータでも範囲の外は読まない
@@ -21,6 +21,7 @@ struct Light {
     double maxCll = 0, maxFall = 0;                // nit。maxCll 0 = 無い
     double masteringMax = 0, masteringMin = 0;     // 作ったモニターの明るさ（nit）。masteringMax 0 = 無い
     double prim[3][2] = {}, white[2] = {};         // 作ったモニターの原色（R・G・B の x, y）と白。masteringMax があるとき
+    int    preferredTrc = 0;                       // 映像の印より優先する伝達特性（H.273 の番号 = AVColorTransferCharacteristic）。0 = 無い
     bool any() const { return maxCll > 0 || masteringMax > 0; }
 };
 
@@ -71,6 +72,7 @@ inline bool nal(const uint8_t* p, size_t n, Codec codec, Light& out)
         size += b[i++];
         if (size > b.size() - i) break;
         if (kind == 144 && size >= 4)  contentLight(&b[i], out);
+        if (kind == 147 && size >= 1)  out.preferredTrc = b[i];
         if (kind == 137 && size >= 24) mastering(&b[i], kSeiOrder, 50000.0, 10000.0, 10000.0, out);
         i += size;
     }

@@ -108,14 +108,14 @@ QVariantMap PlayerController::buildVideoInfo() const
     m["frameNo"]       = frameNo();
     m["hasAudio"]      = VideoInfo.audio;
     m["audioChannels"] = VideoInfo.audio_channels;
-    {   // 画素形式 ＋ YUV の色の行列とレンジ（"8bit 4:2:0 · BT.601（推定） · Full" など。RGB の素材には付けない）
+    {   // 画素形式 ＋ YUV の色の行列とレンジ（"8bit 4:2:0 · BT.601 (guessed) · Full" など。RGB の素材には付けない）
         QString px = srcPixel_.isEmpty() ? QString("%1bit").arg(VideoInfo.bitdepth) : srcPixel_;
         if (px.contains("モノクロ")) {           // 色の行列は使わない
-            if (VideoInfo.yuv_full_range) px += " · Full";
+            if (VideoInfo.color.fullRange) px += " · Full";
         } else if (!px.contains("RGB")) {
-            px += QString(" · %1").arg(yuvMatrixName(VideoInfo.yuv_matrix));
-            if (VideoInfo.color_guessed) px += tr("（推定）");
-            if (VideoInfo.yuv_full_range) px += " · Full";
+            px += QString(" · %1").arg(yuvMatrixName(VideoInfo.color.matrix));
+            if (VideoInfo.color.matrixGuessed) px += " (guessed)";
+            if (VideoInfo.color.fullRange) px += " · Full";
         }
         m["pixel"] = px;
         m["color"] = colorText();
@@ -198,12 +198,12 @@ QString PlayerController::colorText() const
     const bool hdr = engine_ && engine_->hdrSource();
     const QString wide = wideSdr();
     QStringList src;
-    if (VideoInfo.dv_profile > 0)
-        src << QString("Dolby Vision %1%2").arg(VideoInfo.dv_profile).arg(VideoInfo.dv_only ? " (unsupported)" : "");
+    if (VideoInfo.tag.dvProfile > 0)
+        src << QString("Dolby Vision %1%2").arg(VideoInfo.tag.dvProfile).arg(VideoInfo.tag.dvOnly ? " (unsupported)" : "");
     const bool kindSet = g_AppSettings.source_kind != SOURCE_AUTO;
     if (hdr || kindSet) {
-        QString kind = !hdr ? "SDR" : VideoInfo.hdr_trc == HDR_TRC_HLG ? "HLG" : "PQ";
-        if (hdr)     kind += QString(" %1 nit").arg(qRound(VideoInfo.hdr_peak_nit));
+        QString kind = !hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ";
+        if (hdr)     kind += QString(" %1 nit").arg(qRound(VideoInfo.color.peakNit));
         if (kindSet) kind += " (manual)";
         src << kind;
     }

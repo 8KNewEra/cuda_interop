@@ -31,7 +31,7 @@ void PerfMeter::setEnabled(bool on)
     intervals_.clear();
     parts_.clear();
     present_.clear(); latency_.clear(); presentIntervals_.clear();
-    frameSkips_ = 0; overwritten_ = 0;
+    frameSkips_ = 0; srcGaps_ = 0; overwritten_ = 0;
 }
 
 void PerfMeter::create()
@@ -171,7 +171,7 @@ void PerfMeter::addDecodeBreakdown(const QVariantList& parts)
     }
 }
 
-void PerfMeter::addPresent(double intervalMs, double latencyMs, int frameStep, int overwritten)
+void PerfMeter::addPresent(double intervalMs, double latencyMs, int skipped, int srcGap, int overwritten)
 {
     if (!on_) return;
     if (intervalMs >= 0) {
@@ -179,8 +179,8 @@ void PerfMeter::addPresent(double intervalMs, double latencyMs, int frameStep, i
         presentIntervals_.push_back(float(intervalMs));
     }
     if (latencyMs >= 0) latency_.add(latencyMs);
-    const int step = frameStep < 0 ? -frameStep : frameStep;
-    if (step > 1) frameSkips_ += step - 1;
+    frameSkips_  += skipped;
+    srcGaps_     += srcGap;
     overwritten_ += overwritten;
 }
 
@@ -276,9 +276,10 @@ QVariantMap PerfMeter::take()
         m["presentIntervals"] = pv;
         m["latency"]     = latency_.toMap();
         m["frameSkips"]  = frameSkips_;
+        m["srcGaps"]     = srcGaps_;
         m["overwritten"] = overwritten_;
         present_.clear(); latency_.clear(); presentIntervals_.clear();
-        frameSkips_ = 0; overwritten_ = 0;
+        frameSkips_ = 0; srcGaps_ = 0; overwritten_ = 0;
     }
     decode_.clear(); convert_.clear(); filter_.clear(); display_.clear(); hist_.clear(); cpu_.clear(); interval_ms_.clear();
     transfer_.clear(); transferGbps_.clear(); ratio_.clear(); compress_.clear(); expand_.clear();

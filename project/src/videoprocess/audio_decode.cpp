@@ -10,9 +10,9 @@
 #include <cmath>
 
 audio_decode::audio_decode(const QString& path,
-                           const std::atomic<qint64>* video_pos_us,
+                           const VideoPosClock* video_pos,
                            QObject* parent)
-    : QObject(parent), path_(path), video_pos_us_(video_pos_us)
+    : QObject(parent), path_(path), video_pos_(video_pos)
 {
 }
 
@@ -348,8 +348,8 @@ void audio_decode::closeFile()
 //   作って置いたものを読むだけ（フレーム番号から作り直さないこと）。
 double audio_decode::videoSeconds() const
 {
-    if (!video_pos_us_) return -1.0;
-    const qint64 us = video_pos_us_->load(std::memory_order_acquire);
+    if (!video_pos_) return -1.0;
+    const qint64 us = video_pos_->nowUs();
     if (us < 0) return -1.0;
     const double v = (double)us / 1000000.0 - origin_shift_;
     return (v > 0.0) ? v : 0.0;
