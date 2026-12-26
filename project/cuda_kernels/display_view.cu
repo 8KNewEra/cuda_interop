@@ -184,11 +184,18 @@ template <> __device__ __forceinline__ float fetchAlpha<uchar4>(const SplitTex& 
 template <> __device__ __forceinline__ float fetchAlpha<ushort4>(const SplitTex& t, int x, int y) { return splitFetch<ushort4>(t, x, y).w * (1.0f / 65535.0f); }
 template <> __device__ __forceinline__ float fetchAlpha<float4>(const SplitTex& t, int x, int y)  { return splitFetch<float4>(t, x, y).w; }
 
+// 圧縮の基準（その画像の最大の明るさ）
+template <typename P> __device__ __forceinline__ float peakOf(const ViewArgs&, bool) { return 1.0f; }
+template <> __device__ __forceinline__ float peakOf<float4>(const ViewArgs& a, bool orig)
+{
+    return a.hdrPeaks ? a.hdrPeaks[orig ? 1 : 0] : orig ? a.hdrPeakOrig : a.hdrPeak;
+}
+
 // ---- タイル境界の段差（zebra.frag の origAt / diff3 / seamScore と同じ）----
 template <typename P>
 __device__ __forceinline__ F3 origAt(const ViewArgs& a, int x, int y)
 {
-    return toSdr<P>(a.hdrPeakOrig, fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
+    return toSdr<P>(peakOf<P>(a, true), fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
 }
 
 __device__ __forceinline__ float diff3(F3 p, F3 q)
@@ -249,7 +256,7 @@ __device__ void viewBody(const ViewArgs& a)
          : a.nearest ? graded<P>(a, useOrig, fetch<P>(useOrig ? a.orig : a.proc, iu, iv))
                      : filtered<P>(a, useOrig, u0, u1, v0, v1);
     const F3 src = c;
-    const float peak = useOrig ? a.hdrPeakOrig : a.hdrPeak;
+    const float peak = peakOf<P>(a, useOrig);
     c = toDisplay<P>(a, peak, c);
     const float luma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
     const float zl = judgeLuma<P>(a, peak, src, luma);

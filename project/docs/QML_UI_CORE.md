@@ -232,10 +232,9 @@ flowchart LR
 | InfoPanel | 動画情報（左上）。基本情報 → 描画 fps → GPU ごとの使用率の推移 |
 | PerfHud | 性能 HUD（左下） |
 | HistogramPanel / ZoomNavigator | ヒストグラム、ズーム位置 |
-| FilterPanel | 右ドロワー。タブ「画像処理」「表示ツール」。各 *Params.qml を並べる |
+| FilterPanel | 右ドロワー。タブ「画像処理」「表示ツール」「モニター」。各 *Params.qml を並べる |
 | EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
 | AlphaChip | 透明な画像の背景の選択（市松・黒・白・無視） |
-| HdrChip | HDR 素材の表示モードの選択（モニターに合わせる・そのまま・SDR で表示。`RENDER_CORE.md` 1.5） |
 | LayerChip | EXR のレイヤーの選択（2 つ以上あるときだけ） |
 | TurnChip | 回転・反転（`player.turnView`。`IMG_PROCESS_CORE.md` 8.1） |
 
@@ -247,6 +246,7 @@ flowchart LR
 | KernelParams / KernelEditor | ガウシアン・平均化の設定と係数の表示・直接編集 |
 | PeakingParams | ソーベル（エッジのみ / ピーキング） |
 | CompareParams / ChannelParams / TileSeamParams / EyedropperParams / ZebraParams | 表示ツール |
+| MonitorParams | 「モニター」タブの中身（HDR 素材の表示モード・明るさの基準。`RENDER_CORE.md` 1.5・1.6） |
 
 **`controls/`（汎用の部品）**
 
@@ -307,7 +307,7 @@ flowchart LR
   ├ スポイトの枠と値（eye）、比較表示のラベルと境目のドラッグ（cmpLabels）
   └ エンコード中の表示（encText）
 操作パネル（ControlPanel）… 再生 / 逆再生 / 停止、ジャンプ（秒 / コマ / 番号）、範囲（[ ]）、速度、音量、画像保存、位置＋範囲スライダー（RangeBar）
-右ドロワー（FilterPanel）… 画像処理 / 表示ツール
+右ドロワー（FilterPanel）… 画像処理 / 表示ツール / モニター
 ダイアログ … EncodePanel / ScreenshotPanel / DecodePanel / PropertiesPanel / AlertDialog（一番上）
 ```
 
@@ -340,8 +340,7 @@ flowchart LR
     いくつも選んで開くと同時に起動するので、最初のプロセスの窓ができるまでほかは mutex で待つ（最後に渡されたものが残る）。
     ファイルなしで起動したときは、いつも新しい窓。
 - 透明度のある画像では操作パネルに「背景」（`AlphaChip.qml`。`player.hasAlpha` / `alphaBackground`）を出す。計算は `DECODE_CORE.md` 4.1。
-- HDR 素材では同じ場所に表示モードの選択（`HdrChip.qml`。`player.hdrSource` / `hdrMode`）を出す。窓があるモニターの HDR がオフ（`hdrMonitor` が false）なら、
-  選んだモードは覚えたまま「SDR で表示」と出す。知らせの道は `qmlapp.cpp`（`PresentHost::hdrStateChanged` → `setHdrMonitor`、`hdrChanged` → `PresentHost::setHdrMode`）。
+- HDR 素材の表示モードはここには出さない（タイムラインをすっきりさせるため。右ドロワーの「モニター」タブと D キー: 4.2）。
 - **1 枚の画像**（`player.stillImage`。2026-12-23）: 操作パネルは時間・スライダー・ジャンプ・再生ボタン・速度・音量を隠し、名前と大きさ・前後の画像への
   移動（`openNeighbor`。← →）・「連番 / この 1 枚」（`canSwitchSequence` のときだけ）・画像保存を出す。動画情報は再生に関する行を隠す。書き出しは使えない。
   開いている途中（`player.opening`）も同じ見た目のままにして、移動のたびに切り替わらないようにする。
@@ -351,6 +350,9 @@ flowchart LR
 
 - **画像処理タブ**（映像そのものを変える。ヒストグラム・画像保存・エンコードに入る）: 画像補正、色補正、トーンカーブ、ガウシアン、ソーベル、平均化。
 - **表示ツールタブ**（画面表示だけ。ヒストグラム・画像保存・エンコードには入らない）: 比較表示、チャンネル表示、タイル境界チェック、スポイト、ゼブラ。
+- **モニタータブ**（`MonitorParams.qml`）: 開いている素材を画面にどう出すか。HDR 素材なら表示（モニターに合わせる・そのまま・SDR で表示）と
+  明るさの基準（場面ごと・動画全体）、今の場面の最大。SDR 素材なら説明だけで、原色が P3・BT.2020 なら色が薄く出ることを知らせる。
+  動かすとすぐ映像に効く。「明るさの基準」は SDR での画像保存・書き出しにも効く。今後、画面のガンマ・モニターの最大の手動・素材の種類・色の範囲をここに足す。
 - 画像処理タブの上に「再生中のフィルタ」（品質重視 / 速さ重視。`player.filterFast`）。品質重視で再生が間に合わないと、欄の説明が橙になり（`filterSlow`）、
   映像の上に「速さ重視にする」ボタン付きの知らせが出る（`filterSlowNotice`）。中身は `IMG_PROCESS_CORE.md` 5.7。
 - 処理の中身・設定値とカーネルの値の対応は `IMG_PROCESS_CORE.md` の 5〜10 節。
@@ -494,7 +496,7 @@ flowchart LR
 ## 6. 操作・状態
 
 - 全画面（F11）でも、重ね表示（動画情報・ヒストグラム・性能 HUD）は表示トグルの状態どおりに出す（タイトルバーと操作パネルは隠す）。
-- ショートカット: Space（再生 / 一時停止）、← →（1 枚の画像: 前後の画像）、R / Shift+R（右 / 左へ 90° 回転）、H / V（左右 / 上下反転）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
+- ショートカット: Space（再生 / 一時停止）、← →（1 枚の画像: 前後の画像）、R / Shift+R（右 / 左へ 90° 回転）、H / V（左右 / 上下反転）、D（HDR 素材の表示の切り替え。選んだものを少しの間だけ映像の下に出す）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
   context は既定の `Qt.WindowShortcut` にする（`Qt.ApplicationShortcut` は使わない）。QML の窓は見えない QQuickWindow（`QQuickRenderControl` で
   PresentHost に描く）で、Qt Quick Controls の判定は ApplicationShortcut を「その item の窓が見えているか」で決め、見える窓（`renderWindow`）に
   置き換えないので一度も効かない。WindowShortcut は見える窓に置き換えて、その窓がアクティブかで決める（2026-11-29）。

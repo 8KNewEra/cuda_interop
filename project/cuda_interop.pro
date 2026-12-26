@@ -247,6 +247,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       hdr_grade.h        : HDR 素材の補正（画像補正・色補正・トーンカーブ）の式と補正の目盛り（カーネルとホストで共用）
 #       proc_hdr.cu        : HDR 素材の処理パス（RGBA16F → RGBA16F）
 #       hdr_sdr.cu         : HDR 素材の処理後（RGBA16F）→ SDR の RGBA16（保存・SDR での書き出しのときだけ）
+#       hdr_peak.cu        : HDR 素材の場面ごとの明るさを測る（圧縮の基準。式と状態は hdr_peak.h。docs/RENDER_CORE.md 1.6）
 #     起動口は src/imageprocess/cuda_imageprocess.cpp
 #   ・.cu を変更しただけなら通常のビルドで、変わったものだけ再コンパイルされる
 #   ・cuda_kernels/ の .cuh / .h を変えると、全カーネルを再コンパイルする
@@ -265,7 +266,8 @@ CUDA_SOURCES = \
     $$PWD/cuda_kernels/proc_filters.cu \
     $$PWD/cuda_kernels/display_view.cu \
     $$PWD/cuda_kernels/proc_hdr.cu \
-    $$PWD/cuda_kernels/hdr_sdr.cu
+    $$PWD/cuda_kernels/hdr_sdr.cu \
+    $$PWD/cuda_kernels/hdr_peak.cu
 CUDA_HEADERS = $$files($$PWD/cuda_kernels/*.cuh) $$files($$PWD/cuda_kernels/*.h)
 CUDA_ARCHS   = 75 86 89 90 120
 

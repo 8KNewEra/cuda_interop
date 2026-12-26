@@ -422,6 +422,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
         if (Frame.src_mode == SRC_NV12_TILE) sourceHasAlpha_ = alphaStored_ = false;
         uploadGraded_ = false;   // 変換が処理後まで書いたら立てる（nvdecTilesToSurface）
         inValid_ = true;
+        peakMapped_ = false;
         const bool converted = Frame.src_mode == SRC_NV12_TILE ? nvdecTilesToSurface(Frame, surf) : cpuFrameToSurface(Frame, surf);
         static int convFails = 0;   // 理由は launch_check が出す。ここは何コマ目かだけ（最初の 5 回）
         if (!converted && ++convFails <= 5) qWarning() << "[VideoEngine] 変換に失敗 FrameNo =" << Frame.FrameNo;
@@ -551,6 +552,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
     const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
     const YuvCoef c = yuvCoef();
     if (hdr_) {
+        peakMap_ = g_AppSettings.hdr_peak_scene ? CUDA_IMG_Proc->hdr_peak_map(width_, height_) : HdrPeakMap{};
         if (!aligned && packed) {
             qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
             return false;
@@ -558,13 +560,17 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
         if (aligned && gradesOnUpload()) {
             area_ = writeArea();
             uploadGraded_ = CUDA_IMG_Proc->decode_p010_to_rgba16f_graded(surf, frames_.proc().surf, area_, t, width_, height_, c,
-                                                                         HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, gradeArgs_, interop_stream);
+                                                                         HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, gradeArgs_, peakMap_, interop_stream);
             if (uploadGraded_) {
+                peakMapped_ = peakMap_.px != nullptr;
                 inValid_ = area_.inAll != 0;
                 return true;
             }
         }
-        return CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, !aligned, interop_stream);
+        const bool ok = CUDA_IMG_Proc->decode_p010_to_rgba16f(surf, t, width_, height_, c, HdrSource{ VideoInfo.hdr_trc, VideoInfo.hdr_prim }, !aligned,
+                                                              peakMap_, interop_stream);
+        peakMapped_ = ok && peakMap_.px;
+        return ok;
     }
     if (aligned && gradesOnUpload()) {
         area_ = writeArea();
@@ -691,6 +697,49 @@ float VideoEngine::hdrProcPeak()
     return peakProc_;
 }
 
+// 場面ごとの明るさ（hdr_peak.h。docs/RENDER_CORE.md 1.6）。まだ測っていないコマなら、ここで測る（圧縮する最初のカーネルの前に 1 回）
+const float* VideoEngine::scenePeaks()
+{
+    if (!hdr_ || !g_AppSettings.hdr_peak_scene || !frames_.valid()) return nullptr;
+    if (peakDue_) {
+        peakDue_ = false;
+        HdrPeakSource s = {};
+        s.in = frames_.in().tex;
+        s.map = peakMapped_ ? peakMap_ : hdrPeakMapFor(width_, height_);   // 変換が点を集めていれば、そちらを数える
+        s.gradeOn = procParams_.colorPass() && (!procIsInput_ || gradeLazy_) ? 1 : 0;
+        HdrGradeArgs g = {};
+        // 補正の表は、このコマを補正したときと同じもの（変わっていなければ送り直さない）
+        peakOk_ = (peakMapped_ || inValid_) && (!s.gradeOn || CUDA_IMG_Proc->hdr_grade_args(procParams_, g, interop_stream))
+               && CUDA_IMG_Proc->hdr_peak_measure(s, peakStep_, g, interop_stream);
+        if (!peakOk_) peakFrame_ = -1;   // このコマは動画全体の最大で圧縮する（理由は launch_check が出す）
+    }
+    return peakOk_ ? CUDA_IMG_Proc->hdr_peaks() : nullptr;
+}
+
+// このコマを測り直すか決める（処理の前に。測るのは scenePeaks が最初に呼ばれたとき）
+//   同じコマで補正も同じなら、前の値のまま（一時停止中の描き直し・画像保存で明るさが変わらない）
+void VideoEngine::planScenePeak(int frameNo)
+{
+    if (!hdr_ || !g_AppSettings.hdr_peak_scene) { peakFrame_ = -1; peakDue_ = false; return; }
+    HdrGradeArgs a = procParams_.hdrGrade();
+    a.curve = nullptr;                    // 表の中身は curveSerial で比べる
+    const bool on = procParams_.colorPass();
+    if (peakFrame_ == frameNo && peakOk_ && on == scenePass_
+        && (!on || (procParams_.curveSerial == sceneCurve_ && memcmp(&a, &sceneKey_, sizeof(a)) == 0))) return;
+    const bool encoding = encode_state == STATE_ENCODING;
+    const double fps = VideoInfo.fps > 0 ? VideoInfo.fps : 60.0;
+    peakStep_.dt = float(std::abs(frameNo - peakFrame_) / fps);   // 逆再生も同じ
+    peakStep_.downSec = g_AppSettings.hdr_peak_down10 / 10.0f;
+    // 止まっているとき・つながっていないコマは、すぐ合わせる
+    peakStep_.reset = (!playing_ && !encoding) || (encoding && encode_FrameCount == 0) || peakFrame_ < 0 || peakDue_ /* 前のコマを測っていない */
+                  || peakStep_.dt > 0.5f ? 1 : 0;
+    peakFrame_ = frameNo;
+    sceneKey_ = a;
+    sceneCurve_ = procParams_.curveSerial;
+    scenePass_ = on;
+    peakDue_ = true;
+}
+
 // HDR 素材: 処理後（RGBA16F）→ SDR の画像（RGBA16）。画像保存と SDR での書き出しの前に呼ぶ
 //   画像は要るときに確保する。確保の前に空きを測る（WDDM は足りなくても確保を失敗させない: vrampolicy.h）
 bool VideoEngine::ensureSdr()
@@ -706,7 +755,7 @@ bool VideoEngine::ensureSdr()
         return false;
     }
     sdrReady_ = frames_.ensureSdr()
-             && CUDA_IMG_Proc->hdr_to_sdr16(procPlane().tex, frames_.sdr().surf, width_, height_, hdrProcPeak(), grade(), interop_stream);
+             && CUDA_IMG_Proc->hdr_to_sdr16(procPlane().tex, frames_.sdr().surf, width_, height_, hdrProcPeak(), scenePeaks(), grade(), interop_stream);
     markSdrUsed();   // 書く仕事が終わるまで放さない（読む側は、読む仕事を積んだ後にもう一度付ける）
     return sdrReady_;
 }
@@ -776,6 +825,8 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
 
     trimSdr();
     updateProcParams();
+    planScenePeak(Frame.FrameNo);
+    renderedPeakScene_ = g_AppSettings.hdr_peak_scene;
 
     // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。docs/IMG_PROCESS_CORE.md 5）----
     const bool procOk = process();
@@ -984,6 +1035,7 @@ bool VideoEngine::rerenderNeeded(const VideoFrame& Frame) const
 {
     return !frame_valid_ || Frame.FrameNo != rendered_.frameNo
         || filter_change_flag || kernel_change_flag || screenshot_flag
+        || (hdr_ && renderedPeakScene_ != g_AppSettings.hdr_peak_scene)
         || (viewFiltered_ && !playing_)   // 速さ重視で描いたコマで止まった: 全画素で描き直す
         || g_AppSettings.histgram_flag != histRendered_;
 }
@@ -992,6 +1044,8 @@ void VideoEngine::reset()
 {
     sourceHasAlpha_ = alphaStored_ = false;
     frame_valid_ = false;
+    peakFrame_ = -1;
+    peakDue_ = false;
     hist_valid_  = false;
     frame_serial_++;
     h_hist_stats = HistStats{};           // 前のファイルの統計を持ち越さない
@@ -1083,7 +1137,7 @@ void VideoEngine::pickCollect()
         for (int i = 0; i < 2; i++) {
             HdrRgb v = { float(p[i * 4]), float(p[i * 4 + 1]), float(p[i * 4 + 2]) };
             if (i == 0 && pickReqGrade_) v = hdrGrade(v, procParams_.hdrGrade());
-            const HdrRgb c = hdrToSdr(v, pickReqPeak_[i]);
+            const HdrRgb c = hdrToSdr(v, pickReqScene_ ? reinterpret_cast<const float*>(h_pick_ + 16)[i] : pickReqPeak_[i]);
             m[i ? "r0" : "r"] = int(c.r * 1023.0f + 0.5f);
             m[i ? "g0" : "g"] = int(c.g * 1023.0f + 0.5f);
             m[i ? "b0" : "b"] = int(c.b * 1023.0f + 0.5f);
@@ -1116,7 +1170,7 @@ void VideoEngine::pickIssue(int frameNo)
     if (!inValid_ && (area_.pickX != sx || area_.pickY != sy)) return;   // この画素の補正前を書いていない（次のコマから）
 
     if (!h_pick_) {
-        if (!CUDA_OK(cudaHostAlloc((void**)&h_pick_, 16, cudaHostAllocDefault))) { h_pick_ = nullptr; return; }
+        if (!CUDA_OK(cudaHostAlloc((void**)&h_pick_, 24, cudaHostAllocDefault))) { h_pick_ = nullptr; return; }
         if (!CUDA_OK(cudaEventCreateWithFlags(&pickEvent_, cudaEventDisableTiming))) {
             cudaFreeHost(h_pick_);
             h_pick_ = nullptr;
@@ -1127,6 +1181,7 @@ void VideoEngine::pickIssue(int frameNo)
 
     // 補正後（処理後）と補正前（入力）。どちらも上の行が 0 行目。1 画素は RGBA8 で 4、RGBA16・RGBA16F で 8 バイト
     const size_t bpp = rgba16_ ? 8 : 4;
+    const float* scene = scenePeaks();
     // どれかが失敗したら今回は拾わない（印が古いまま読むと前の値になる）
     //   面に分かれた画像は、その画素がある面の中の位置から読む（split_image.h）
     const SplitGrid& g = frames_.grid();
@@ -1136,7 +1191,10 @@ void VideoEngine::pickIssue(int frameNo)
                                                        cudaMemcpyDeviceToHost, interop_stream))
                  && CUDA_OK(cudaMemcpy2DFromArrayAsync(h_pick_ + bpp, bpp, frames_.in().array[pi], lx * bpp, ly, bpp, 1,
                                                        cudaMemcpyDeviceToHost, interop_stream))
+                 // 場面ごとの明るさ（圧縮の基準。÷ 203 nit の float 2 つ）
+                 && (!scene || CUDA_OK(cudaMemcpyAsync(h_pick_ + 16, scene, 2 * sizeof(float), cudaMemcpyDeviceToHost, interop_stream)))
                  && CUDA_OK(cudaEventRecord(pickEvent_, interop_stream));
+    pickReqScene_  = scene != nullptr;
     pickReqRgba16_ = rgba16_;
     pickReqHdr_    = hdr_;
     if (hdr_) { pickReqPeak_[0] = hdrProcPeak(); pickReqPeak_[1] = hdrPeak(); pickReqGrade_ = gradeLazy_; }

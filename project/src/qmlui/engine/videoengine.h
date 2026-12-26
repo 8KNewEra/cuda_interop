@@ -129,6 +129,8 @@ public:
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
     QVariantMap pickResult();
     QVariantMap lastPick() const { return pickX_ < 0 ? QVariantMap() : pickResult_; }
+    // 今の場面の圧縮の基準（nit。画面に出す用。使っていなければ 0）
+    float   scenePeakNit()    const { return hdr_ && peakOk_ && g_AppSettings.hdr_peak_scene ? CUDA_IMG_Proc->hdr_peak_shown() * kHdrWhiteNit : 0.0f; }
     bool    histValid()       const { return hist_valid_; }
     // VideoItem が映す範囲（元画像の画素。左上原点）と、それを出す画面の画素数。
     //   次に描くコマから、組のテクスチャをこの範囲・大きさで作る。新しいコマが来ない（一時停止など）ときは
@@ -423,11 +425,12 @@ private:
     int          pickX_ = -1, pickY_ = -1;      // 要求中の位置（-1 = 停止）
     bool         pickPending_ = false;          // コピーを積んで結果待ち
     int          pickReqX_ = 0, pickReqY_ = 0, pickReqFrame_ = 0;
-    unsigned char* h_pick_ = nullptr;           // ピン留めしたホストメモリ（16 バイト：補正後 RGBA、補正前 RGBA。8bit 経路は前 8 バイトだけ使う）
+    unsigned char* h_pick_ = nullptr;           // ピン留めしたホストメモリ（補正後 RGBA・補正前 RGBA で 16 バイト。8bit 経路は前 8 バイトだけ使う。続く 8 バイトは場面ごとの明るさ）
     bool         pickReqRgba16_ = false;          // 要求したときの経路（結果の読み方）
     cudaEvent_t  pickEvent_ = nullptr;
     bool  pickReqHdr_ = false;            // 読んだ画素が RGBA16F（SDR の値に直して返す）
     float pickReqPeak_[2] = {1, 1};       // そのときの最大の明るさ（処理後・処理前）
+    bool  pickReqScene_ = false;          //   場面ごとの明るさなら h_pick_ に入っている
     bool  pickReqGrade_ = false;          // 処理後の画素は補正前（読んだ後に補正をかける）
     QVariantMap  pickResult_;
     void pickCollect();                         // 終わったコピーの結果を受け取る（待たない）
@@ -498,6 +501,18 @@ private:
     float peakSrc_ = 0, peakProc_ = 1;
     bool wantsHdr(const VideoFrame& Frame) const;
     float hdrPeak() const;                              // 素材の最大の明るさ ÷ 203 nit
+    // 場面ごとの明るさ（AppSettings::hdr_peak_scene。hdr_peak.h）: 圧縮の基準を毎コマ測る。false なら上の 2 つ（動画全体の最大）
+    const float* scenePeaks();                          // 今のコマの値（デバイス）。使わない・測れないなら null
+    void planScenePeak(int frameNo);
+    bool peakDue_ = false, peakOk_ = false;             // まだ測っていない・前の計測がうまくいった
+    int  peakFrame_ = -1;                               // 最後に測ったコマ（-1 = 無し）
+    HdrPeakStep peakStep_ = {};
+    HdrPeakMap  peakMap_ = {};                          // 変換が集めた、測る点の値
+    bool peakMapped_ = false;                           // それが今のコマのもの
+    HdrGradeArgs sceneKey_ = {};                        // そのときの補正
+    quint64 sceneCurve_ = 0;
+    bool scenePass_ = false;
+    bool renderedPeakScene_ = false;                    // 最後に描いたコマの設定
     bool encodingKeepsHdr() const { return save_encoder && save_encoder->hdrOut; }   // HDR のまま書き出している（SDR の画像は要らない）
     bool ensureSdr();                                   // HDR 素材なら処理後から SDR の画像を作る（作ってあれば何もしない）。SDR 素材は何もせず true
     YuvCoef yuvCoef() const;                            // 変換の色の行列とレンジ（素材と今の経路から）

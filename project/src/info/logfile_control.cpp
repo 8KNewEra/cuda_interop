@@ -24,6 +24,8 @@ void logfile_control::load_inifile()
     g_AppSettings.videoInfo_flag = settings.value("Info/videoInfo_flag", g_AppSettings.videoInfo_flag).toBool();
     g_AppSettings.perf_hud = settings.value("Info/perf_hud", g_AppSettings.perf_hud).toBool();
     g_AppSettings.hdr_display_mode = std::clamp(settings.value("Info/hdr_mode", g_AppSettings.hdr_display_mode).toInt(), int(HDR_SHOW_SDR), int(HDR_SHOW_FIT));
+    g_AppSettings.hdr_peak_scene = settings.value("Info/hdr_peak_scene", g_AppSettings.hdr_peak_scene).toBool();
+    g_AppSettings.hdr_peak_down10 = std::clamp(settings.value("Info/hdr_peak_down10", g_AppSettings.hdr_peak_down10).toInt(), 1, 50);
     g_AppSettings.decode_xfer_codec = settings.value("Decode/xfer_codec", g_AppSettings.decode_xfer_codec).toString();
     g_AppSettings.decode_xfer_delta = settings.value("Decode/xfer_delta", g_AppSettings.decode_xfer_delta).toBool();
     g_AppSettings.seq_fps = settings.value("Decode/seq_fps", g_AppSettings.seq_fps).toString();
@@ -186,6 +188,8 @@ void logfile_control::save_inifile(){
     settings.setValue("Info/videoInfo_flag", g_AppSettings.videoInfo_flag);
     settings.setValue("Info/perf_hud", g_AppSettings.perf_hud);
     settings.setValue("Info/hdr_mode", g_AppSettings.hdr_display_mode);
+    settings.setValue("Info/hdr_peak_scene", g_AppSettings.hdr_peak_scene);
+    settings.setValue("Info/hdr_peak_down10", g_AppSettings.hdr_peak_down10);
     settings.setValue("Decode/xfer_codec", g_AppSettings.decode_xfer_codec);
     settings.setValue("Decode/xfer_delta", g_AppSettings.decode_xfer_delta);
     settings.setValue("Decode/seq_fps", g_AppSettings.seq_fps);

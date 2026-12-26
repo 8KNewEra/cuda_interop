@@ -721,6 +721,7 @@ void PlayerController::emitUi(int what)
 {
     // 印（GuiActivity）: QML の評価にかかる時間を通知ごとに測る。次の描画がどの通知を写したかも記録する（ui_flushed）
     if (what & UiPerf) { GuiActivity::Scope g("emitPerf"); GuiActivity::noteUi(1); emit perfChanged(); }
+    if (what & UiScene) emit hdrSceneChanged();
     if (what & UiInfo) {
         { GuiActivity::Scope g("emitInfo"); GuiActivity::noteUi(2); emit infoChanged(); }
         if ((++infoTicks_ & 1) == 0) { GuiActivity::Scope g("emitSample"); GuiActivity::noteUi(4); emit infoSampleTick(); }   // 1 秒ごと

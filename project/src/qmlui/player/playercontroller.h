@@ -109,11 +109,16 @@ class PlayerController : public QObject
     //   キー一覧と範囲は playercontroller_settings.cpp の setFilterParam を参照
     Q_PROPERTY(bool hasAlpha READ hasAlpha NOTIFY stateChanged)   // 開いている画像に透明度がある
     Q_PROPERTY(int  alphaBackground READ alphaBackground WRITE setAlphaBackground NOTIFY filterChanged)   // 0 見ない / 1 黒 / 2 白 / 3 市松模様
-    // HDR 素材の表示（HdrChip）。hdrMonitor = 窓があるモニターで Windows の HDR がオン、hdrMaxNit = そのモニターの最大の明るさ
+    // HDR 素材の表示（MonitorParams）。hdrMonitor = 窓があるモニターで Windows の HDR がオン、hdrMaxNit = そのモニターの最大の明るさ
     Q_PROPERTY(bool hdrSource   READ hdrSource   NOTIFY stateChanged)
     Q_PROPERTY(int  hdrMode     READ hdrMode     WRITE setHdrMode NOTIFY hdrChanged)   // HdrDisplayMode
     Q_PROPERTY(bool hdrMonitor  READ hdrMonitor  NOTIFY hdrChanged)
     Q_PROPERTY(int  hdrMaxNit   READ hdrMaxNit   NOTIFY hdrChanged)
+    Q_PROPERTY(bool hdrPeakScene READ hdrPeakScene WRITE setHdrPeakScene NOTIFY hdrChanged)   // 圧縮の基準: 場面ごと（false = 動画全体）
+    Q_PROPERTY(int  hdrPeakDown10 READ hdrPeakDown10 WRITE setHdrPeakDown10 NOTIFY hdrChanged)   // 場面が暗くなるときに追いかける時間（0.1 秒単位）
+    Q_PROPERTY(int  hdrSceneNit  READ hdrSceneNit  NOTIFY hdrSceneChanged)   // 今の場面の最大の明るさ（0 = 測っていない）
+    Q_PROPERTY(int  hdrMovieNit  READ hdrMovieNit  NOTIFY stateChanged)   // 動画全体の最大の明るさ
+    Q_PROPERTY(QString wideSdr   READ wideSdr      NOTIFY stateChanged)   // SDR 素材の原色が BT.709 より広ければその名前（画面では BT.709 とみなす）
     Q_PROPERTY(QVariantMap filterParams READ filterParams NOTIFY filterChanged)
 
     // ---- 再生設定 ----
@@ -217,6 +222,13 @@ public:
     void setHdrMode(int mode);
     bool hdrMonitor() const { return hdrMonitor_; }
     int  hdrMaxNit() const { return hdrMaxNit_; }
+    bool hdrPeakScene() const { return g_AppSettings.hdr_peak_scene; }
+    void setHdrPeakScene(bool on);
+    int  hdrPeakDown10() const { return g_AppSettings.hdr_peak_down10; }
+    void setHdrPeakDown10(int v);
+    int  hdrSceneNit() const { return sceneNit_; }
+    int  hdrMovieNit() const;
+    QString wideSdr() const;
     void setAlphaBackground(int bg);
     bool zebra() const { return g_AppSettings.zebraEnabled; }
     void setZebra(bool on);
@@ -316,6 +328,7 @@ signals:
     void rangeChanged();
     void displayChanged();
     void filterChanged();
+    void hdrSceneChanged();    // 今の場面の最大の明るさ（動画情報を出していなくても 0.5 秒ごとに見て、変わったときだけ）
     void hdrChanged();        // HDR 素材の表示モード・モニターの HDR の状態
     void jumpChanged();
     void speedChanged();
@@ -496,7 +509,7 @@ private:
 
     // ---- UI の通知を描画を積んだ直後へ寄せる（docs/RENDER_CORE.md 5）----
     //   性能 HUD・動画情報・推移の記録の通知は、表示のペースの最中は印だけ付け、drawIssued の後にまとめて出す
-    enum UiTick { UiPerf = 1, UiInfo = 2 };
+    enum UiTick { UiPerf = 1, UiInfo = 2, UiScene = 4 };
     int     pendingUi_ = 0;
     int     infoTicks_ = 0;
     bool    pacingActive() const;       // 待ち行列にコマがあるか、裏のコマがまだ表に入っていない
@@ -511,6 +524,8 @@ private:
     // videoInfo / gpus の作り置き（バインディングごとに作り直すと 1 回の通知で数 ms かかっていた）
     QVariantMap  buildVideoInfo() const;
     QVariantList buildGpus() const;
+    int                  sceneNit_ = 0;                // 画面に出している「今の場面」（updateSceneNit）
+    void updateSceneNit();
     quint64              infoGen_ = 0;                 // infoChanged / stateChanged ごとに進む
     mutable quint64      videoInfoGen_ = ~0ull, gpusGen_ = ~0ull;
     mutable QVariantMap  videoInfoCache_;

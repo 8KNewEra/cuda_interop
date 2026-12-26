@@ -22,7 +22,6 @@ ColorSwatches 1.0 controls/ColorSwatches.qml
 ControlPanel 1.0 panels/ControlPanel.qml
 RangeBar 1.0 panels/RangeBar.qml
 AlphaChip 1.0 panels/AlphaChip.qml
-HdrChip 1.0 panels/HdrChip.qml
 LayerChip 1.0 panels/LayerChip.qml
 TurnChip 1.0 panels/TurnChip.qml
 InfoPanel 1.0 panels/InfoPanel.qml
@@ -47,3 +46,6 @@ ZebraParams 1.0 params/ZebraParams.qml
 CompareParams 1.0 params/CompareParams.qml
 EyedropperParams 1.0 params/EyedropperParams.qml
 TileSeamParams 1.0 params/TileSeamParams.qml
+
+# モニター（画面への出し方）
+MonitorParams 1.0 params/MonitorParams.qml

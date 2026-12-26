@@ -4,9 +4,10 @@ import QtQuick.Layouts
 import ".."
 
 // 画像処理パネル（右側のドロワー）
-//   タブで「画像処理」と「表示ツール」を切り替える
+//   タブで「画像処理」「表示ツール」「モニター」を切り替える
 //     画像処理  … 映像そのものを変える（ヒストグラム・画像保存・エンコードにも入る）
 //     表示ツール … 画面表示だけ（ヒストグラム・画像保存・エンコードには入らない）
+//     モニター   … 素材を画面にどう出すか（HDR の圧縮など。SDR での保存・書き出しの圧縮にも効く。MonitorParams）
 //   filters 配列 1 本で管理（group で振り分け）。key は PlayerController の同名 bool プロパティ
 //   画像処理の並びは実際の適用順に合わせる:
 //     画像補正・色補正・トーンカーブ（1 パス）→ ガウシアン → ソーベル → 平均化
@@ -27,7 +28,7 @@ Rectangle {
         { group: "view", key: "eyedropper",   name: "スポイト",           kind: "画素の座標と値を表示" },
         { group: "view", key: "zebra",        name: "ゼブラ表示",         kind: "白飛び・黒つぶれを警告表示" }
     ]
-    property string tab: "proc"                  // "proc" = 画像処理、"view" = 表示ツール
+    property string tab: "proc"                  // "proc" = 画像処理、"view" = 表示ツール、"monitor" = モニター
     property string expandedKey: ""
 
     function inGroup(g) { return filters.filter(f => f.group === g) }
@@ -69,7 +70,7 @@ Rectangle {
             Layout.margins: 14
             Layout.leftMargin: 16
             Layout.bottomMargin: 10
-            // タブ：画像処理 / 表示ツール（有効数をバッジで）
+            // タブ：画像処理 / 表示ツール / モニター（有効数をバッジで）
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: 34
@@ -80,13 +81,13 @@ Rectangle {
                     anchors.fill: parent
                     anchors.margins: 3
                     Repeater {
-                        model: [{ key: "proc", text: "画像処理" }, { key: "view", text: "表示ツール" }]
+                        model: [{ key: "proc", text: "画像処理", w: 0.33 }, { key: "view", text: "表示ツール", w: 0.39 }, { key: "monitor", text: "モニター", w: 0.28 }]
                         delegate: AbstractButton {
                             id: tb
                             required property var modelData
                             readonly property bool on: root.tab === modelData.key
-                            readonly property int  n: modelData.key === "proc" ? root.procCount : root.viewCount
-                            width: parent.width / 2
+                            readonly property int  n: modelData.key === "proc" ? root.procCount : modelData.key === "view" ? root.viewCount : 0
+                            width: parent.width * modelData.w
                             height: parent.height
                             hoverEnabled: true
                             focusPolicy: Qt.NoFocus
@@ -95,17 +96,17 @@ Rectangle {
                             contentItem: Item {
                                 Row {
                                     anchors.centerIn: parent
-                                    spacing: 6
+                                    spacing: 4
                                     Text {
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: tb.modelData.text
                                         color: tb.on ? "#FFFFFF" : Theme.muted2
-                                        font.family: Theme.font; font.pixelSize: 13; font.weight: tb.on ? Font.Bold : Font.Medium
+                                        font.family: Theme.font; font.pixelSize: 12; font.weight: tb.on ? Font.Bold : Font.Medium
                                     }
                                     Rectangle {
                                         visible: tb.n > 0
                                         anchors.verticalCenter: parent.verticalCenter
-                                        width: 18; height: 18; radius: 9
+                                        width: 16; height: 16; radius: 8
                                         color: Theme.accent
                                         Text { anchors.centerIn: parent; text: tb.n; color: Theme.accentInk; font.family: Theme.mono; font.pixelSize: 11; font.bold: true }
                                     }
@@ -134,13 +135,17 @@ Rectangle {
                 wrapMode: Text.WordWrap
                 text: root.tab === "proc"
                       ? "映像に適用され、画像保存・エンコードにも反映されます。上から順に処理します。"
-                      : "表示のみに適用されます。画像保存・エンコードには反映されません。"
-                color: root.tab === "proc" ? Theme.muted2 : Theme.accent
+                      : root.tab === "view"
+                      ? "表示のみに適用されます。画像保存・エンコードには反映されません。"
+                      : !player.hdrSource ? "開いている素材を画面にどう出すかの設定です。"
+                      : "画面への出し方です。「明るさの基準」は SDR での保存・エンコードにも効きます。HDR のままのエンコードは変わりません。"
+                color: root.tab !== "view" ? Theme.muted2 : Theme.accent
                 font.family: Theme.font; font.pixelSize: 11
                 lineHeight: 1.25
             }
             AbstractButton {
                 id: offBtn
+                visible: root.tab !== "monitor"
                 text: "すべてオフ"
                 enabled: player.controlsEnabled && root.activeCount > 0
                 implicitHeight: 28
@@ -203,6 +208,12 @@ Rectangle {
                 x: 12; y: 8
                 width: parent.width - 24
                 spacing: 8
+
+                MonitorParams {
+                    visible: root.tab === "monitor"
+                    Layout.fillWidth: true
+                    enabled: player.controlsEnabled
+                }
 
                 Repeater {
                     model: root.shown

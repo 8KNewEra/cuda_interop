@@ -7,6 +7,7 @@
 #include "src/main/__global__.h"
 #include "cuda_kernels/hdr_color.h"        // HdrSource
 #include "cuda_kernels/hdr_grade.h"        // HdrGradeArgs
+#include "cuda_kernels/hdr_peak.h"         // HdrPeakSource / HdrPeakState
 #include "cuda_kernels/write_area.h"       // WriteArea
 #include "cuda_kernels/tiles_10bit.h"      // P010Tiles / NV12Tiles（10bit 経路の引数）
 #include "cuda_kernels/split_image.h"      // SplitSurf / SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
@@ -36,14 +37,24 @@ public:
     //   デコード結果 → RGBA16F の surface（BT.2020 のリニア、1.0 = 203 nit）。引数は RGBA16 のものと同じ
     bool cpu_frame_to_surf_hdr(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
                                int width, int height, const YuvCoef& c, HdrSource hs, cudaStream_t stream);
+    //   map: 場面ごとの明るさの、測る点の値も書く（hdr_peak_map。px が null なら書かない）
     //   perPixel: 画素ごとの予備（先頭・pitch が 16 の倍数でないとき。詰めたタイルは扱えない）
     bool decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
-                                HdrSource hs, bool perPixel, cudaStream_t stream);
+                                HdrSource hs, bool perPixel, const HdrPeakMap& map, cudaStream_t stream);
     //   変換しながら補正をかけて out（処理後）へ。補正前が要る所は in へも（area）。行ごとのカーネルだけ
     bool decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
-                                       HdrSource hs, const HdrGradeArgs& grade, cudaStream_t stream);
-    //   RGBA16F の画像 → SDR の RGBA16（保存・SDR での書き出し用）。peak: 処理後の最大の明るさ ÷ 203。grade があれば補正をかけてから（in は補正前）
-    bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const HdrGradeArgs* grade, cudaStream_t stream);
+                                       HdrSource hs, const HdrGradeArgs& grade, const HdrPeakMap& map, cudaStream_t stream);
+    //   RGBA16F の画像 → SDR の RGBA16（保存・SDR での書き出し用）。peak: 処理後の最大の明るさ ÷ 203（scenePeak があればそこから）。grade があれば補正をかけてから（in は補正前）
+    bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, cudaStream_t stream);
+
+    // 場面ごとの明るさ（hdr_peak.cu）: s のコマを測って、圧縮の基準を進める。積むだけで待たない。grade は s.gradeOn のときの補正
+    //   測る点の値を入れる小さい画像。変換のカーネルに渡し、同じものを s.map に入れる。確保できなければ px は null
+    HdrPeakMap hdr_peak_map(int w, int h);
+    bool hdr_peak_measure(const HdrPeakSource& s, const HdrPeakStep& step, const HdrGradeArgs& grade, cudaStream_t stream);
+    //   デバイスの値（[0] 処理後、[1] 処理前。÷ 203 nit）。同じストリームのカーネルへ渡す
+    const float* hdr_peaks() const { return peakState_ ? peakState_->peak : nullptr; }
+    //   画面に出す用の写し（処理後。少し前のコマのことがある。0 = まだ）
+    float hdr_peak_shown() const { return peakHost_ ? *const_cast<const volatile float*>(peakHost_) : 0.0f; }
 
     // ---- ヒストグラム ----
     bool calc_histgram(HistData* Histdata,SplitTex texObj,int width,int height, cudaStream_t stream = 0);
@@ -92,7 +103,7 @@ public:
     // RGBA16 の画像 からヒストグラム（1024 段 = 10bit の値ごと）。統計の値は 0..1023
     bool calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream = 0);
     //   HDR 素材（RGBA16F）。SDR に圧縮した値で数える。grade があれば、補正をかけてから（texObj は補正前）
-    bool calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const HdrGradeArgs* grade, cudaStream_t stream);
+    bool calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, cudaStream_t stream);
 
 
     // ==========================================================
@@ -171,6 +182,13 @@ private:
     quint64 procCurveSerial_ = ~0ull;
     float*  procGain_ = nullptr;          // HDR の掛け算の表（デバイス。hdrGainTable）
     float   procGainKey_[3] = {};         // それを作った gain（全部 0 = まだ）
+    ushort4*      peakMap_   = nullptr;   // 場面ごとの明るさ: 測る点の値（デバイス）
+    size_t        peakMapBytes_ = 0;
+    unsigned int* peakBins_  = nullptr;   // 場面ごとの明るさ: 数える段（デバイス。kHdrPeakBins × 2）
+    HdrPeakState* peakState_ = nullptr;   //   状態（デバイス）
+    float*        peakHost_  = nullptr;   //   画面に出す用の値（ピン留め。カーネルが peakHostDev_ から直接書く）
+    float*        peakHostDev_ = nullptr;
+    bool          peakBinsDirty_ = true;  //   段が 0 でないかもしれない
 };
 
 #endif // CUDA_IMAGEPROCESS_H

@@ -71,6 +71,8 @@ struct AppSettings
     // Info
     bool videoInfo_flag = false;
     int  hdr_display_mode = HDR_SHOW_FIT;   // HdrDisplayMode
+    bool hdr_peak_scene = true;         // HDR を圧縮する基準: true = 場面ごとに測る、false = 動画全体の最大（docs/RENDER_CORE.md 1.6）
+    int  hdr_peak_down10 = 5;           //   場面が暗くなるときに追いかける時間（0.1 秒単位。1..50）
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";

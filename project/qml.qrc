@@ -20,7 +20,6 @@
         <file>qml/panels/ControlPanel.qml</file>
         <file>qml/panels/RangeBar.qml</file>
         <file>qml/panels/AlphaChip.qml</file>
-        <file>qml/panels/HdrChip.qml</file>
         <file>qml/panels/LayerChip.qml</file>
         <file>qml/panels/TurnChip.qml</file>
         <file>qml/panels/InfoPanel.qml</file>
@@ -43,5 +42,6 @@
         <file>qml/params/CompareParams.qml</file>
         <file>qml/params/EyedropperParams.qml</file>
         <file>qml/params/TileSeamParams.qml</file>
+        <file>qml/params/MonitorParams.qml</file>
     </qresource>
 </RCC>

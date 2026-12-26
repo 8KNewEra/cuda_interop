@@ -136,6 +136,43 @@ void PlayerController::setHdrMode(int mode)
     emit infoChanged();
 }
 
+void PlayerController::setHdrPeakScene(bool on)
+{
+    if (g_AppSettings.hdr_peak_scene == on) return;
+    g_AppSettings.hdr_peak_scene = on;   // 止まっているときは VideoEngine::rerender が描き直す
+    updateSceneNit();
+    emit hdrChanged();
+    emit infoChanged();
+}
+
+void PlayerController::setHdrPeakDown10(int v)
+{
+    v = std::clamp(v, 1, 50);
+    if (g_AppSettings.hdr_peak_down10 == v) return;
+    g_AppSettings.hdr_peak_down10 = v;   // 次のコマから効く（止まっているときは追いかけないので、描き直さない）
+    emit hdrChanged();
+}
+
+void PlayerController::updateSceneNit()
+{
+    const int nit = hdrSource() ? qRound(engine_->scenePeakNit()) : 0;
+    if (nit == sceneNit_) return;
+    sceneNit_ = nit;
+    deferUi(UiScene);
+}
+
+int PlayerController::hdrMovieNit() const { return hdrSource() ? qRound(VideoInfo.hdr_peak_nit) : 0; }
+
+QString PlayerController::wideSdr() const
+{
+    if (!run_decode_thread || opening_ || hdrSource()) return {};
+    switch (VideoInfo.color_primaries) {   // AVColorPrimaries の番号
+    case 9:           return QStringLiteral("BT.2020");
+    case 11: case 12: return QStringLiteral("P3");
+    default:          return {};
+    }
+}
+
 // 窓があるモニターの HDR の状態（PresentHost::hdrStateChanged から。qmlapp.cpp）
 void PlayerController::setHdrMonitor(bool on, int maxNit)
 {

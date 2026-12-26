@@ -83,9 +83,11 @@ __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, SplitTex texO
     countBody(Histdata, ReadRgba16{ texObj }, width, height);
 }
 
-// HDR 素材（RGBA16F）。peak: 処理後の最大の明るさ ÷ 203
+// HDR 素材（RGBA16F）。peak: 処理後の最大の明るさ ÷ 203。scenePeak があればそこから読む（場面ごとの明るさ。hdr_peak.h）
 extern "C"
-__global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, int gradeOn, HdrGradeArgs grade)
+__global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak,
+                                              int gradeOn, HdrGradeArgs grade)
 {
+    if (scenePeak) peak = *scenePeak;
     countBody(Histdata, ReadRgba16f{ texObj, peak, gradeOn, grade }, width, height);
 }

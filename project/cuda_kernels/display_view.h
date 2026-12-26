@@ -75,6 +75,7 @@ struct ViewArgs
     HdrGradeArgs grade = {};
     int   tapScale = 0;                 // 小さい画像を作るとき（display_shrink）: 読むたびに補正の目盛り（grade）に直し、目盛りの上で平均して、そのまま書く
     float hdrPeakOrig = 1.0f;           // 処理前（素材）の最大の明るさ ÷ 203 nit
+    const float* hdrPeaks = nullptr;    // 場面ごとの明るさ（デバイス。[0] 処理後、[1] 処理前。hdr_peak.h）。null なら上の 2 つを使う
     float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す
     float hdrOutMax = 0.0f;             // HDR で出すとき: この明るさ（÷ 203 nit）に収まるように圧縮する。0 = 圧縮しない
 };

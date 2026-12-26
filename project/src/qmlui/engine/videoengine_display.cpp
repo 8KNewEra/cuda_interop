@@ -160,6 +160,7 @@ bool VideoEngine::renderDisplay()
     a.procLinear = shown.texLinear;
     a.origLinear = frames_.in().texLinear;
     if (hdr_) { a.hdrPeak = hdrProcPeak(); a.hdrPeakOrig = hdrPeak(); }
+    // a.hdrPeaks（場面ごとの明るさ）は、計測の時間に入るように下で
     if (hdr_ && grade()) { a.gradeOn = 1; a.grade = *grade(); }
     if (renderedHdrOut_.on()) {
         a.hdrOutScale = kHdrWhiteNit / renderedHdrOut_.whiteNit;
@@ -214,6 +215,7 @@ bool VideoEngine::renderDisplay()
     for (int c = 0; c < 3; ++c) a.seamColor[c] = sc[c];
 
     perf_.displayCudaBegin(interop_stream);
+    a.hdrPeaks = scenePeaks();
     if (viewFiltered_ && !CUDA_IMG_Proc->proc_view(a, procParams_, rgba16_, hdr_, interop_stream)) {
         static int fails = 0;   // 理由は CUDA_OK / launch_check が出す
         if (++fails <= 5) qWarning() << "[VideoEngine] 表示の大きさのフィルタに失敗。このコマはフィルタなしで出す";
@@ -295,7 +297,7 @@ bool VideoEngine::histogramToBack()
     }
     perf_.histCudaBegin(interop_stream);
     bool ok = CUDA_OK(cudaMemsetAsync(d_hist_, 0, rgba16_ ? sizeof(HistData10) : sizeof(HistData), interop_stream));
-    ok = ok && (hdr_    ? CUDA_IMG_Proc->calc_histgram_rgba16f(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, hdrProcPeak(),
+    ok = ok && (hdr_    ? CUDA_IMG_Proc->calc_histgram_rgba16f(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, hdrProcPeak(), scenePeaks(),
                                                                   grade(), interop_stream)
               : rgba16_ ? CUDA_IMG_Proc->calc_histgram_rgba16(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, interop_stream)
                         : CUDA_IMG_Proc->calc_histgram(static_cast<HistData*>(d_hist_), procPlane().tex, width_, height_, interop_stream));

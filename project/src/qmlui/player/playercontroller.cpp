@@ -67,6 +67,7 @@ PlayerController::PlayerController(QObject* parent)
         GuiActivity::Scope gui("infoTimer");
         // エンコード中は動画情報も更新しない（後ろは隠れている）
         if (g_AppSettings.videoInfo_flag && encode_state != STATE_ENCODING) deferUi(UiInfo);
+        updateSceneNit();
     });
 }
 

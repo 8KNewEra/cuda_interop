@@ -27,6 +27,7 @@
 #include "hdr_grade.h"
 #include "proc_color.cuh"
 #include "write_area.h"
+#include "hdr_peak.h"        // HdrPeakMap（場面ごとの明るさの、測る点の値）
 #include <cuda_fp16.h>
 
 // 0..1 → RGBA16 の 1 チャンネル（四捨五入）
@@ -39,10 +40,11 @@ __device__ __forceinline__ unsigned short to_u16(float v)
 __device__ __forceinline__ ushort4 rgba16_px(float R, float G, float B) { return make_ushort4(to_u16(R), to_u16(G), to_u16(B), 65535); }
 __device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y, float R, float G, float B) { out.write(rgba16_px(R, G, B), x, y); }
 
-// HDR: 信号（R'G'B'）→ BT.2020 のリニアにして RGBA16F へ
-__device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, HdrSource src)
+// HDR: 信号（R'G'B'）→ BT.2020 のリニアにして RGBA16F へ。測る点なら map にも
+__device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, HdrSource src, const HdrPeakMap& map)
 {
     const HdrRgb c = hdrToLinear(R, G, B, src);
+    if (map.wants(x, y)) map.put(x, y, c);
     out.write(make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
                            __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
 }
@@ -149,19 +151,20 @@ struct WriteRgba16f {
     SplitSurf out;
     YuvCoef   c;
     HdrSource src;
+    HdrPeakMap map;
     __device__ void operator()(int Y, int U, int V, int x, int y) const
     {
         float R, G, B;
         yuv10_to_rgb(Y, U, V, c, R, G, B);
-        write_rgba16f(out, x, y, R, G, B, src);
+        write_rgba16f(out, x, y, R, G, B, src, map);
     }
 };
 }
 
 extern "C"
-__global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src)
+__global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
 {
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src });
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src, map });
 }
 
 // 変換しながら補正（hdr_grade.h）をかけて out へ。補正前が要る所は in にも書く（どこを書くかは WriteArea）。
@@ -173,6 +176,7 @@ struct WriteRgba16fGraded {
     YuvCoef      c;
     HdrSource    src;
     HdrGradeArgs grade;
+    HdrPeakMap   map;
     __device__ static ushort4 half4(HdrRgb v)
     {
         return make_ushort4(__half_as_ushort(__float2half_rn(v.r)), __half_as_ushort(__float2half_rn(v.g)),
@@ -182,7 +186,12 @@ struct WriteRgba16fGraded {
     {
         float R, G, B;
         yuv10_to_rgb(Y, U, V, c, R, G, B);
-        if (writesInput(area, x, y))  in.write(half4(hdrToLinear(R, G, B, src)), x, y);
+        const bool toIn = writesInput(area, x, y), toMap = map.wants(x, y);
+        if (toIn || toMap) {
+            const HdrRgb v = hdrToLinear(R, G, B, src);
+            if (toIn)  in.write(half4(v), x, y);
+            if (toMap) map.put(x, y, v);
+        }
         if (writesOutput(area, x, y)) out.write(half4(hdrGradeFromSignal(R, G, B, src, grade)), x, y);
     }
 };
@@ -190,14 +199,14 @@ struct WriteRgba16fGraded {
 
 extern "C"
 __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
-                                                          YuvCoef c, HdrSource src, HdrGradeArgs grade)
+                                                          YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map)
 {
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade });
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade, map });
 }
 
 // 画素ごとの予備（先頭・pitch が 16 の倍数でないとき）
 extern "C"
-__global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src)
+__global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
 {
     const int ox = blockIdx.x * blockDim.x + threadIdx.x;
     const int oy = blockIdx.y * blockDim.y + threadIdx.y;
@@ -211,5 +220,5 @@ __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, in
     const int uv_x = sx & ~1;
     float R, G, B;
     yuv10_to_rgb(y_row[sx] >> 6, uv_row[uv_x] >> 6, uv_row[uv_x + 1] >> 6, c, R, G, B);
-    write_rgba16f(out, ox, oy, R, G, B, src);
+    write_rgba16f(out, ox, oy, R, G, B, src, map);
 }
