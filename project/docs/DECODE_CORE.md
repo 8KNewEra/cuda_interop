@@ -781,7 +781,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 - 以前（〜2026-12-15）は全経路 BT.709 limited 決め打ちで、BT.601 の SD 素材・BT.2020 の素材・full range の素材の色がずれていた
   （書き出しも同じずれのまま書いていた）。
 - SDR の書き出しは今も BT.709 limited で書く（`ENCODE_CORE.md` 4.1）。全解像度の画像は RGB なので、元の行列によらず正しい BT.709 になる。
-- **原色**（`color_primaries`）は、HDR 素材では BT.2020 へ直すのに使う（`PLAN_HDR.md` 2）。SDR 素材では画素を変えず（画面に出すときだけ BT.709 に直す。`RENDER_CORE.md` 1.8）、書き出しに同じ印を付けるだけ。
+- **原色**（`color_primaries`）は、HDR 素材では BT.2020 へ直すのに使う（`PLAN_HDR.md` 2）。SDR 素材では画素を変えず（変換は画面に出すときだけ。`RENDER_CORE.md` 1.8）、書き出しに同じ印を付けるだけ。
 
 ## 6. パターン早見表
 

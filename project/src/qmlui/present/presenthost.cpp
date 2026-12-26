@@ -390,12 +390,13 @@ void PresentHost::pollHdrDisplay(bool force)
 void PresentHost::updateHdrOut()
 {
     const HdrDisplay::State& s = hdrDisplay_.state();
-    VideoEngine::HdrOut out;
-    if (hdrMode_ != HDR_SHOW_SDR && s.hdrOn && !hdrFailed_) {
-        out.whiteNit = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit;
+    VideoEngine::HdrOut out, wide;
+    if (s.hdrOn && !hdrFailed_) wide.whiteNit = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit;
+    if (hdrMode_ != HDR_SHOW_SDR && wide.on()) {
+        out.whiteNit = wide.whiteNit;
         if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = hdrMaxNit_ > 0 ? float(hdrMaxNit_) : s.maxNit > 0 ? s.maxNit : kDefaultMaxNit;
     }
-    if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(out);
+    if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(out, wide);
 }
 
 // canvas の形式は表のコマに合わせる: 先に作ってあるコマがあるので、設定を変えた瞬間ではなく、そのコマが表に入ったときに切り替える。

@@ -31,11 +31,12 @@ struct ReadRgba16f {
     float        peak;
     int          gradeOn;   // tex は補正前。grade をかけてから数える
     HdrGradeArgs grade;
+    HdrLook      look;
     __device__ __forceinline__ Bins operator()(int x, int y) const
     {
         const float4 p = splitFetch<float4>(tex, x, y);
         const HdrRgb v = { p.x, p.y, p.z };
-        const HdrRgb c = hdrToSdr(gradeOn ? hdrGrade(v, grade) : v, peak);
+        const HdrRgb c = hdrToSdr(gradeOn ? hdrGrade(v, grade) : v, peak, look);
         return { (unsigned int)(c.r * 1023.0f + 0.5f), (unsigned int)(c.g * 1023.0f + 0.5f), (unsigned int)(c.b * 1023.0f + 0.5f) };
     }
 };
@@ -86,8 +87,8 @@ __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, SplitTex texO
 // HDR 素材（RGBA16F）。peak: 処理後の最大の明るさ ÷ 203。scenePeak があればそこから読む（場面ごとの明るさ。hdr_peak.h）
 extern "C"
 __global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak,
-                                              int gradeOn, HdrGradeArgs grade)
+                                              int gradeOn, HdrGradeArgs grade, HdrLook look)
 {
     if (scenePeak) peak = *scenePeak;
-    countBody(Histdata, ReadRgba16f{ texObj, peak, gradeOn, grade }, width, height);
+    countBody(Histdata, ReadRgba16f{ texObj, peak, gradeOn, grade, look }, width, height);
 }

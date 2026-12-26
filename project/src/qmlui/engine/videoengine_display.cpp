@@ -72,11 +72,12 @@ void VideoEngine::setTurn(int turn)
     }
 }
 
-void VideoEngine::setHdrOut(const HdrOut& out)
+void VideoEngine::setHdrOut(const HdrOut& out, const HdrOut& wide)
 {
-    if (out == hdrOut_) return;
-    hdrOut_ = out;
-    if (hdr_ && !redisplayPending_) {
+    const HdrOut before = hdrOut();
+    hdrOut_  = out;
+    wideOut_ = wide;
+    if (!(before == hdrOut()) && !redisplayPending_) {
         redisplayPending_ = true;
         QTimer::singleShot(0, this, [this] { redisplay(); });
     }
@@ -99,7 +100,7 @@ VideoEngine::ScreenGamma VideoEngine::screenGamma() const
 {
     ScreenGamma g;
     const int v = g_AppSettings.screen_gamma10;
-    if (v <= 0 || hdrOut().on() || (!monitorHdr_ && v == 22)) return g;
+    if (v <= 0 || (hdr_ && hdrOut().on()) || (!monitorHdr_ && v == 22)) return g;
     g.power = monitorHdr_ ? v / 10.0f : v / 22.0f;
     g.srgb  = monitorHdr_;
     return g;
@@ -183,10 +184,11 @@ bool VideoEngine::renderDisplay()
     // a.hdrPeaks（場面ごとの明るさ）は、計測の時間に入るように下で
     if (hdr_ && grade()) { a.gradeOn = 1; a.grade = *grade(); }
     if (renderedHdrOut_.on()) {
-        a.hdrOutScale = kHdrWhiteNit / renderedHdrOut_.whiteNit;
+        a.hdrOutScale = hdr_ ? kHdrWhiteNit / renderedHdrOut_.whiteNit : 1.0f;
         a.hdrOutMax   = renderedHdrOut_.maxNit / kHdrWhiteNit;
     }
-    if (!hdr_) a.sdrPrim = VideoInfo.sdr_prim;   // 原色が BT.709 でない SDR 素材は直して出す
+    if (!hdr_) a.sdrPrim = VideoInfo.sdr_prim;   // 原色が BT.709 でない SDR 素材は、BT.709 に直すか、HDR の canvas に広いまま出す
+    a.look = hdrLook();
     renderedGamma_ = screenGamma();
     a.outGamma = renderedGamma_.power;
     a.outSrgb  = renderedGamma_.srgb ? 1 : 0;
@@ -322,7 +324,7 @@ bool VideoEngine::histogramToBack()
     perf_.histCudaBegin(interop_stream);
     bool ok = CUDA_OK(cudaMemsetAsync(d_hist_, 0, rgba16_ ? sizeof(HistData10) : sizeof(HistData), interop_stream));
     ok = ok && (hdr_    ? CUDA_IMG_Proc->calc_histgram_rgba16f(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, hdrProcPeak(), scenePeaks(),
-                                                                  grade(), interop_stream)
+                                                                  grade(), hdrLook(), interop_stream)
               : rgba16_ ? CUDA_IMG_Proc->calc_histgram_rgba16(static_cast<HistData10*>(d_hist_), procPlane().tex, width_, height_, interop_stream)
                         : CUDA_IMG_Proc->calc_histgram(static_cast<HistData*>(d_hist_), procPlane().tex, width_, height_, interop_stream));
     perf_.histCudaEnd(interop_stream);

@@ -122,12 +122,15 @@ public:
         bool  on() const { return whiteNit > 0; }
         bool  operator==(const HdrOut& o) const { return whiteNit == o.whiteNit && maxNit == o.maxNit; }
     };
-    void    setHdrOut(const HdrOut& out);
+    //   wide: 原色が BT.709 でない SDR 素材の出し方（モニターの HDR がオンなら、表示モードによらず広い色のまま出す。1.8）
+    void    setHdrOut(const HdrOut& out, const HdrOut& wide);
     // 画面のガンマ（AppSettings::screen_gamma10。SDR で出すときの見え方だけ）。設定かモニターの HDR の状態が変わったら呼ぶ
     void    updateScreenGamma(bool monitorHdr);
     // 素材の種類・色の範囲を変えた（decode_thread::apply_source_kind の後）: 次のコマから。止まっていれば今のコマを変換からやり直す（rerender）
     void    sourceKindChanged() { sourceDirty_ = true; }
-    HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : HdrOut(); }   // 今の素材の出し方（SDR 素材なら off）
+    HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : wideSdr() ? wideOut_ : HdrOut(); }   // 今の素材の出し方（普通の SDR 素材なら off）
+    bool    wideSdr()         const { return !hdr_ && VideoInfo.sdr_prim != HDR_PRIM_BT709; }   // 原色が BT.709 でない SDR 素材
+    static HdrLook hdrLook() { return { g_AppSettings.hdr_curve, g_AppSettings.gamut_soft ? 1 : 0 }; }
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
     void setPickRequest(int x, int y) { pickX_ = x; pickY_ = y; if (x < 0) pickResult_.clear(); }
@@ -344,7 +347,7 @@ private:
     };
     ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
     ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
-    HdrOut hdrOut_;                       // setHdrOut の値
+    HdrOut hdrOut_, wideOut_;             // setHdrOut の値
     struct ScreenGamma {
         float power = 0;   // 0 = そのまま
         bool  srgb = false;
@@ -527,6 +530,7 @@ private:
     quint64 sceneCurve_ = 0;
     bool scenePass_ = false;
     bool renderedPeakScene_ = false;                    // 最後に描いたコマの設定
+    HdrLook renderedLook_;                              //   同上
     bool encodingKeepsHdr() const { return save_encoder && save_encoder->hdrOut; }   // HDR のまま書き出している（SDR の画像は要らない）
     bool ensureSdr();                                   // HDR 素材なら処理後から SDR の画像を作る（作ってあれば何もしない）。SDR 素材は何もせず true
     YuvCoef yuvCoef() const;                            // 変換の色の行列とレンジ（素材と今の経路から）

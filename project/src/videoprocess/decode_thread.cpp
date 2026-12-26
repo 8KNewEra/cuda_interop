@@ -17,6 +17,7 @@ extern "C" {
 #include <libavutil/mathematics.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/mastering_display_metadata.h>
+#include <libavutil/dovi_meta.h>
 }
 #include "cuda_kernels/yuv_matrix.h"
 #include "cuda_kernels/hdr_color.h"
@@ -541,6 +542,17 @@ void decode_thread::set_hdr_info(const AVCodecParameters* par)
 {
     VideoInfo.tag_primaries = par->color_primaries;
     VideoInfo.tag_trc = par->color_trc == AVCOL_TRC_SMPTE2084 ? HDR_TRC_PQ : par->color_trc == AVCOL_TRC_ARIB_STD_B67 ? HDR_TRC_HLG : HDR_TRC_NONE;
+
+    // Dolby Vision（入れ物に書いてある設定）。互換の番号が 0 のもの（プロファイル 5 など）は専用の色形式なので、知らせるだけにする
+    VideoInfo.dv_profile = 0;
+    VideoInfo.dv_only = false;
+    if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF)) {
+        const auto* c = reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sd->data);
+        VideoInfo.dv_profile = c->dv_profile;
+        VideoInfo.dv_only    = c->dv_bl_signal_compatibility_id == 0;
+        qInfo().noquote() << QString("[decode] Dolby Vision プロファイル %1（%2）").arg(c->dv_profile)
+                                 .arg(VideoInfo.dv_only ? "普通の HDR と互換が無い。色は正しく出ない" : "互換の HDR / SDR として出す");
+    }
 
     // 明るさの情報は PQ でなくても控える（後から PQ として読むことがある）
     const hdrlight::Light box = container_light(par), &in = stream_light_;

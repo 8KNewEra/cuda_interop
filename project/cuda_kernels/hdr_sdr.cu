@@ -11,7 +11,7 @@
 #include "hdr_grade.h"
 
 extern "C"
-__global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, int gradeOn, HdrGradeArgs grade)
+__global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, int gradeOn, HdrGradeArgs grade, HdrLook look)
 {
     if (scenePeak) peak = *scenePeak;   // 場面ごとの明るさ（hdr_peak.h）
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -19,7 +19,7 @@ __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int h
     if (x >= width || y >= height) return;
     const float4 p = splitFetch<float4>(in, x, y);
     const HdrRgb v = { p.x, p.y, p.z };
-    const HdrRgb c = hdrToSdr(gradeOn ? hdrGrade(v, grade) : v, peak);
+    const HdrRgb c = hdrToSdr(gradeOn ? hdrGrade(v, grade) : v, peak, look);
     out.write(make_ushort4((unsigned short)(c.r * 65535.0f + 0.5f), (unsigned short)(c.g * 65535.0f + 0.5f),
                            (unsigned short)(c.b * 65535.0f + 0.5f), 65535), x, y);
 }

@@ -168,9 +168,19 @@ def crop(frame, w, h, x, y, cw, ch):          # 4:2:0 10bit の 1 コマから�
 
 def add_light_boxes(path, max_nit, avg_nit=400):
     """mp4 の入れ物に mdcv（作ったモニター）と clli（MaxCLL / MaxFALL）を足す"""
-    data = bytearray(open(path, 'rb').read())
     mdcv = struct.pack('>I4s8HII', 32, b'mdcv', 8500, 39850, 6550, 2300, 35400, 14600, 15635, 16450, int(max_nit * 10000), 50)
-    extra = mdcv + struct.pack('>I4sHH', 12, b'clli', int(max_nit), int(avg_nit))
+    add_boxes(path, mdcv + struct.pack('>I4sHH', 12, b'clli', int(max_nit), int(avg_nit)))
+
+
+def add_dolby_box(path, profile, compat, entry=None):
+    """mp4 の入れ物に Dolby Vision の設定（dvcC / dvvC）を足す。compat: 互換の番号（0 = 無い、1 = HDR10、4 = HLG）。entry: 映像の種類の名前を変える"""
+    bits = profile << 9 | 6 << 3 | 0b101      # レベル 6（4K 24fps）、RPU あり・拡張の層なし・基本の層あり
+    add_boxes(path, struct.pack('>I4sBBHI16x', 32, b'dvcC' if profile <= 7 else b'dvvC', 1, 0, bits, compat << 28), entry)
+
+
+def add_boxes(path, extra, entry=None):
+    """映像の説明（hvc1）の終わりに箱を足し、大きさと映像の位置の表を直す"""
+    data = bytearray(open(path, 'rb').read())
 
     def boxes(a, b):
         while a + 8 <= b:
@@ -188,7 +198,9 @@ def add_light_boxes(path, max_nit, avg_nit=400):
             elif t in (b'stco', b'co64'): tables.append((p, t))
             elif t == b'stsd':
                 for q, m, tt, _ in boxes(p + 16, p + n):
-                    if tt in (b'hvc1', b'hev1'): spots.append((q + m, chain + [p, q]))
+                    if tt in (b'hvc1', b'hev1'):
+                        spots.append((q + m, chain + [p, q]))
+                        if entry: data[q+4:q+8] = entry
     top = list(boxes(0, len(data)))
     walk(0, len(data), [])
     assert spots
@@ -205,6 +217,43 @@ def add_light_boxes(path, max_nit, avg_nit=400):
             data[p:p+4] = struct.pack('>I', struct.unpack('>I', data[p:p+4])[0] + len(extra))
         data[end:end] = extra
     open(path, 'wb').write(data)
+
+
+# ---------------------------------------------------------------- Dolby Vision プロファイル 5 の色（IPT-PQ-c2）
+XYZ2020 = np.array([[0.636958, 0.144617, 0.168881], [0.262700, 0.677998, 0.059302], [0.0, 0.028073, 1.060985]])
+LMS = np.array([[0.4002, 0.7076, -0.0808], [-0.2263, 1.1653, 0.0457], [0.0, 0.0, 0.9182]])
+IPT = np.array([[0.4, 0.4, 0.2], [4.455, -4.851, 0.396], [0.8056, 0.3572, -1.1628]])
+TOIPT = (np.eye(3) * 0.94 + 0.02) @ LMS @ XYZ2020      # 2% ずつ混ぜる
+
+
+def dv5_video(name):
+    """pq_chart_1000 と同じ絵を、プロファイル 5 の色形式（IPT、フルレンジ）で。対応していないアプリでは色が崩れるのが正しい。
+    本物にはコマごとの補正の情報（RPU）が入るが、これには無い（見分けと知らせを試すためのもの）"""
+    def make():
+        w, h = 3840, 2160
+        frame, _ = chart(name, 'pq', 1000, title='Dolby Vision P5 (IPT)', w=w, h=h)
+        a = np.frombuffer(frame, np.uint16)
+        Y, U, V = np.split(a, [w * h, w * h * 5 // 4])
+        up = lambda c: c.reshape(h // 2, w // 2).repeat(2, 0).repeat(2, 1)
+        rgb = np.moveaxis(codes_to_rgb([Y.reshape(h, w).astype(np.float32), up(U).astype(np.float32), up(V).astype(np.float32)], '2020', 10), 0, -1)
+        ipt = pq_enc(np.maximum(pq_dec(rgb) @ TOIPT.T, 0)) @ IPT.T
+        code = np.clip(np.rint((ipt + [0, .5, .5]) * 1023), 0, 1023).astype(np.uint16)
+        out = b''.join([code[..., 0].tobytes(), code[0::2, 0::2, 1].tobytes(), code[0::2, 0::2, 2].tobytes()])
+        path = os.path.join(OUT, name + '.mp4')
+        cmd = [find_ffmpeg(), '-hide_banner', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-s', f'{w}x{h}', '-r', '24', '-i', '-',
+               '-vf', 'setparams=range=pc', '-c:v', 'libx265', '-preset', 'fast', '-crf', '6',
+               '-x265-params', 'log-level=error:keyint=24:min-keyint=24:no-open-gop=1:bframes=0:range=full', '-tag:v', 'hvc1', '-color_range', 'pc', '-pix_fmt', 'yuv420p10le', path]
+        subprocess.run(cmd, input=out * 48, check=True)
+        add_dolby_box(path, 5, 0, b'dvh1')
+    return make
+
+
+def dv_compat(name, profile, compat, make_base):
+    """互換のある Dolby Vision（中身は普通の HDR10 / HLG）"""
+    def make():
+        make_base()
+        add_dolby_box(os.path.join(OUT, name + '.mp4'), profile, compat)
+    return make
 
 
 # ---------------------------------------------------------------- 絵
@@ -358,6 +407,9 @@ ITEMS = [
     ('pq_chart_8k_tiles2x2', '8K をタイル 2×2 で。継ぎ目が出ないこと',    chart_video('pq_chart_8k_tiles2x2', 'pq', 1000, box=1000, w=7680, h=4320, tiles=2, title='PQ  2x2 tiles', frames=24)),
     ('sdr_chart_10bit', 'SDR 10bit。今までと同じ値で出ること',           chart_video('sdr_chart_10bit', 'sdr', 0, title='SDR BT.709 10bit')),
     ('sdr_chart_8bit',  'SDR 8bit。今までと同じ値で出ること',            chart_video('sdr_chart_8bit', 'sdr', 0, bits=8, title='SDR BT.709 8bit')),
+    ('dv5_chart',       'Dolby Vision プロファイル 5。知らせが出て、色が崩れること（判定は無い）', dv5_video('dv5_chart')),
+    ('dv81_chart',      'Dolby Vision 8.1（HDR10 と互換）。知らせは出ず、pq_chart_1000 と同じ結果になること', dv_compat('dv81_chart', 8, 1, chart_video('dv81_chart', 'pq', 1000, box=1000, title='Dolby Vision 8.1 (HDR10)'))),
+    ('dv84_chart',      'Dolby Vision 8.4（HLG と互換。iPhone と同じ種類）。知らせは出ず、hlg_chart と同じ結果になること', dv_compat('dv84_chart', 8, 4, chart_video('dv84_chart', 'hlg', 1000, title='Dolby Vision 8.4 (HLG)'))),
     ('pq_ramp',         '階調（縞・明部のつぶれ・色の回り）',             ramp),
     ('pq_motion_1080p60', '夜景風の動き（ちらつき・なめらかさ）',         motion),
 ]

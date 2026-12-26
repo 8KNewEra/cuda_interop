@@ -78,6 +78,8 @@ struct ViewArgs
     // SDR 素材の原色（HdrPrim）。BT.709 でなければ、読んだ値を BT.709 に直して出す（sdrTo709）。値を見るチャンネル表示と、ゼブラ・タイル境界の判定は元の値
     int   sdrPrim = HDR_PRIM_BT709;
 
+    HdrLook look = {};                  // 明るい所の縮め方（HDR 素材）と、BT.709 からはみ出す色の扱い
+
     // ---- HDR 素材（入力が RGBA16F。display_view_rgba16f_kernel だけが使う。式は hdr_color.h）----
     float hdrPeak = 1.0f;               // 処理後の最大の明るさ ÷ 203 nit（補正していなければ素材のもの）
     int   gradeOn = 0;                  // proc は補正前（入力）。読むたびに grade をかける（全解像度の処理後を作らない: IMG_PROCESS_CORE.md 5.6）
@@ -85,7 +87,7 @@ struct ViewArgs
     int   tapScale = 0;                 // 小さい画像を作るとき（display_shrink）: 読むたびに補正の目盛り（grade）に直し、目盛りの上で平均して、そのまま書く
     float hdrPeakOrig = 1.0f;           // 処理前（素材）の最大の明るさ ÷ 203 nit
     const float* hdrPeaks = nullptr;    // 場面ごとの明るさ（デバイス。[0] 処理後、[1] 処理前。hdr_peak.h）。null なら上の 2 つを使う
-    float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す
+    float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す。原色が BT.709 でない SDR 素材を HDR で出すときは 1（SDR の白 = UI の白）
     float hdrOutMax = 0.0f;             // HDR で出すとき: この明るさ（÷ 203 nit）に収まるように圧縮する。0 = 圧縮しない
 };
 

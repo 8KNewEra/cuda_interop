@@ -696,6 +696,7 @@ void PlayerController::tryFinishPreparing()
     emit stateChanged();
     if (std::exchange(noticeSequence_, false) && openSeq_.valid())
         emit sequenceNotice(openSeq_.displayName(), int(openSeq_.numbers.size()));
+    if (dolbyOnly() > 0) emit dolbyNotice(dolbyOnly());
     if (neighborQueue_ != 0) QTimer::singleShot(0, this, &PlayerController::flushNeighborQueue);
 }
 

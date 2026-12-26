@@ -81,6 +81,8 @@ struct AppSettings
     bool hdr_max_manual = false;        // 「モニターに合わせる」の最大の明るさ: false = Windows の値、true = hdr_max_nit
     int  hdr_max_nit = 0;               //   手で決めた値（100..4000。0 = まだ決めていない）
     int  screen_gamma10 = 0;            // 画面のガンマ（SDR で出すとき）: 0 = そのまま、22、24（docs/RENDER_CORE.md 1.7）
+    int  hdr_curve = 0;                 // 明るい所の縮め方（HdrCurve）: 0 = BT.2390、1 = Spline（docs/RENDER_CORE.md 1.9）
+    bool gamut_soft = true;             // BT.709 からはみ出す色: true = 色合いを保って収める、false = 切る（同上）
     int  source_kind = SOURCE_AUTO;     // SourceKind。今のファイルだけ（ini に入れない。次のファイルで自動に戻す）
     int  source_prim = SOURCE_PRIM_AUTO;   // SourcePrim。同上
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
@@ -392,6 +394,8 @@ struct DecodeInfo {
     // 原色（AVColorPrimaries。2 = 書いていない）。色の範囲を選んでいれば、その値。SDR の書き出しに同じ印を付ける
     int   color_primaries = 2;
     int   sdr_prim = 1;                 // SDR 素材の原色（HdrPrim。1 = BT.709）。違えば画面に出すときに BT.709 へ直す（docs/RENDER_CORE.md 1.8）
+    int   dv_profile = 0;               // Dolby Vision のプロファイル（0 = 違う）
+    bool  dv_only = false;              //   普通の HDR と互換が無い（プロファイル 5 など。専用の色形式なので正しく出ない）
     // 素材に書いてあったまま（素材の種類・色の範囲を変えても残す。decode_thread::apply_source_kind が上の値を作る）
     int   tag_primaries = 2;            // AVColorPrimaries
     int   tag_trc = 0;                  // HdrTrc

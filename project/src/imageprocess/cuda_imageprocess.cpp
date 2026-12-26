@@ -76,8 +76,8 @@ extern "C"{
     __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     __global__ void encode_rows_rgba16f_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc);   // encode_10bit.cu
     __global__ void proc_color_rgba16f_kernel(SplitTex in, SplitSurf out, int width, int height, HdrGradeArgs a);   // proc_hdr.cu
-    __global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak, int gradeOn, HdrGradeArgs grade);   // histogram_10bit.cu
-    __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, int gradeOn, HdrGradeArgs grade);
+    __global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak, int gradeOn, HdrGradeArgs grade, HdrLook look);   // histogram_10bit.cu
+    __global__ void hdr_to_sdr16_kernel(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, int gradeOn, HdrGradeArgs grade, HdrLook look);
     __global__ void hdr_peak_count_kernel(unsigned int* bins, HdrPeakSource s, HdrGradeArgs grade);   // hdr_peak.cu
     __global__ void hdr_peak_settle_kernel(unsigned int* bins, HdrPeakState* state, float* shown, int gradeOn, HdrPeakStep step);
 }
@@ -176,11 +176,11 @@ bool CUDA_ImageProcess::decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf ou
     return launch_check(err, "decode_rows_p010_to_rgba16f_graded_kernel");
 }
 
-bool CUDA_ImageProcess::hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, cudaStream_t stream)
+bool CUDA_ImageProcess::hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream)
 {
     int gradeOn = grade ? 1 : 0;
     HdrGradeArgs g = grade ? *grade : HdrGradeArgs{};
-    void* args[] = { &in, &out, &width, &height, &peak, &scenePeak, &gradeOn, &g };
+    void* args[] = { &in, &out, &width, &height, &peak, &scenePeak, &gradeOn, &g, &look };
     dim3 block(32, 8);
     cudaError_t err = cudaLaunchKernel((const void*)hdr_to_sdr16_kernel, plane_grid(width, height, block), block, args, 0, stream);
     return launch_check(err, "hdr_to_sdr16_kernel");
@@ -405,11 +405,11 @@ bool CUDA_ImageProcess::calc_histgram_rgba16(HistData10* Histdata, SplitTex texO
 }
 
 bool CUDA_ImageProcess::calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak,
-                                              const HdrGradeArgs* grade, cudaStream_t stream)
+                                              const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream)
 {
     int gradeOn = grade ? 1 : 0;
     HdrGradeArgs g = grade ? *grade : HdrGradeArgs{};
-    void* args[] = { &Histdata, &texObj, &width, &height, &peak, &scenePeak, &gradeOn, &g };
+    void* args[] = { &Histdata, &texObj, &width, &height, &peak, &scenePeak, &gradeOn, &g, &look };
     dim3 block(32, 8);
     dim3 grid = hist_grid((const void*)calc_histogram_rgba16f_kernel, width, height, block);
     cudaError_t err = cudaLaunchKernel((const void*)calc_histogram_rgba16f_kernel, grid, block, args, 0, stream);

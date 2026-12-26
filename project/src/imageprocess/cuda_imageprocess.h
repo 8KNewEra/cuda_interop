@@ -45,7 +45,7 @@ public:
     bool decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
                                        HdrSource hs, const HdrGradeArgs& grade, const HdrPeakMap& map, cudaStream_t stream);
     //   RGBA16F の画像 → SDR の RGBA16（保存・SDR での書き出し用）。peak: 処理後の最大の明るさ ÷ 203（scenePeak があればそこから）。grade があれば補正をかけてから（in は補正前）
-    bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, cudaStream_t stream);
+    bool hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream);
 
     // 場面ごとの明るさ（hdr_peak.cu）: s のコマを測って、圧縮の基準を進める。積むだけで待たない。grade は s.gradeOn のときの補正
     //   測る点の値を入れる小さい画像。変換のカーネルに渡し、同じものを s.map に入れる。確保できなければ px は null
@@ -103,7 +103,7 @@ public:
     // RGBA16 の画像 からヒストグラム（1024 段 = 10bit の値ごと）。統計の値は 0..1023
     bool calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream = 0);
     //   HDR 素材（RGBA16F）。SDR に圧縮した値で数える。grade があれば、補正をかけてから（texObj は補正前）
-    bool calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, cudaStream_t stream);
+    bool calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream);
 
 
     // ==========================================================

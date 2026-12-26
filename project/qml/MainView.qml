@@ -762,6 +762,34 @@ Page {
                     }
                 }
 
+                // 正しい色で出せない Dolby Vision の知らせ（数秒で消える。モニタータブには出たまま）
+                Rectangle {
+                    id: dolbyNotice
+                    z: 5
+                    property bool shown: false
+                    property int profile: 0
+                    visible: shown && player.dolbyOnly > 0 && !player.encoding
+                    anchors.top: parent.top
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.topMargin: 16
+                    width: dolbyText.implicitWidth + 28
+                    height: 50
+                    radius: 12
+                    color: Theme.panel2
+                    border.color: Theme.dashed
+                    Connections {
+                        target: player
+                        function onDolbyNotice(p) { dolbyNotice.profile = p; dolbyNotice.shown = true; dolbyTimer.restart() }
+                    }
+                    Timer { id: dolbyTimer; interval: 8000; onTriggered: dolbyNotice.shown = false }
+                    Text {
+                        id: dolbyText
+                        anchors.centerIn: parent
+                        text: "Dolby Vision（プロファイル " + dolbyNotice.profile + "）専用の動画です。色が正しく出ません"
+                        color: Theme.warn; font.family: Theme.font; font.pixelSize: 13
+                    }
+                }
+
                 // D キーで切り替えた HDR の表示モード（少しの間だけ）
                 Rectangle {
                     id: hdrNotice
@@ -793,7 +821,7 @@ Page {
                     property bool shown: false
                     visible: shown && player.filterSlow && !player.encoding
                     anchors.top: parent.top
-                    anchors.topMargin: seqNotice.visible ? 74 : 16
+                    anchors.topMargin: seqNotice.visible || dolbyNotice.visible ? 74 : 16
                     width: slowRow.implicitWidth + 28
                     height: 50
                     // 中央。左の動画情報・性能 HUD、右のズームの案内に重なるなら、その間へずらす（入る幅が無ければ中央のまま）

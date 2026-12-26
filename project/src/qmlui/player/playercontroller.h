@@ -121,6 +121,9 @@ class PlayerController : public QObject
     Q_PROPERTY(QString sourceTag READ sourceTag    NOTIFY stateChanged)                       // 素材に書いてある種類（"SDR"・"PQ"・"HLG"）
     Q_PROPERTY(int  sourcePrim   READ sourcePrim   WRITE setSourcePrim   NOTIFY hdrChanged)   // 素材の色の範囲（SourcePrim。今のファイルだけ）
     Q_PROPERTY(QString sourcePrimTag READ sourcePrimTag NOTIFY stateChanged)                  // 素材に書いてある色の範囲（"記載なし" もある。開いていなければ空）
+    Q_PROPERTY(int  hdrCurve     READ hdrCurve     WRITE setHdrCurve     NOTIFY hdrChanged)   // 明るい所の縮め方（HdrCurve）
+    Q_PROPERTY(bool gamutSoft    READ gamutSoft    WRITE setGamutSoft    NOTIFY hdrChanged)   // BT.709 からはみ出す色を、色合いを保って収める
+    Q_PROPERTY(int  dolbyOnly    READ dolbyOnly    NOTIFY stateChanged)   // 正しく出せない Dolby Vision なら、そのプロファイル（違えば 0）
     Q_PROPERTY(bool sourceHighBit READ sourceHighBit NOTIFY stateChanged)                     // 9bit 以上（PQ / HLG として読める）
     Q_PROPERTY(bool hdrPeakScene READ hdrPeakScene WRITE setHdrPeakScene NOTIFY hdrChanged)   // 圧縮の基準: 場面ごと（false = 動画全体）
     Q_PROPERTY(int  hdrPeakDown10 READ hdrPeakDown10 WRITE setHdrPeakDown10 NOTIFY hdrChanged)   // 場面が暗くなるときに追いかける時間（0.1 秒単位）
@@ -239,6 +242,11 @@ public:
     int  sourceKind() const { return g_AppSettings.source_kind; }
     void setSourceKind(int kind);
     QString sourceTag() const;
+    int  hdrCurve() const { return g_AppSettings.hdr_curve; }
+    void setHdrCurve(int curve);
+    bool gamutSoft() const { return g_AppSettings.gamut_soft; }
+    void setGamutSoft(bool on);
+    int  dolbyOnly() const { return run_decode_thread && !opening_ && VideoInfo.dv_only ? VideoInfo.dv_profile : 0; }
     int  sourcePrim() const { return g_AppSettings.source_prim; }
     void setSourcePrim(int prim);
     QString sourcePrimTag() const;
@@ -365,6 +373,8 @@ signals:
     void encodeSettingsOpened();
     // 自動の判定で連番として開いた（MainView が「この 1 枚だけ開く」ボタン付きの知らせを出す）
     void sequenceNotice(const QString& name, int images);
+    // 正しい色で出せない Dolby Vision を開いた（MainView が知らせを出す）
+    void dolbyNotice(int profile);
     // 品質重視のフィルタで再生が間に合っていない（MainView が「速さ重視にする」ボタン付きの知らせを出す）
     void filterSlowNotice();
     // 警告・エラーを出す（QML の AlertDialog。重なったら順に出す）。level = "warning" / "error"

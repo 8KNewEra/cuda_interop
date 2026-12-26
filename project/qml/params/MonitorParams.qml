@@ -19,6 +19,12 @@ ColumnLayout {
     }
     component Head: Text { color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
 
+    Note {
+        visible: player.dolbyOnly > 0
+        color: Theme.warn
+        text: "Dolby Vision（プロファイル " + player.dolbyOnly + "）専用の動画です。対応していないので、色が正しく出ません。"
+    }
+
     // ---- 素材の種類（いつも。選ぶと下の項目が入れ替わるので、ボタンが動かないよう一番上に置く）----
     ColumnLayout {
         Layout.fillWidth: true
@@ -65,7 +71,9 @@ ColumnLayout {
         visible: !player.hdrSource
         font.pixelSize: 12
         color: Theme.muted2
-        text: player.wideSdr !== "" ? "色の範囲が広い SDR（" + player.wideSdr + "）です。画面には BT.709 に直して出します（はみ出す鮮やかな色は切れます）。画像保存とエンコードの色の値は変えません。"
+        text: player.wideSdr !== "" ? "色の範囲が広い SDR（" + player.wideSdr + "）です。"
+                                      + (player.hdrMonitor ? "モニターの HDR がオンなので、広い色のまま出しています。" : "画面には BT.709 に直して出します。")
+                                      + "画像保存とエンコードの色の値は変えません。"
                                     : "SDR の動画・画像です。そのままの色で出しています。"
     }
 
@@ -176,6 +184,42 @@ ColumnLayout {
         Note {
             visible: player.hdrMode === 1 && player.hdrMonitor
             text: "「そのまま」では画面を縮めないので、この設定は SDR での保存・書き出しなどにだけ効きます。"
+        }
+    }
+
+    // ---- 明るい所の縮め方・はみ出す色 ----
+    ColumnLayout {
+        visible: player.hdrSource
+        Layout.fillWidth: true
+        spacing: 6
+        Head { text: "明るい所の縮め方" }
+        Segmented {
+            Layout.fillWidth: true
+            options: [{ text: "BT.2390", value: 0 }, { text: "Spline", value: 1 }]
+            value: player.hdrCurve
+            onPicked: (v) => player.hdrCurve = v
+        }
+        Note {
+            text: (player.hdrCurve === 0 ? "放送の資料にある標準の縮め方です。中間の明るさを保ちます。"
+                                         : "中間の上のほうから少しずつ縮めます。そこは少し暗くなりますが、明るい所の階調が残ります。")
+                  + "SDR での保存・エンコードにも効きます。"
+        }
+    }
+    ColumnLayout {
+        visible: player.hdrSource || (player.wideSdr !== "" && !player.hdrMonitor)
+        Layout.fillWidth: true
+        spacing: 6
+        Head { text: "BT.709 からはみ出す色" }
+        Segmented {
+            Layout.fillWidth: true
+            options: [{ text: "色合いを保つ", value: true }, { text: "切る", value: false }]
+            value: player.gamutSoft
+            onPicked: (v) => player.gamutSoft = v
+        }
+        Note {
+            text: (player.gamutSoft ? "色合いを保って、出せる一番濃い色まで薄めます。" : "赤・緑・青を別々に切ります。濃く見えますが、色合いと明るさがずれます。")
+                  + (root.hdrOut ? "HDR で表示中の画面には効かず、SDR での保存・エンコードに効きます。"
+                     : player.hdrSource ? "SDR での保存・エンコードにも効きます。" : "画面だけに効きます。")
         }
     }
 

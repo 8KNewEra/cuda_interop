@@ -22,15 +22,8 @@ struct F3 { float r, g, b; };
 __device__ __forceinline__ float clamp01(float v) { return fminf(fmaxf(v, 0.0f), 1.0f); }
 __device__ __forceinline__ int   clampi(int v, int lo, int hi) { return min(max(v, lo), hi); }
 
-// 出力 1 画素（RGBA16F。半精度は 0〜1 で 11bit 相当なので 10bit の表示にも足りる）
-template <typename P> __device__ __forceinline__ void put(const ViewArgs& a, int ox, int oy, float r, float g, float b)
-{
-    surf2Dwrite(make_ushort4(__half_as_ushort(__float2half_rn(clamp01(r))), __half_as_ushort(__float2half_rn(clamp01(g))),
-                             __half_as_ushort(__float2half_rn(clamp01(b))), __half_as_ushort(__float2half_rn(1.0f))),
-                a.out, ox * int(sizeof(ushort4)), oy);
-}
-// HDR で出すときは 0..1 に切らない（1.0 を超える値と負の値に意味がある）
-template <> __device__ __forceinline__ void put<float4>(const ViewArgs& a, int ox, int oy, float r, float g, float b)
+// 出力 1 画素（RGBA16F。半精度は 0〜1 で 11bit 相当なので 10bit の表示にも足りる）。HDR で出すときは 0..1 に切らない（1.0 を超える値と負の値に意味がある）
+__device__ __forceinline__ void put(const ViewArgs& a, int ox, int oy, float r, float g, float b)
 {
     if (a.hdrOutScale <= 0.0f) { r = clamp01(r); g = clamp01(g); b = clamp01(b); }
     surf2Dwrite(make_ushort4(__half_as_ushort(__float2half_rn(r)), __half_as_ushort(__float2half_rn(g)),
@@ -154,26 +147,26 @@ __device__ float filteredAlpha(const SplitTex& t, float x0, float x1, float y0, 
 // 読んだ値 → SDR の色（0..1）。SDR 素材（RGBA8 / RGBA16）はそのまま、HDR 素材（RGBA16F のリニア）は圧縮する。
 //   縮小の平均はリニアのまま取り、その後で 1 回だけ圧縮する。ツールの判定（ゼブラ・タイル境界）は、HDR で出すときもこの色で行う
 //   peak: その画像（処理後 / 処理前）の最大の明るさ
-template <typename P> __device__ __forceinline__ F3 toSdr(float, F3 c) { return c; }
-template <> __device__ __forceinline__ F3 toSdr<float4>(float peak, F3 c)
+template <typename P> __device__ __forceinline__ F3 toSdr(const ViewArgs&, float, F3 c) { return c; }
+template <> __device__ __forceinline__ F3 toSdr<float4>(const ViewArgs& a, float peak, F3 c)
 {
-    const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, peak);
+    const HdrRgb s = hdrToSdr({ c.r, c.g, c.b }, peak, a.look);
     return { s.r, s.g, s.b };
 }
 // 読んだ値 → 画面に出す色。SDR の色と違うのは、HDR で出すとき（hdrOutScale。hdrToExt の値で、1.0 を超える・負になる）と、
-//   原色が BT.709 でない SDR 素材（BT.709 に直す）
+//   原色が BT.709 でない SDR 素材（BT.709 に直すか、HDR の canvas に広いまま出す。広いまま出すときの画面のガンマは sdrToExt の中でかける）
 __device__ __forceinline__ bool convertsPrim(const ViewArgs& a) { return a.sdrPrim != HDR_PRIM_BT709 && a.channel < 0; }
 template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, float, F3 c)
 {
     if (!convertsPrim(a)) return c;
-    const HdrRgb v = sdrTo709({ c.r, c.g, c.b }, a.sdrPrim);
+    const HdrRgb v = a.hdrOutScale > 0.0f ? sdrToExt({ c.r, c.g, c.b }, a.sdrPrim, a.outGamma) : sdrTo709({ c.r, c.g, c.b }, a.sdrPrim, a.look);
     return { v.r, v.g, v.b };
 }
 template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, float peak, F3 c)
 {
-    if (a.hdrOutScale <= 0.0f) return toSdr<float4>(peak, c);
+    if (a.hdrOutScale <= 0.0f) return toSdr<float4>(a, peak, c);
     HdrRgb v = { c.r, c.g, c.b };
-    if (a.hdrOutMax > 0.0f) v = hdrFit(v, peak, a.hdrOutMax);
+    if (a.hdrOutMax > 0.0f) v = hdrFit(v, peak, a.hdrOutMax, a.look.curve);
     const HdrRgb s = hdrToExt(v, a.hdrOutScale);
     return { s.r, s.g, s.b };
 }
@@ -185,7 +178,7 @@ template <typename P> __device__ __forceinline__ float judgeLuma(const ViewArgs&
 template <> __device__ __forceinline__ float judgeLuma<float4>(const ViewArgs& a, float peak, F3 src, float shown)
 {
     if (a.hdrOutScale <= 0.0f || !a.zebraOn) return shown;
-    const F3 s = toSdr<float4>(peak, src);
+    const F3 s = toSdr<float4>(a, peak, src);
     return 0.2126f * s.r + 0.7152f * s.g + 0.0722f * s.b;
 }
 
@@ -205,7 +198,7 @@ template <> __device__ __forceinline__ float peakOf<float4>(const ViewArgs& a, b
 template <typename P>
 __device__ __forceinline__ F3 origAt(const ViewArgs& a, int x, int y)
 {
-    return toSdr<P>(peakOf<P>(a, true), fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
+    return toSdr<P>(a, peakOf<P>(a, true), fetch<P>(a.orig, clampi(x, 0, a.srcW - 1), clampi(y, 0, a.srcH - 1)));
 }
 
 __device__ __forceinline__ float diff3(F3 p, F3 q)
@@ -257,7 +250,7 @@ __device__ void viewBody(const ViewArgs& a)
         const float cut  = a.comparePos * float(a.compareDir == 0 ? a.dispW : a.dispH);
         const float half = 0.5f * fmaxf(a.compareLineW, a.compareDir == 0 ? stepX : stepY);
         if (fabsf(d - cut) <= half) {
-            put<P>(a, ox, oy, 1.0f, 1.0f, 1.0f);
+            put(a, ox, oy, 1.0f, 1.0f, 1.0f);
             return;
         }
         useOrig = d < cut;
@@ -317,11 +310,11 @@ __device__ void viewBody(const ViewArgs& a)
     }
 
     // 5) 画面のガンマ（見え方だけ。ゼブラなどの判定はかける前の値）
-    if (a.outGamma > 0.0f) {
+    if (a.outGamma > 0.0f && !(a.hdrOutScale > 0.0f && convertsPrim(a))) {
         c = { powf(clamp01(c.r), a.outGamma), powf(clamp01(c.g), a.outGamma), powf(clamp01(c.b), a.outGamma) };
         if (a.outSrgb) c = { hdrSrgbCurve(c.r), hdrSrgbCurve(c.g), hdrSrgbCurve(c.b) };
     }
-    put<P>(a, ox, oy, c.r, c.g, c.b);
+    put(a, ox, oy, c.r, c.g, c.b);
 }
 
 } // namespace

@@ -758,7 +758,7 @@ bool VideoEngine::ensureSdr()
         return false;
     }
     sdrReady_ = frames_.ensureSdr()
-             && CUDA_IMG_Proc->hdr_to_sdr16(procPlane().tex, frames_.sdr().surf, width_, height_, hdrProcPeak(), scenePeaks(), grade(), interop_stream);
+             && CUDA_IMG_Proc->hdr_to_sdr16(procPlane().tex, frames_.sdr().surf, width_, height_, hdrProcPeak(), scenePeaks(), grade(), hdrLook(), interop_stream);
     markSdrUsed();   // 書く仕事が終わるまで放さない（読む側は、読む仕事を積んだ後にもう一度付ける）
     return sdrReady_;
 }
@@ -830,6 +830,7 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
     updateProcParams();
     planScenePeak(Frame.FrameNo);
     renderedPeakScene_ = g_AppSettings.hdr_peak_scene;
+    renderedLook_ = hdrLook();
 
     // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。docs/IMG_PROCESS_CORE.md 5）----
     const bool procOk = process();
@@ -1046,6 +1047,7 @@ bool VideoEngine::rerenderNeeded(const VideoFrame& Frame) const
     return !frame_valid_ || Frame.FrameNo != rendered_.frameNo
         || filter_change_flag || kernel_change_flag || screenshot_flag
         || (hdr_ && renderedPeakScene_ != g_AppSettings.hdr_peak_scene)
+        || ((hdr_ || wideSdr()) && !(renderedLook_ == hdrLook()))
         || (viewFiltered_ && !playing_)   // 速さ重視で描いたコマで止まった: 全画素で描き直す
         || g_AppSettings.histgram_flag != histRendered_;
 }
@@ -1148,7 +1150,7 @@ void VideoEngine::pickCollect()
         for (int i = 0; i < 2; i++) {
             HdrRgb v = { float(p[i * 4]), float(p[i * 4 + 1]), float(p[i * 4 + 2]) };
             if (i == 0 && pickReqGrade_) v = hdrGrade(v, procParams_.hdrGrade());
-            const HdrRgb c = hdrToSdr(v, pickReqScene_ ? reinterpret_cast<const float*>(h_pick_ + 16)[i] : pickReqPeak_[i]);
+            const HdrRgb c = hdrToSdr(v, pickReqScene_ ? reinterpret_cast<const float*>(h_pick_ + 16)[i] : pickReqPeak_[i], hdrLook());
             m[i ? "r0" : "r"] = int(c.r * 1023.0f + 0.5f);
             m[i ? "g0" : "g"] = int(c.g * 1023.0f + 0.5f);
             m[i ? "b0" : "b"] = int(c.b * 1023.0f + 0.5f);

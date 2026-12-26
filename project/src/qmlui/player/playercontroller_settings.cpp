@@ -172,6 +172,22 @@ void PlayerController::setScreenGamma(int v)
     emit hdrChanged();
 }
 
+// 次のコマから効く。止まっているときは VideoEngine::rerender が描き直す
+void PlayerController::setHdrCurve(int curve)
+{
+    curve = curve == 1 ? 1 : 0;
+    if (g_AppSettings.hdr_curve == curve) return;
+    g_AppSettings.hdr_curve = curve;
+    emit hdrChanged();
+}
+
+void PlayerController::setGamutSoft(bool on)
+{
+    if (g_AppSettings.gamut_soft == on) return;
+    g_AppSettings.gamut_soft = on;
+    emit hdrChanged();
+}
+
 // 素材の種類: 変換のカーネルが毎コマ見る値を作り直すだけなので、開き直さない
 void PlayerController::setSourceKind(int kind)
 {
