@@ -51,6 +51,8 @@ public:
     // ---- HDR で出す（docs/RENDER_CORE.md 1.5）----
     // HDR 素材の表示モード（HdrDisplayMode）。HDR で出すのは、SDR 以外のモードで Windows の HDR がオンのときだけ
     void setHdrMode(int mode);
+    // 「モニターに合わせる」の最大（nit）。0 = Windows の値
+    void setHdrMaxNit(int nit);
     const HdrDisplay::State& hdrState() const { return hdrDisplay_.state(); }
 
     // engine の拍（kickPresent の UpdateRequest。見えない QQuickWindow が受けて呼ぶ）: 描けるならその場で 1 枚
@@ -111,6 +113,7 @@ private:
     QTimer*              watchdog_ = nullptr;
     HdrDisplay           hdrDisplay_;
     QTimer*              hdrPoll_ = nullptr;
+    int                  hdrMaxNit_ = 0;    // setHdrMaxNit
     int                  hdrMode_ = 0;      // HdrDisplayMode（setHdrMode）
     bool                 hdrFailed_ = false;   // スワップチェーンを HDR にできなかった（モニターの状態が変わるまで SDR で出す）
 

@@ -25,6 +25,11 @@ void logfile_control::load_inifile()
     g_AppSettings.perf_hud = settings.value("Info/perf_hud", g_AppSettings.perf_hud).toBool();
     g_AppSettings.hdr_display_mode = std::clamp(settings.value("Info/hdr_mode", g_AppSettings.hdr_display_mode).toInt(), int(HDR_SHOW_SDR), int(HDR_SHOW_FIT));
     g_AppSettings.hdr_peak_scene = settings.value("Info/hdr_peak_scene", g_AppSettings.hdr_peak_scene).toBool();
+    g_AppSettings.hdr_max_manual = settings.value("Info/hdr_max_manual", g_AppSettings.hdr_max_manual).toBool();
+    if (const int nit = settings.value("Info/hdr_max_nit", g_AppSettings.hdr_max_nit).toInt(); nit > 0) g_AppSettings.hdr_max_nit = std::clamp(nit, 100, 4000);
+    else g_AppSettings.hdr_max_manual = false;
+    g_AppSettings.screen_gamma10 = settings.value("Info/screen_gamma10", g_AppSettings.screen_gamma10).toInt();
+    if (g_AppSettings.screen_gamma10 != 22 && g_AppSettings.screen_gamma10 != 24) g_AppSettings.screen_gamma10 = 0;
     g_AppSettings.hdr_peak_down10 = std::clamp(settings.value("Info/hdr_peak_down10", g_AppSettings.hdr_peak_down10).toInt(), 1, 50);
     g_AppSettings.decode_xfer_codec = settings.value("Decode/xfer_codec", g_AppSettings.decode_xfer_codec).toString();
     g_AppSettings.decode_xfer_delta = settings.value("Decode/xfer_delta", g_AppSettings.decode_xfer_delta).toBool();
@@ -190,6 +195,9 @@ void logfile_control::save_inifile(){
     settings.setValue("Info/hdr_mode", g_AppSettings.hdr_display_mode);
     settings.setValue("Info/hdr_peak_scene", g_AppSettings.hdr_peak_scene);
     settings.setValue("Info/hdr_peak_down10", g_AppSettings.hdr_peak_down10);
+    settings.setValue("Info/hdr_max_manual", g_AppSettings.hdr_max_manual);
+    settings.setValue("Info/hdr_max_nit", g_AppSettings.hdr_max_nit);
+    settings.setValue("Info/screen_gamma10", g_AppSettings.screen_gamma10);
     settings.setValue("Decode/xfer_codec", g_AppSettings.decode_xfer_codec);
     settings.setValue("Decode/xfer_delta", g_AppSettings.decode_xfer_delta);
     settings.setValue("Decode/seq_fps", g_AppSettings.seq_fps);

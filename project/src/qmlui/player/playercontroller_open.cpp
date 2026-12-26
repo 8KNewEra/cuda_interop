@@ -75,6 +75,7 @@ void PlayerController::openFile(const QUrl& url)
 
 bool PlayerController::openPath(const QString& filePath, OpenAs as)
 {
+    const bool sameFile = std::exchange(keepSourceKind_, false);
     const ImageSequence group = ImageSequence::detect(filePath);
     const bool asSequence = group.valid() && as != OpenAs::Still
         && (as == OpenAs::Sequence || (!group.sparse() && !ImageSequence::isScreenshotName(filePath) && !stillSeqs_.contains(group.key())));
@@ -89,6 +90,10 @@ bool PlayerController::openPath(const QString& filePath, OpenAs as)
         return false;
     }
     qDebug() << "Open file:" << filePath;
+    if (!sameFile && g_AppSettings.source_kind != SOURCE_AUTO) {   // 素材の種類は開いたファイルだけのもの
+        g_AppSettings.source_kind = SOURCE_AUTO;
+        emit hdrChanged();
+    }
     openNs_ = mono_now_ns();
     g_AppSettings.decode_path = filePath;
     group_ = group.valid() ? group : ImageSequence();

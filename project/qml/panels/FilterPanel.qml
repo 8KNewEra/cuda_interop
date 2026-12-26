@@ -137,8 +137,7 @@ Rectangle {
                       ? "映像に適用され、画像保存・エンコードにも反映されます。上から順に処理します。"
                       : root.tab === "view"
                       ? "表示のみに適用されます。画像保存・エンコードには反映されません。"
-                      : !player.hdrSource ? "開いている素材を画面にどう出すかの設定です。"
-                      : "画面への出し方です。「明るさの基準」は SDR での保存・エンコードにも効きます。HDR のままのエンコードは変わりません。"
+                      : "開いている素材を画面にどう出すかの設定です。"   // 1行のまま（素材の種類を切り替えてもボタンが動かない）
                 color: root.tab !== "view" ? Theme.muted2 : Theme.accent
                 font.family: Theme.font; font.pixelSize: 11
                 lineHeight: 1.25

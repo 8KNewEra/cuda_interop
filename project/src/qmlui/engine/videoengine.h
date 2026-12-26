@@ -123,6 +123,10 @@ public:
         bool  operator==(const HdrOut& o) const { return whiteNit == o.whiteNit && maxNit == o.maxNit; }
     };
     void    setHdrOut(const HdrOut& out);
+    // 画面のガンマ（AppSettings::screen_gamma10。SDR で出すときの見え方だけ）。設定かモニターの HDR の状態が変わったら呼ぶ
+    void    updateScreenGamma(bool monitorHdr);
+    // 素材の種類を変えた（decode_thread::apply_source_kind の後）: 次のコマから。止まっていれば今のコマを変換からやり直す（rerender）
+    void    sourceKindChanged() { sourceDirty_ = true; }
     HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : HdrOut(); }   // 今の素材の出し方（SDR 素材なら off）
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
     //   pickResult は最後に拾えた値 {frame, x, y, r, g, b, r0, g0, b0}
@@ -257,6 +261,7 @@ protected:
 signals:
     void initialized();
     void frameReady();                // 新しい表示フレームができた
+    void hdrSourceChanged();          // HDR 素材として処理するかが変わった（hdrSource。受け手は Queued）
     // 新しいコマが画面に入った（UI の通知を出す合図）。missCls = 取りこぼしの分類（classifyMiss）、
     //   swapMaxMs = 描画〜画面に入るまでの最長、guiLagMs = 画面に入った知らせが GUI スレッドに届くまでの最長
     void framePresented(qint64 presentNs, int missCls, double swapMaxMs, double guiLagMs);
@@ -340,6 +345,15 @@ private:
     ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
     ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
     HdrOut hdrOut_;                       // setHdrOut の値
+    struct ScreenGamma {
+        float power = 0;   // 0 = そのまま
+        bool  srgb = false;
+        bool  operator==(const ScreenGamma& o) const { return power == o.power && srgb == o.srgb; }
+    };
+    ScreenGamma screenGamma() const;
+    ScreenGamma renderedGamma_;           // 最後に描いたコマが使ったもの
+    bool   monitorHdr_ = false;           // 窓があるモニターの HDR がオン（updateScreenGamma）
+    bool   sourceDirty_ = false;          // 素材の種類を変えて、まだ変換していない
     HdrOut renderedHdrOut_;               // 最後に描いたコマが使ったもの（描き直しが要るか）
     int    turn_ = 0;                     // 向き（setTurn。次のファイルを開くとき PlayerController が入れ直す）
     QSize  displayCap_;                   // 組のテクスチャの大きさ（窓がある画面 × 余白。頼まれた大きさが超えたら広げる）

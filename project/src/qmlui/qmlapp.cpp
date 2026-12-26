@@ -143,7 +143,10 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     host.setCloseGuard([&player] { return player.allowWindowClose(); });
     QObject::connect(&player, &PlayerController::quitRequested, &host, [&host] { host.close(); }, Qt::QueuedConnection);
     // HDR 素材の表示モード → host、モニターの HDR の状態 → 画面
-    auto applyHdrMode = [&host, &player] { host.setHdrMode(player.hdrMode()); };
+    auto applyHdrMode = [&host, &player] {
+        host.setHdrMaxNit(player.hdrMaxManual() ? player.hdrMaxSet() : 0);
+        host.setHdrMode(player.hdrMode());
+    };
     auto applyHdrState = [&host, &player] { player.setHdrMonitor(host.hdrState().hdrOn, qRound(host.hdrState().maxNit)); };
     QObject::connect(&player, &PlayerController::hdrChanged, &host, applyHdrMode);
     QObject::connect(&host, &PresentHost::hdrStateChanged, &player, applyHdrState);

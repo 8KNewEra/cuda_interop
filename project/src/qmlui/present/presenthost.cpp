@@ -368,6 +368,13 @@ void PresentHost::setHdrMode(int mode)
     updateHdrOut();
 }
 
+void PresentHost::setHdrMaxNit(int nit)
+{
+    if (nit == hdrMaxNit_) return;
+    hdrMaxNit_ = nit;
+    updateHdrOut();
+}
+
 void PresentHost::pollHdrDisplay(bool force)
 {
     if (!handle() || !hdrDisplay_.poll(reinterpret_cast<void*>(winId()), force)) return;
@@ -386,7 +393,7 @@ void PresentHost::updateHdrOut()
     VideoEngine::HdrOut out;
     if (hdrMode_ != HDR_SHOW_SDR && s.hdrOn && !hdrFailed_) {
         out.whiteNit = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit;
-        if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = s.maxNit > 0 ? s.maxNit : kDefaultMaxNit;
+        if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = hdrMaxNit_ > 0 ? float(hdrMaxNit_) : s.maxNit > 0 ? s.maxNit : kDefaultMaxNit;
     }
     if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(out);
 }

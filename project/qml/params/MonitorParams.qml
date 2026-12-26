@@ -3,11 +3,13 @@ import QtQuick.Layouts
 import ".."
 
 // 「モニター」タブの中身: 開いている素材を画面にどう出すか（FilterPanel。docs/RENDER_CORE.md 1.5・1.6）
-//   HDR 素材（PQ / HLG）のときだけ項目を出す。SDR 素材は今は設定が無いので、どう出しているかだけを書く
+//   並び: 素材の種類（いつも）、表示・モニターの最大・明るさの基準（HDR 素材）、画面のガンマ（SDR で出しているとき）
 //   動かすとすぐ映像に効く。表示の切り替えは D キーでもできる（MainView）
 ColumnLayout {
     id: root
     spacing: 14
+    readonly property int maxNit: player.hdrMaxManual ? player.hdrMaxSet : player.hdrMaxNit
+    readonly property bool hdrOut: player.hdrSource && player.hdrMonitor && player.hdrMode !== 0   // HDR で出している
 
     component Note: Text {
         Layout.fillWidth: true
@@ -17,13 +19,33 @@ ColumnLayout {
     }
     component Head: Text { color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
 
+    // ---- 素材の種類（いつも。選ぶと下の項目が入れ替わるので、ボタンが動かないよう一番上に置く）----
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 6
+        Head { text: "素材の種類" }
+        Segmented {
+            Layout.fillWidth: true
+            enabled: player.sourceHighBit
+            options: [{ text: "自動", value: 0 }, { text: "SDR", value: 1 }, { text: "PQ", value: 2 }, { text: "HLG", value: 3 }]
+            value: player.sourceKind
+            onPicked: (v) => player.sourceKind = v
+        }
+        Note {
+            text: !player.sourceHighBit ? "8bit の素材なので選べません（HDR は 10bit 以上）。"
+                : player.sourceKind === 0 ? "ファイルに書いてあるとおり（" + player.sourceTag + "）に読みます。色が灰色っぽい・明るすぎるときは、書いてある種類が違うかもしれません。"
+                : "ファイルの記載（" + player.sourceTag + "）を使わず、選んだ種類として読みます。保存・エンコードにも効きます。別のファイルを開くと自動に戻ります。"
+            color: player.sourceKind !== 0 ? Theme.warn : Theme.muted2
+        }
+    }
+
     // ---- SDR 素材 ----
     Note {
         visible: !player.hdrSource
         font.pixelSize: 12
         color: player.wideSdr !== "" ? Theme.warn : Theme.muted2
         text: player.wideSdr !== "" ? "この動画は色の範囲が広い SDR（" + player.wideSdr + "）です。画面では普通の色（BT.709）として出すので、色が少し薄く見えます。"
-                                    : "SDR の動画・画像です。そのままの色で出しています。設定する項目はありません。"
+                                    : "SDR の動画・画像です。そのままの色で出しています。"
     }
 
     // ---- HDR 素材 ----
@@ -33,7 +55,7 @@ ColumnLayout {
         spacing: 6
         Head { text: "表示（D キーで切り替え）" }
         Repeater {
-            model: [{ v: 2, t: "モニターに合わせる", d: "明るい所だけをなだらかに縮めて、モニターの最大" + (player.hdrMaxNit > 0 ? "（" + player.hdrMaxNit + " nit）" : "") + "に収める" },
+            model: [{ v: 2, t: "モニターに合わせる", d: "明るい所だけをなだらかに縮めて、モニターの最大" + (root.maxNit > 0 ? "（" + root.maxNit + " nit）" : "") + "に収める" },
                     { v: 1, t: "そのまま",           d: "素材の明るさのまま出す。モニターの最大を超える所は白くつぶれる" },
                     { v: 0, t: "SDR で表示",         d: "明るい所を縮めて、普通の画面の明るさに収める" }]
             delegate: Rectangle {
@@ -65,6 +87,34 @@ ColumnLayout {
     }
 
     ColumnLayout {
+        visible: root.hdrOut && player.hdrMode === 2
+        Layout.fillWidth: true
+        spacing: 6
+        Head { text: "モニターの最大の明るさ" }
+        Segmented {
+            Layout.fillWidth: true
+            options: [{ text: "自動" + (player.hdrMaxNit > 0 ? "（" + player.hdrMaxNit + " nit）" : ""), value: false }, { text: "手動", value: true }]
+            value: player.hdrMaxManual
+            onPicked: (v) => player.hdrMaxManual = v
+        }
+        MiniSlider {
+            visible: player.hdrMaxManual
+            Layout.fillWidth: true
+            labelWidth: 40
+            fieldWidth: 78
+            label: "最大"
+            unit: "nit"
+            from: 100; to: 4000; defaultValue: player.hdrMaxNit > 0 ? player.hdrMaxNit : 1000
+            value: player.hdrMaxSet
+            onMoved: (v) => player.hdrMaxSet = v
+        }
+        Note {
+            text: player.hdrMaxManual ? "モニターの説明書の値などに合わせます。ダブルクリックで Windows の値に戻ります。"
+                                      : "Windows が伝える値を使います。明るい所がつぶれる・暗すぎるときは、手動で合わせます。"
+        }
+    }
+
+    ColumnLayout {
         visible: player.hdrSource
         Layout.fillWidth: true
         spacing: 6
@@ -76,8 +126,9 @@ ColumnLayout {
             onPicked: (v) => player.hdrPeakScene = v
         }
         Note {
-            text: player.hdrPeakScene ? "今の場面の最大の明るさを測り、それに合わせて縮めます。暗い場面が必要以上に抑えられません。"
-                                      : "動画に書かれた最大の明るさで、いつも同じように縮めます。場面で明るさの出方が変わりません。"
+            text: (player.hdrPeakScene ? "今の場面の最大の明るさを測り、それに合わせて縮めます。暗い場面が必要以上に抑えられません。"
+                                      : "動画に書かれた最大の明るさで、いつも同じように縮めます。場面で明るさの出方が変わりません。")
+                  + "SDR での保存・エンコードにも効きます（HDR のままのエンコードは変わりません）。"
         }
         Note {
             text: "動画全体 " + player.hdrMovieNit + " nit" + (player.hdrSceneNit > 203 ? "　·　今の場面 " + player.hdrSceneNit + " nit"
@@ -104,6 +155,26 @@ ColumnLayout {
         Note {
             visible: player.hdrMode === 1 && player.hdrMonitor
             text: "「そのまま」では画面を縮めないので、この設定は SDR での保存・書き出しなどにだけ効きます。"
+        }
+    }
+
+    // ---- SDR で出しているとき ----
+    ColumnLayout {
+        visible: !root.hdrOut
+        Layout.fillWidth: true
+        spacing: 6
+        Head { text: "画面のガンマ" }
+        Segmented {
+            Layout.fillWidth: true
+            options: [{ text: "そのまま", value: 0 }, { text: "2.2", value: 22 }, { text: "2.4", value: 24 }]
+            value: player.screenGamma
+            onPicked: (v) => player.screenGamma = v
+        }
+        Note {
+            text: (player.screenGamma === 0 ? "変えずに出します。"
+                 : player.screenGamma === 22 ? (player.hdrMonitor ? "普通の SDR モニターの見え方に合わせます。Windows の HDR で浮いて見える暗い所が締まります。"
+                                                                  : "普通の SDR モニターの見え方です。このモニターでは「そのまま」と同じです。")
+                 : "暗い部屋で見る映像の基準です。中間の明るさが少し暗くなります。") + "画面だけに効き、保存・エンコードには入りません。"
         }
     }
 }

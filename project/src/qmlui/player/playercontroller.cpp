@@ -145,6 +145,8 @@ bool PlayerController::initialize()
     connect(engine_, &VideoEngine::vblankDrawIssued, this, [this] { if (plannedGen_ > 0) tryPresent(); }, Qt::QueuedConnection);
     // この拍の描画を積んだ後（upload の後）: UI の定期更新を出す（onDrawIssuedUi）
     connect(engine_, &VideoEngine::drawIssued, this, &PlayerController::onDrawIssuedUi, Qt::QueuedConnection);
+    // HDR 素材かどうかが変わった（開いた・素材の種類を変えた）
+    connect(engine_, &VideoEngine::hdrSourceChanged, this, [this] { emit stateChanged(); emit filterChanged(); emit infoChanged(); }, Qt::QueuedConnection);
     connect(engine_, &VideoEngine::pickUpdated,      this, &PlayerController::pickChanged);
 
     // フィルタ係数。変わったら次の描画でシェーダへ送る（一時停止中も同じフレームを描き直す）

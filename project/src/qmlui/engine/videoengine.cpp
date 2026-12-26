@@ -339,6 +339,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
             RENDER_LOG << "[VideoEngine] 処理経路:" << (want16 ? "10bit（RGBA16）" : "8bit（RGBA8）");
         if (wantHdr != hdr_)
             RENDER_LOG << "[VideoEngine] HDR 素材:" << (wantHdr ? "RGBA16F で処理する" : "いいえ");
+        const bool hdrChanged = wantHdr != hdr_;
         if (wantHdr != hdr_) filter_change_flag = true;   // トーンカーブは SDR 用と HDR 用で別
         rgba16_ = want16;
         hdr_ = wantHdr;
@@ -347,9 +348,11 @@ void VideoEngine::upload(const VideoFrame& Frame)
         initFrameStore(want_w, want_h);
         frame_valid_ = false;
         ringDecided_ = false;
+        if (hdrChanged) emit hdrSourceChanged();   // 受け手は Queued
         // 作り直した画像にこのコマをそのまま書いて描く（捨てると一時停止中に画面が空になる）
     }
     if (!frames_.valid()) return;   // 確保できなかった（理由は FrameStore が出す）
+    if (std::exchange(sourceDirty_, false)) peakFrame_ = -1;   // 同じコマでも、明るさを測り直す
 
     // 組の数はファイルを開いて最初のコマで決める（デコーダの枠などを確保した後の空きメモリで。videoengine_ring.cpp）
     if (!ringDecided_) {
@@ -1015,6 +1018,13 @@ void VideoEngine::rerender(const VideoFrame& Frame)
         upload(Frame);
         return;
     }
+    // 素材の種類（SDR / PQ / HLG）を変えた: 変換からやり直す
+    if (sourceDirty_ && encode_state == STATE_NOT_ENCODE) {
+        keepAllInput_ = true;
+        upload(Frame);
+        keepAllInput_ = false;
+        return;
+    }
     // 補正前を全部は残していないコマ（変換しながら補正した）: 描き直しは、補正前も全部書く形で変換からやり直す
     //   （次からは補正前から描き直せる）。デコーダは止まっている間、同じコマの YUV を残したまま送ってくる（詰めたタイルの解凍前のデータも残っている）
     if (!inValid_ && encode_state == STATE_NOT_ENCODE && (rerenderNeeded(Frame) || wantsInput())) {
@@ -1046,6 +1056,7 @@ void VideoEngine::reset()
     frame_valid_ = false;
     peakFrame_ = -1;
     peakDue_ = false;
+    sourceDirty_ = false;
     hist_valid_  = false;
     frame_serial_++;
     h_hist_stats = HistStats{};           // 前のファイルの統計を持ち越さない

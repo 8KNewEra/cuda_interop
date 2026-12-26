@@ -504,12 +504,12 @@ void decode_thread::set_color_info(const AVCodecParameters* par, int fullW, int 
     const bool full = par->color_range == AVCOL_RANGE_JPEG || yuvj
                    || (stillImage && par->color_range == AVCOL_RANGE_UNSPECIFIED);
 
-    VideoInfo.yuv_matrix     = m;
+    VideoInfo.tag_matrix         = m;
+    VideoInfo.tag_matrix_guessed = guessed;
     VideoInfo.yuv_full_range = full;
-    VideoInfo.color_guessed  = guessed;
 
     set_hdr_info(par);
-    qDebug().noquote() << "[decode] 色:" << yuvMatrixName(m) << (guessed ? "(推定)" : "")
+    qDebug().noquote() << "[decode] 色:" << yuvMatrixName(VideoInfo.yuv_matrix) << (VideoInfo.color_guessed ? "(推定)" : "")
                        << (full ? "full" : "limited") << QString("%1x%2").arg(fullW).arg(fullH);
 }
 
@@ -535,44 +535,57 @@ static hdrlight::Light container_light(const AVCodecParameters* par)
     return l;
 }
 
-// HDR（PQ / HLG）か・原色・最大の明るさ（docs/PLAN_HDR.md 2）
+// HDR（PQ / HLG）か・原色・最大の明るさ（docs/PLAN_HDR.md 2）。書いてあるとおりに控え、素材の種類（設定）を当てて使う値を作る
 //   最大の明るさは MaxCLL → 作ったモニターの最大 → 1000 nit の順。どちらも、入れ物に書いてあるものを先に、無ければ映像の中のもの（read_hdr_light）を使う
 void decode_thread::set_hdr_info(const AVCodecParameters* par)
 {
     VideoInfo.color_primaries = par->color_primaries;
-    VideoInfo.hdr_trc      = par->color_trc == AVCOL_TRC_SMPTE2084 ? HDR_TRC_PQ : par->color_trc == AVCOL_TRC_ARIB_STD_B67 ? HDR_TRC_HLG : HDR_TRC_NONE;
-    VideoInfo.hdr_prim     = HDR_PRIM_BT2020;
-    VideoInfo.hdr_peak_nit = kHdrDefaultPeakNit;
-    VideoInfo.hdr_light    = {};
-    if (VideoInfo.hdr_trc == HDR_TRC_NONE) return;
+    VideoInfo.tag_trc = par->color_trc == AVCOL_TRC_SMPTE2084 ? HDR_TRC_PQ : par->color_trc == AVCOL_TRC_ARIB_STD_B67 ? HDR_TRC_HLG : HDR_TRC_NONE;
+
+    // 明るさの情報は PQ でなくても控える（後から PQ として読むことがある）
+    const hdrlight::Light box = container_light(par), &in = stream_light_;
+    hdrlight::Light l = box.masteringMax > 0 ? box : in;   // 作ったモニター
+    const bool boxCll = box.maxCll > 0;
+    l.maxCll  = boxCll ? box.maxCll  : in.maxCll;
+    l.maxFall = boxCll ? box.maxFall : in.maxFall;
+    VideoInfo.tag_light = l;
+    double nit = 0;
+    QString from = "情報なし";
+    if (l.maxCll > 0)            { nit = l.maxCll;       from = boxCll ? "入れ物の MaxCLL" : "映像の中の MaxCLL"; }
+    else if (l.masteringMax > 0) { nit = l.masteringMax; from = box.masteringMax > 0 ? "入れ物の作ったモニターの最大" : "映像の中の作ったモニターの最大"; }
+    VideoInfo.tag_peak_nit = nit > 0 ? float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit))) : kHdrDefaultPeakNit;
+    if (VideoInfo.tag_trc == HDR_TRC_PQ)
+        qInfo().noquote() << QString("[decode] 素材の最大の明るさ: %1 nit（%2）").arg(VideoInfo.tag_peak_nit, 0, 'f', 0).arg(from);
+    apply_source_kind(g_AppSettings.source_kind);
+}
+
+// 素材の種類（SourceKind）を当てて、変換・表示・書き出しが使う値を作る。開くときと、再生中に選び直したとき（GUI スレッド）
+//   印が HDR でないものを PQ / HLG として読むときは、印そのものが当てにならないので、行列は BT.2020、原色は P3 と書いてなければ BT.2020 とみなす
+void decode_thread::apply_source_kind(int kind)
+{
+    DecodeInfo& v = DecodeInfoManager::getInstance().getSettingsNonConst();
+    v.hdr_trc = kind == SOURCE_SDR ? HDR_TRC_NONE : kind == SOURCE_PQ ? HDR_TRC_PQ : kind == SOURCE_HLG ? HDR_TRC_HLG : v.tag_trc;
+    const bool forced = v.hdr_trc != HDR_TRC_NONE && v.tag_trc == HDR_TRC_NONE;
+    v.yuv_matrix    = forced ? int(YUVMAT_BT2020) : v.tag_matrix;
+    v.color_guessed = !forced && v.tag_matrix_guessed;
+    v.hdr_prim     = HDR_PRIM_BT2020;
+    v.hdr_peak_nit = v.hdr_trc == HDR_TRC_PQ ? v.tag_peak_nit : kHdrDefaultPeakNit;
+    v.hdr_light    = v.hdr_trc == HDR_TRC_PQ ? v.tag_light : hdrlight::Light{};
+    if (v.hdr_trc == HDR_TRC_NONE) return;
 
     QString prim = "BT.2020";
-    switch (par->color_primaries) {
+    switch (v.color_primaries) {
     case AVCOL_PRI_BT2020:      break;
     case AVCOL_PRI_UNSPECIFIED: prim = "BT.2020（推定）"; break;
-    case AVCOL_PRI_BT709:       VideoInfo.hdr_prim = HDR_PRIM_BT709; prim = "BT.709"; break;
+    case AVCOL_PRI_BT709:
+        if (forced) { prim = "BT.2020（推定）"; break; }
+        v.hdr_prim = HDR_PRIM_BT709; prim = "BT.709"; break;
     case AVCOL_PRI_SMPTE432:
-    case AVCOL_PRI_SMPTE431:    VideoInfo.hdr_prim = HDR_PRIM_P3; prim = "P3"; break;   // 431（劇場の白）も D65 として扱う（近似）
-    default: prim = QString("BT.2020 として扱う（%1）").arg(av_color_primaries_name(par->color_primaries)); break;
+    case AVCOL_PRI_SMPTE431:    v.hdr_prim = HDR_PRIM_P3; prim = "P3"; break;   // 431（劇場の白）も D65 として扱う（近似）
+    default: prim = QString("BT.2020 として扱う（%1）").arg(av_color_primaries_name(AVColorPrimaries(v.color_primaries))); break;
     }
-
-    QString from = "HLG の基準";
-    if (VideoInfo.hdr_trc == HDR_TRC_PQ) {
-        const hdrlight::Light box = container_light(par), &in = stream_light_;
-        hdrlight::Light l = box.masteringMax > 0 ? box : in;   // 作ったモニター
-        const bool boxCll = box.maxCll > 0;
-        l.maxCll  = boxCll ? box.maxCll  : in.maxCll;
-        l.maxFall = boxCll ? box.maxFall : in.maxFall;
-        VideoInfo.hdr_light = l;
-
-        double nit = 0;
-        if (l.maxCll > 0)            { nit = l.maxCll;       from = boxCll ? "入れ物の MaxCLL" : "映像の中の MaxCLL"; }
-        else if (l.masteringMax > 0) { nit = l.masteringMax; from = box.masteringMax > 0 ? "入れ物の作ったモニターの最大" : "映像の中の作ったモニターの最大"; }
-        else                         from = "情報なし";
-        if (nit > 0) VideoInfo.hdr_peak_nit = float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit)));
-    }
-    qInfo().noquote() << QString("[decode] HDR 素材: %1、原色 %2、最大 %3 nit（%4）").arg(VideoInfo.hdr_trc == HDR_TRC_PQ ? "PQ" : "HLG", prim)
-                             .arg(VideoInfo.hdr_peak_nit, 0, 'f', 0).arg(from);
+    qInfo().noquote() << QString("[decode] HDR 素材: %1%2、原色 %3、最大 %4 nit").arg(v.hdr_trc == HDR_TRC_PQ ? "PQ" : "HLG", kind == SOURCE_AUTO ? "" : "（手動）", prim)
+                             .arg(v.hdr_peak_nit, 0, 'f', 0);
 }
 
 // ==============================================================

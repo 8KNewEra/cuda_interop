@@ -31,6 +31,11 @@
 - `bool rgba16_` は HDR 素材でも true（1 画素 8 バイトの 10bit 経路）。画素の読み方が違う所は `hdr_` で分ける。
 - 圧縮（`hdrFit`）: BT.2390 の EETF を RGB の最大値にかけ、3 色に同じ倍率（色相を保つ）。縮める先は、SDR なら 203 nit、
   「モニターに合わせる」ならモニターの最大。その後 BT.709 の色へ直す（SDR でははみ出しを切り、HDR では負の値のまま残す）。
+- **素材の種類を手で選ぶ**（`SourceKind`。「モニター」タブ）: 自動 / SDR / PQ / HLG。印が無い・間違っている動画用で、今のファイルだけ（別のファイルを開くと自動に戻る。
+  デコード設定などで同じファイルを開き直したときは残す）。8bit の素材では選べない。
+  - 開くときに書いてあったままの値を `DecodeInfo::tag_*` に控え、`decode_thread::apply_source_kind` が変換・表示・書き出しの使う値を作る。
+    変換のカーネルは毎コマその値を見るので、開き直さずに切り替わる（止まっていれば `VideoEngine::rerender` が変換からやり直す）。
+  - 印が HDR でないものを PQ / HLG として読むときは、行列は BT.2020、原色は P3 と書いてなければ BT.2020 とみなす。
 - 圧縮の基準は、既定では毎コマ測った最大（`RENDER_CORE.md` 1.6）。「動画全体」にすると次の値。
 - 素材の最大の明るさ: MaxCLL → 作ったモニターの最大 → 1000 nit の順。どちらも入れ物（mp4 / mkv）のものを先に、無ければ映像の中のもの
   （HEVC / H.264 の SEI、AV1 の metadata OBU）を使う。`*_cuvid` はこの情報をコマに付けないので、開くときに最初の映像のパケットから
@@ -44,7 +49,7 @@
 | `cuda_kernels/hdr_color.h` | 色の式（リニア化・圧縮・SDR / HDR の値） |
 | `cuda_kernels/hdr_grade.h`・`proc_hdr.cu`、`ProcParams::hdrGrade` | 補正の式とカーネル |
 | `cuda_kernels/hdr_sdr.cu`、`histogram_10bit.cu`、`decode_10bit.cu`・`decode_cpu.cu`・`display_view.cu` の `*_rgba16f_*` | 上の図のカーネル |
-| `src/videoprocess/common/hdr_light.h`、`decode_thread::set_hdr_info` | 素材が HDR か・原色・明るさの情報 |
+| `src/videoprocess/common/hdr_light.h`、`decode_thread::set_hdr_info`・`apply_source_kind` | 素材が HDR か・原色・明るさの情報 |
 | `src/videoprocess/encode/save_encode.cpp`（`set_color_tags`・`copy_light_info`） | 書き出す動画の印と明るさの情報 |
 | `src/qmlui/engine/videoengine*`（`wantsHdr`・`ensureSdr`・`setHdrOut`） | どの道を通すか・出し方 |
 | `src/qmlui/present/`（`dxgiswapchain`・`hdrdisplay`・`presenthost`） | モニターへの出力（`RENDER_CORE.md` 1.5） |
@@ -95,9 +100,8 @@
 
 | 候補 | 要る場面 | 手間 |
 |---|---|---|
-| PQ / HLG として開く（手動の切り替え） | 印が落ちたファイル | 小 |
 | Dolby Vision プロファイル 5 を見分けて知らせる | 崩れた色を黙って出さない | 小 |
-| UI の白・モニターの最大を手で決める | Windows の値が合わないモニター | 小 |
+| UI の白を手で決める | Windows の値が合わないモニター | 小 |
 | 「そのまま」のときだけパネルを濃くする | 明るい映像の上の文字 | 小 |
 | P3 などの SDR 素材を画面で正しい色に | スマートフォンの写真・動画 | 中 |
 | 段階 5（EXR など） | CG・HDR 画像 | 中 |

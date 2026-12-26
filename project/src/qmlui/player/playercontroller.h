@@ -114,6 +114,12 @@ class PlayerController : public QObject
     Q_PROPERTY(int  hdrMode     READ hdrMode     WRITE setHdrMode NOTIFY hdrChanged)   // HdrDisplayMode
     Q_PROPERTY(bool hdrMonitor  READ hdrMonitor  NOTIFY hdrChanged)
     Q_PROPERTY(int  hdrMaxNit   READ hdrMaxNit   NOTIFY hdrChanged)
+    Q_PROPERTY(bool hdrMaxManual READ hdrMaxManual WRITE setHdrMaxManual NOTIFY hdrChanged)   // 「モニターに合わせる」の最大を手で決める
+    Q_PROPERTY(int  hdrMaxSet    READ hdrMaxSet    WRITE setHdrMaxSet    NOTIFY hdrChanged)   //   その値（nit。100..4000）
+    Q_PROPERTY(int  screenGamma  READ screenGamma  WRITE setScreenGamma  NOTIFY hdrChanged)   // 画面のガンマ: 0 そのまま / 22 / 24
+    Q_PROPERTY(int  sourceKind   READ sourceKind   WRITE setSourceKind   NOTIFY hdrChanged)   // 素材の種類（SourceKind。今のファイルだけ）
+    Q_PROPERTY(QString sourceTag READ sourceTag    NOTIFY stateChanged)                       // 素材に書いてある種類（"SDR"・"PQ"・"HLG"）
+    Q_PROPERTY(bool sourceHighBit READ sourceHighBit NOTIFY stateChanged)                     // 9bit 以上（PQ / HLG として読める）
     Q_PROPERTY(bool hdrPeakScene READ hdrPeakScene WRITE setHdrPeakScene NOTIFY hdrChanged)   // 圧縮の基準: 場面ごと（false = 動画全体）
     Q_PROPERTY(int  hdrPeakDown10 READ hdrPeakDown10 WRITE setHdrPeakDown10 NOTIFY hdrChanged)   // 場面が暗くなるときに追いかける時間（0.1 秒単位）
     Q_PROPERTY(int  hdrSceneNit  READ hdrSceneNit  NOTIFY hdrSceneChanged)   // 今の場面の最大の明るさ（0 = 測っていない）
@@ -222,6 +228,16 @@ public:
     void setHdrMode(int mode);
     bool hdrMonitor() const { return hdrMonitor_; }
     int  hdrMaxNit() const { return hdrMaxNit_; }
+    bool hdrMaxManual() const { return g_AppSettings.hdr_max_manual; }
+    void setHdrMaxManual(bool on);
+    int  hdrMaxSet() const { return g_AppSettings.hdr_max_nit; }
+    void setHdrMaxSet(int nit);
+    int  screenGamma() const { return g_AppSettings.screen_gamma10; }
+    void setScreenGamma(int v);
+    int  sourceKind() const { return g_AppSettings.source_kind; }
+    void setSourceKind(int kind);
+    QString sourceTag() const;
+    bool sourceHighBit() const;
     bool hdrPeakScene() const { return g_AppSettings.hdr_peak_scene; }
     void setHdrPeakScene(bool on);
     int  hdrPeakDown10() const { return g_AppSettings.hdr_peak_down10; }
@@ -563,6 +579,7 @@ private:
     DecodeSettings* decodeSettings_ = nullptr;     // デコード設定（マルチ GPU デコード）
     // デコード設定を反映するために開き直したとき、開き終わったらこのフレームへ戻す（-1 = なし）
     int reopen_frame_ = -1;
+    bool keepSourceKind_ = false;   // 次の openPath は同じファイルの開き直し（素材の種類を自動に戻さない）
     void reopenForDecodeSettings();
 
     decode_thread* decodestream = nullptr;

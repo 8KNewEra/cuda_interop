@@ -62,6 +62,9 @@ enum HdrDisplayMode {
     HDR_SHOW_FIT  = 2,   // モニターに合わせる
 };
 
+// 素材の種類（AppSettings::source_kind）。素材に書いてある印を使わず、選んだものとして読む
+enum SourceKind { SOURCE_AUTO = 0, SOURCE_SDR = 1, SOURCE_PQ = 2, SOURCE_HLG = 3 };
+
 struct AppSettings
 {
     // Path
@@ -73,6 +76,10 @@ struct AppSettings
     int  hdr_display_mode = HDR_SHOW_FIT;   // HdrDisplayMode
     bool hdr_peak_scene = true;         // HDR を圧縮する基準: true = 場面ごとに測る、false = 動画全体の最大（docs/RENDER_CORE.md 1.6）
     int  hdr_peak_down10 = 5;           //   場面が暗くなるときに追いかける時間（0.1 秒単位。1..50）
+    bool hdr_max_manual = false;        // 「モニターに合わせる」の最大の明るさ: false = Windows の値、true = hdr_max_nit
+    int  hdr_max_nit = 0;               //   手で決めた値（100..4000。0 = まだ決めていない）
+    int  screen_gamma10 = 0;            // 画面のガンマ（SDR で出すとき）: 0 = そのまま、22、24（docs/RENDER_CORE.md 1.7）
+    int  source_kind = SOURCE_AUTO;     // SourceKind。今のファイルだけ（ini に入れない。次のファイルで自動に戻す）
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";
@@ -381,6 +388,12 @@ struct DecodeInfo {
     hdrlight::Light hdr_light;          // PQ 素材に書いてあった明るさの情報（HDR のまま書き出すときに引き継ぐ。無ければ 0）
     // 原色の印（AVColorPrimaries。2 = 書いていない）。SDR の書き出しに同じ印を付ける（表示の色の変換はしない）
     int   color_primaries = 2;
+    // 素材に書いてあったまま（素材の種類を変えても残す。decode_thread::apply_source_kind が上の値を作る）
+    int   tag_trc = 0;                  // HdrTrc
+    int   tag_matrix = 0;               // YuvMatrixId（無ければ推定）
+    bool  tag_matrix_guessed = false;
+    float tag_peak_nit = 1000.0f;       // PQ として読むときの最大
+    hdrlight::Light tag_light;
     QString decode_mode="";
     // 色でない EXR のレイヤー（深度・法線など）: 画面の黒と白にした値（同じ = 使っていない。seqdecode が最初のコマで決める）
     double layer_lo = 0, layer_hi = 0;

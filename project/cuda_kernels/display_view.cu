@@ -306,6 +306,11 @@ __device__ void viewBody(const ViewArgs& a)
         }
     }
 
+    // 5) 画面のガンマ（見え方だけ。ゼブラなどの判定はかける前の値）
+    if (a.outGamma > 0.0f) {
+        c = { powf(clamp01(c.r), a.outGamma), powf(clamp01(c.g), a.outGamma), powf(clamp01(c.b), a.outGamma) };
+        if (a.outSrgb) c = { hdrSrgbCurve(c.r), hdrSrgbCurve(c.g), hdrSrgbCurve(c.b) };
+    }
     put<P>(a, ox, oy, c.r, c.g, c.b);
 }
 

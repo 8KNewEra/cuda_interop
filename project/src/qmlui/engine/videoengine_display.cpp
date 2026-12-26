@@ -93,6 +93,26 @@ void VideoEngine::setScreenPx(const QSize& px)
     if (ringDecided_) ringSize_ = decideRingSize(DisplayTexture::bytes(displayCap_), made);
 }
 
+// 画面のガンマ（docs/RENDER_CORE.md 1.7）。モニターの HDR がオンなら Windows が SDR の窓を sRGB のカーブで読むので、逆のカーブに直して渡す。
+//   オフなら 2.2 のモニターとみなし、差の分だけかける（2.2 なら何もしない）
+VideoEngine::ScreenGamma VideoEngine::screenGamma() const
+{
+    ScreenGamma g;
+    const int v = g_AppSettings.screen_gamma10;
+    if (v <= 0 || hdrOut().on() || (!monitorHdr_ && v == 22)) return g;
+    g.power = monitorHdr_ ? v / 10.0f : v / 22.0f;
+    g.srgb  = monitorHdr_;
+    return g;
+}
+
+void VideoEngine::updateScreenGamma(bool monitorHdr)
+{
+    monitorHdr_ = monitorHdr;
+    if (screenGamma() == renderedGamma_ || redisplayPending_) return;
+    redisplayPending_ = true;
+    QTimer::singleShot(0, this, [this] { redisplay(); });
+}
+
 // 組のテクスチャの大きさ: 窓がある画面（実画素）× 余白の分（kOverscan）。頼まれた大きさがそれを超えたら広げる。
 //   全部の画面の最大にはしない（2026-12-26: 使っていない側の画面が DSR の 12288x6480 で、18432x9720 を頼んで作れなかった）。
 //   余白を足して D3D11 の上限（1 辺 16384）を超える分は切る（余白が減るだけ: renderDisplay）。
@@ -166,6 +186,9 @@ bool VideoEngine::renderDisplay()
         a.hdrOutScale = kHdrWhiteNit / renderedHdrOut_.whiteNit;
         a.hdrOutMax   = renderedHdrOut_.maxNit / kHdrWhiteNit;
     }
+    renderedGamma_ = screenGamma();
+    a.outGamma = renderedGamma_.power;
+    a.outSrgb  = renderedGamma_.srgb ? 1 : 0;
     a.srcW = width_;
     a.srcH = height_;
     a.turn  = turn_;
@@ -237,7 +260,7 @@ void VideoEngine::redisplay()
     redisplayPending_ = false;
     if (!initialize_completed_flag || !frame_valid_ || !frames_.valid() || releasing_) return;
     if (encode_state != STATE_NOT_ENCODE) return;
-    if (view_ == renderedView_ && hdrOut() == renderedHdrOut_) return;   // 最後に描いたコマがもう今の範囲・今の出し方
+    if (view_ == renderedView_ && hdrOut() == renderedHdrOut_ && screenGamma() == renderedGamma_) return;   // 最後に描いたコマがもう今の範囲・今の出し方
     auto retryLater = [this](int ms) {
         if (redisplayPending_) return;
         redisplayPending_ = true;

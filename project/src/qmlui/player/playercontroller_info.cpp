@@ -117,6 +117,10 @@ QVariantMap PlayerController::buildVideoInfo() const
             if (VideoInfo.color_guessed) px += tr("（推定）");
             if (VideoInfo.yuv_full_range) px += " · Full";
         }
+        if (g_AppSettings.source_kind != SOURCE_AUTO) {
+            static const char* const kKind[] = { "", "SDR", "PQ", "HLG" };
+            px += tr("（%1 として読む）").arg(QLatin1String(kKind[std::clamp(g_AppSettings.source_kind, 0, 3)]));
+        }
         if (engine_ && engine_->hdrSource()) {   // HDR 素材: どう出しているか（docs/RENDER_CORE.md 1.5）
             const VideoEngine::HdrOut out = engine_->hdrOut();
             const int peak = qRound(VideoInfo.hdr_peak_nit);

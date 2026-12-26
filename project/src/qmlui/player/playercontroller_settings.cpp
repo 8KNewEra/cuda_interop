@@ -145,6 +145,54 @@ void PlayerController::setHdrPeakScene(bool on)
     emit infoChanged();
 }
 
+// 手で決めた最大（「モニターに合わせる」）。PresentHost が hdrChanged を受けて出し方を決め直す（qmlapp.cpp）
+void PlayerController::setHdrMaxManual(bool on)
+{
+    if (g_AppSettings.hdr_max_manual == on) return;
+    if (on && g_AppSettings.hdr_max_nit <= 0) g_AppSettings.hdr_max_nit = std::clamp(hdrMaxNit_ > 0 ? hdrMaxNit_ : 1000, 100, 4000);   // 最初は今の値から
+    g_AppSettings.hdr_max_manual = on;
+    emit hdrChanged();
+    emit infoChanged();
+}
+
+void PlayerController::setHdrMaxSet(int nit)
+{
+    nit = std::clamp(nit, 100, 4000);
+    if (g_AppSettings.hdr_max_nit == nit) return;
+    g_AppSettings.hdr_max_nit = nit;
+    emit hdrChanged();
+}
+
+void PlayerController::setScreenGamma(int v)
+{
+    if (v != 22 && v != 24) v = 0;
+    if (g_AppSettings.screen_gamma10 == v) return;
+    g_AppSettings.screen_gamma10 = v;
+    if (engine_) engine_->updateScreenGamma(hdrMonitor_);
+    emit hdrChanged();
+}
+
+// 素材の種類: 変換のカーネルが毎コマ見る値を作り直すだけなので、開き直さない
+void PlayerController::setSourceKind(int kind)
+{
+    kind = std::clamp(kind, int(SOURCE_AUTO), int(SOURCE_HLG));
+    if (g_AppSettings.source_kind == kind || !run_decode_thread || opening_ || !controls_enabled_ || encoding()) return;
+    g_AppSettings.source_kind = kind;
+    decode_thread::apply_source_kind(kind);
+    if (engine_) engine_->sourceKindChanged();
+    emit hdrChanged();
+    emit stateChanged();
+    emit infoChanged();
+}
+
+QString PlayerController::sourceTag() const
+{
+    if (!run_decode_thread || opening_) return {};
+    return VideoInfo.tag_trc == HDR_TRC_PQ ? QStringLiteral("PQ") : VideoInfo.tag_trc == HDR_TRC_HLG ? QStringLiteral("HLG") : QStringLiteral("SDR");
+}
+
+bool PlayerController::sourceHighBit() const { return run_decode_thread && !opening_ && engine_ && engine_->highBitDepth(); }
+
 void PlayerController::setHdrPeakDown10(int v)
 {
     v = std::clamp(v, 1, 50);
@@ -179,6 +227,7 @@ void PlayerController::setHdrMonitor(bool on, int maxNit)
     if (on == hdrMonitor_ && maxNit == hdrMaxNit_) return;
     hdrMonitor_ = on;
     hdrMaxNit_ = maxNit;
+    if (engine_) engine_->updateScreenGamma(hdrMonitor_);
     emit hdrChanged();
     emit infoChanged();
 }
@@ -507,6 +556,7 @@ void PlayerController::reopenForDecodeSettings()
     if (refuseOnGpuFault()) return;
     reopen_frame_ = FrameNo;
     turnWanted_ = engine_->turn();
+    keepSourceKind_ = true;
     // 今の開き方のまま（1 枚で開いている連番の画像が、連番に変わらないように）
     openPath(g_AppSettings.decode_path, openSeq_.still() ? OpenAs::Still : openSeq_.valid() ? OpenAs::Sequence : OpenAs::Auto);
 }
