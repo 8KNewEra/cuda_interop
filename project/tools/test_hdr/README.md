@@ -52,7 +52,7 @@ HDR のままの書き出しを確かめるとき:
 `make_hdr.bat --big` で、速さを見る `perf_sdr_16k_2x2` / `perf_pq_16k_2x2` / `perf_sdr_32k_4x4` / `perf_pq_32k_4x4` も作る（NVENC が要る）。
 性能 HUD の Convert と Display を比べる（差が、HDR の変換と圧縮で増えた分。16K の結果は `docs/RENDER_CORE.md` 1.5）。
 
-Dolby Vision の 3 本は、入れ物の設定と色形式だけを本物に合わせたもの。コマごとの情報（RPU）は入っていないので、映像の補正までは試せない。
+Dolby Vision の素材は、入れ物の設定と色形式を本物に合わせて作ったもの。コマごとの補正（RPU）が入っているのは `dv5_rpu` だけ。
 
 ## HDR モニターで見る所
 

@@ -69,6 +69,9 @@ HDR_HD float hlgFromScene(float s)
     return s <= 1.0f / 12.0f ? sqrtf(3.0f * s) : 0.17883277f * logf(12.0f * s - 0.28466892f) + 0.55991073f;
 }
 
+// BT.2020 の輝度の重み
+HDR_HD float hdrLuma2020(HdrRgb c) { return 0.2627f * c.r + 0.6780f * c.g + 0.0593f * c.b; }
+
 // リニアの色の原色を素材のもの → BT.2020 に
 HDR_HD HdrRgb hdrPrimTo2020(HdrRgb c, int prim)
 {
@@ -89,7 +92,7 @@ HDR_HD HdrRgb hdrToLinear(float r, float g, float b, HdrSource src)
     if (src.trc == HDR_TRC_HLG) {
         // OOTF（BT.2100。1000 nit のモニターなので γ = 1.2）
         const HdrRgb s = hdrPrimTo2020({ hlgToScene(r), hlgToScene(g), hlgToScene(b) }, src.prim);
-        const float y = 0.2627f * s.r + 0.6780f * s.g + 0.0593f * s.b;
+        const float y = hdrLuma2020(s);
         const float k = y > 0.0f ? powf(y, 0.2f) * (kHdrDefaultPeakNit / kHdrWhiteNit) : 0.0f;
         return { s.r * k, s.g * k, s.b * k };
     }
@@ -103,7 +106,7 @@ HDR_HD HdrRgb hdrFromLinear(HdrRgb c, int trc)
     if (trc == HDR_TRC_HLG) {
         const float k = kHdrWhiteNit / kHdrDefaultPeakNit;
         const HdrRgb d = { fmaxf(c.r, 0.0f) * k, fmaxf(c.g, 0.0f) * k, fmaxf(c.b, 0.0f) * k };   // 1.0 = 1000 nit
-        const float y = 0.2627f * d.r + 0.6780f * d.g + 0.0593f * d.b;                          // = シーンの輝度の 1.2 乗
+        const float y = hdrLuma2020(d);   // = シーンの輝度の 1.2 乗
         const float s = y > 0.0f ? powf(y, -0.2f / 1.2f) : 0.0f;
         return { hlgFromScene(d.r * s), hlgFromScene(d.g * s), hlgFromScene(d.b * s) };
     }
@@ -172,11 +175,9 @@ HDR_HD HdrRgb gamutTo709(HdrRgb c, int soft)
     return c;
 }
 
-HDR_HD float hdrSrgbCurve(float v)
-{
-    v = hdrClamp01(v);
-    return v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
-}
+// sRGB のカーブ（v は 0 以上。1 より上へもそのまま延びる）
+HDR_HD float hdrSrgbEncode(float v) { return v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f; }
+HDR_HD float hdrSrgbCurve(float v) { return hdrSrgbEncode(hdrClamp01(v)); }
 
 HDR_HD float hdrSrgbToLinear(float e)
 {
@@ -195,8 +196,7 @@ HDR_HD HdrRgb sdrTo709(HdrRgb c, int prim, HdrLook look)
 // 0..1 の外まで延ばした sRGB のカーブ（負の値は符号を付け直す）
 HDR_HD float hdrExtCurve(float v)
 {
-    const float a = fabsf(v);
-    const float e = a <= 0.0031308f ? 12.92f * a : 1.055f * powf(a, 1.0f / 2.4f) - 0.055f;
+    const float e = hdrSrgbEncode(fabsf(v));
     return v < 0.0f ? -e : e;
 }
 

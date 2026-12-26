@@ -246,7 +246,7 @@ public:
     void setHdrCurve(int curve);
     bool gamutSoft() const { return g_AppSettings.gamut_soft; }
     void setGamutSoft(bool on);
-    int  dolbyOnly() const { return run_decode_thread && !opening_ && VideoInfo.tag.dvOnly && !VideoInfo.tag.dvReadable ? VideoInfo.tag.dvProfile : 0; }
+    int  dolbyOnly() const { return sourceReady() && VideoInfo.tag.dvOnly && !VideoInfo.tag.dvReadable ? VideoInfo.tag.dvProfile : 0; }
     int  sourcePrim() const { return g_AppSettings.source_prim; }
     void setSourcePrim(int prim);
     QString sourcePrimTag() const;
@@ -619,6 +619,7 @@ private:
     // ---- 状態 ----
     bool ready_ = false;
     bool run_decode_thread = false;
+    bool sourceReady() const { return run_decode_thread && !opening_; }   // 開き終わっていて、素材の情報（VideoInfo）が今のファイルのもの
     bool controls_enabled_ = false;
     bool pause_flag = false;
     bool reverse_flag = false;

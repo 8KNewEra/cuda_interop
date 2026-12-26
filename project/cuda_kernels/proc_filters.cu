@@ -17,7 +17,7 @@
 // ==============================================================
 #include "proc_filters.h"
 #include "proc_color.cuh"   // applyColor（補正の 1 画素の式）
-#include <cuda_fp16.h>
+#include "half4.cuh"
 
 namespace procgpu {
 namespace {
@@ -73,16 +73,14 @@ struct SdrPx
 struct HdrPx
 {
     using Args = HdrFilterArgs;
-    __device__ __forceinline__ static float f(unsigned short v) { return __half2float(__ushort_as_half(v)); }
-    __device__ __forceinline__ static unsigned short h(float v) { return __half_as_ushort(__float2half_rn(v)); }
     __device__ __forceinline__ static F3 read(const Image& im, int x, int y, int w, int hh, int, const Args& a)
     {
         const ushort4 p = loadRaw<ushort4>(im, clampi(x, 0, w - 1), clampi(y, 0, hh - 1));
-        if (!a.srcLinear) return { f(p.x), f(p.y), f(p.z) };
-        const HdrRgb c = hdrGradeToScale({ f(p.x), f(p.y), f(p.z) }, a.grade);
+        if (!a.srcLinear) return { half2f(p.x), half2f(p.y), half2f(p.z) };
+        const HdrRgb c = hdrGradeToScale({ half2f(p.x), half2f(p.y), half2f(p.z) }, a.grade);
         return { c.r, c.g, c.b };
     }
-    __device__ __forceinline__ static float gray(F3 c, int mode) { return mode == 0 ? c.r : hdrGradeLuma({ c.r, c.g, c.b }); }
+    __device__ __forceinline__ static float gray(F3 c, int mode) { return mode == 0 ? c.r : hdrLuma2020({ c.r, c.g, c.b }); }
     __device__ __forceinline__ static float limit(float v, const Args& a) { return fminf(fmaxf(v, 0.0f), a.grade.top); }
     __device__ __forceinline__ static float edge(float gx, float gy) { return sqrtf(gx * gx + gy * gy) * (1.0f / kHdrGradeStep); }
     // 輪郭だけのとき: SDR で同じ値を出したのと同じ明るさに（白 = 203 nit）
@@ -96,7 +94,7 @@ struct HdrPx
     {
         c = { limit(c.r, a), limit(c.g, a), limit(c.b, a) };
         if (a.dstLinear) c = { hdrFromGrade(c.r, a.grade), hdrFromGrade(c.g, a.grade), hdrFromGrade(c.b, a.grade) };
-        storeRaw(im, x, y, make_ushort4(h(c.r), h(c.g), h(c.b), h(1.0f)));
+        storeRaw(im, x, y, half4(c.r, c.g, c.b));
     }
 };
 

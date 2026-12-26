@@ -37,7 +37,7 @@ public:
     bool   interactive() const { return interactive_; }
     void   setInteractive(bool on);
 
-    Q_INVOKABLE void resetZoom();
+    void resetZoom();
 
 signals:
     void frameChanged();

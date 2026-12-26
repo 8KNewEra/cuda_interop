@@ -134,6 +134,14 @@ bool CUDA_ImageProcess::cpu_frame_to_surf(SplitSurf out, const PlanePtrs& src, c
     return launch_check(err, out16 ? "cpu_to_rgba16_kernel" : "cpu_to_rgba8_kernel");
 }
 
+// NVDEC のタイルの行ごとのカーネル（decode_rows.cuh）。1 ブロック = 1 タイルの Y 2 行 + UV 1 行
+static bool launch_decode_rows(const void* kernel, const char* name, void** args, const P010Tiles& t, cudaStream_t stream)
+{
+    dim3 block(256);
+    dim3 grid((t.srcH + 1) / 2, t.count);
+    return launch_check(cudaLaunchKernel(kernel, grid, block, args, 0, stream), name);
+}
+
 // ---- HDR 素材（RGBA16F。hdr_color.h）----
 bool CUDA_ImageProcess::cpu_frame_to_surf_hdr(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L,
                                               int width, int height, const YuvCoef& c, HdrSource hs, cudaStream_t stream)
@@ -160,11 +168,8 @@ bool CUDA_ImageProcess::decode_tiles_to_rgba16f(SplitSurf out, const P010Tiles& 
         cudaError_t err = cudaLaunchKernel(k, plane_grid(outW, outH, block), block, args, 0, stream);
         return launch_check(err, nv12 ? "nv12_tiles_to_rgba16f_surf_kernel" : "p010_tiles_to_rgba16f_surf_kernel");
     }
-    dim3 block(256);
-    dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
     const void* k = nv12 ? (const void*)decode_rows_nv12_to_rgba16f_kernel : (const void*)decode_rows_p010_to_rgba16f_kernel;
-    cudaError_t err = cudaLaunchKernel(k, grid, block, args, 0, stream);
-    return launch_check(err, nv12 ? "decode_rows_nv12_to_rgba16f_kernel" : "decode_rows_p010_to_rgba16f_kernel");
+    return launch_decode_rows(k, nv12 ? "decode_rows_nv12_to_rgba16f_kernel" : "decode_rows_p010_to_rgba16f_kernel", args, t, stream);
 }
 
 bool CUDA_ImageProcess::decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const DoviParams& params, const HdrPeakMap& map, cudaStream_t stream)
@@ -174,10 +179,7 @@ bool CUDA_ImageProcess::decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Til
     P010Tiles t = tiles;
     DoviParams p = params;
     void* args[] = { &out, &t, &outW, &outH, &p, &m };
-    dim3 block(256);
-    dim3 grid((t.srcH + 1) / 2, t.count);
-    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_dovi_to_rgba16f_kernel, grid, block, args, 0, stream);
-    return launch_check(err, "decode_rows_p010_dovi_to_rgba16f_kernel");
+    return launch_decode_rows((const void*)decode_rows_p010_dovi_to_rgba16f_kernel, "decode_rows_p010_dovi_to_rgba16f_kernel", args, t, stream);
 }
 
 bool CUDA_ImageProcess::decode_tiles_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
@@ -189,11 +191,8 @@ bool CUDA_ImageProcess::decode_tiles_to_rgba16f_graded(SplitSurf in, SplitSurf o
     YuvCoef cc = c;
     HdrGradeArgs g = grade;
     void* args[] = { &in, &out, &ar, &t, &outW, &outH, &cc, &hs, &g, &m };
-    dim3 block(256);
-    dim3 grid((t.srcH + 1) / 2, t.count);
     const void* k = nv12 ? (const void*)decode_rows_nv12_to_rgba16f_graded_kernel : (const void*)decode_rows_p010_to_rgba16f_graded_kernel;
-    cudaError_t err = cudaLaunchKernel(k, grid, block, args, 0, stream);
-    return launch_check(err, nv12 ? "decode_rows_nv12_to_rgba16f_graded_kernel" : "decode_rows_p010_to_rgba16f_graded_kernel");
+    return launch_decode_rows(k, nv12 ? "decode_rows_nv12_to_rgba16f_graded_kernel" : "decode_rows_p010_to_rgba16f_graded_kernel", args, t, stream);
 }
 
 bool CUDA_ImageProcess::hdr_to_sdr16(SplitTex in, SplitSurf out, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream)
@@ -318,11 +317,7 @@ bool CUDA_ImageProcess::decode_rows_nv12_to_rgba8(SplitSurf out, const P010Tiles
     P010Tiles t = tiles;
     YuvCoef cc = c;
     void* args[] = { &out, &t, &outW, &outH, &cc };
-    dim3 block(256);
-    dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
-    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_nv12_to_rgba8_kernel,
-                                       grid, block, args, 0, stream);
-    return launch_check(err, "decode_rows_nv12_to_rgba8_kernel");
+    return launch_decode_rows((const void*)decode_rows_nv12_to_rgba8_kernel, "decode_rows_nv12_to_rgba8_kernel", args, t, stream);
 }
 
 // NVDEC の P010 タイル → RGBA16（10bit の NVDEC 経路の本線。詰めたタイルは差分を戻しながら。decode_10bit.cu / decode_rows.cuh）
@@ -332,11 +327,7 @@ bool CUDA_ImageProcess::decode_rows_p010_to_rgba16(SplitSurf out, const P010Tile
     P010Tiles t = tiles;
     YuvCoef cc = c;
     void* args[] = { &out, &t, &outW, &outH, &cc };
-    dim3 block(256);
-    dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
-    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_to_rgba16_kernel,
-                                       grid, block, args, 0, stream);
-    return launch_check(err, "decode_rows_p010_to_rgba16_kernel");
+    return launch_decode_rows((const void*)decode_rows_p010_to_rgba16_kernel, "decode_rows_p010_to_rgba16_kernel", args, t, stream);
 }
 
 // ---- エンコード入力: 行ごと（encode_rows.cuh）。1 ブロック = 1 タイルの Y 2 行 + UV 1 行 ----
@@ -357,10 +348,8 @@ bool CUDA_ImageProcess::decode_rows_color(SplitSurf in, SplitSurf out, const Wri
     YuvCoef cc = c;
     procgpu::ColorArgs ca = color;
     void* args[] = { &in, &out, &ar, &t, &outW, &outH, &cc, &ca };
-    dim3 block(256);
-    dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
     const void* k = rgba16 ? (const void*)decode_rows_p010_to_rgba16_color_kernel : (const void*)decode_rows_nv12_to_rgba8_color_kernel;
-    return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), "decode_rows_color");
+    return launch_decode_rows(k, rgba16 ? "decode_rows_p010_to_rgba16_color_kernel" : "decode_rows_nv12_to_rgba8_color_kernel", args, t, stream);
 }
 
 bool CUDA_ImageProcess::encode_rows_rgba8_to_nv12(SplitTex in, const NV12Tiles& tiles,

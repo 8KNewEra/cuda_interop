@@ -14,7 +14,7 @@
 #include "split_image.h"
 #include "plane_layout.h"
 #include "hdr_color.h"
-#include <cuda_fp16.h>
+#include "half4.cuh"
 
 extern "C"
 __global__ void cpu_to_rgba8_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c)
@@ -46,8 +46,7 @@ __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout 
     const PlRgba16 p = pl_pixel_rgba16(src, L, x, y, c);
     const float k = 1.0f / 65535.0f;
     const HdrRgb v = hdrToLinear(p.r * k, p.g * k, p.b * k, hs);
-    out.write(make_ushort4(__half_as_ushort(__float2half_rn(v.r)), __half_as_ushort(__float2half_rn(v.g)),
-                           __half_as_ushort(__float2half_rn(v.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
+    out.write(half4(v.r, v.g, v.b), x, y);
 }
 
 // src の A を dst の A へ（透明のまま保存するとき。処理パスは A を持ち越さないので、処理後に入力の A を戻す）

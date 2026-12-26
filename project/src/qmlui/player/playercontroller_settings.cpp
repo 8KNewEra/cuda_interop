@@ -118,13 +118,13 @@ void PlayerController::checkFilterSpeed()
 
 bool PlayerController::hasAlpha() const
 {
-    return run_decode_thread && !opening_ && engine_ && engine_->sourceHasAlpha();
+    return sourceReady() && engine_ && engine_->sourceHasAlpha();
 }
 
 // ---- HDR 素材の表示（docs/RENDER_CORE.md 1.5）----
 bool PlayerController::hdrSource() const
 {
-    return run_decode_thread && !opening_ && engine_ && engine_->hdrSource();
+    return sourceReady() && engine_ && engine_->hdrSource();
 }
 
 void PlayerController::setHdrMode(int mode)
@@ -192,7 +192,7 @@ void PlayerController::setGamutSoft(bool on)
 void PlayerController::setSourceKind(int kind)
 {
     kind = std::clamp(kind, int(SOURCE_AUTO), int(SOURCE_HLG));
-    if (g_AppSettings.source_kind == kind || !run_decode_thread || opening_ || !controls_enabled_ || encoding()) return;
+    if (g_AppSettings.source_kind == kind || !sourceReady() || !controls_enabled_ || encoding()) return;
     g_AppSettings.source_kind = kind;
     applySource();
 }
@@ -200,7 +200,7 @@ void PlayerController::setSourceKind(int kind)
 void PlayerController::setSourcePrim(int prim)
 {
     prim = std::clamp(prim, int(SOURCE_PRIM_AUTO), int(SOURCE_PRIM_2020));
-    if (g_AppSettings.source_prim == prim || !run_decode_thread || opening_ || !controls_enabled_ || encoding()) return;
+    if (g_AppSettings.source_prim == prim || !sourceReady() || !controls_enabled_ || encoding()) return;
     g_AppSettings.source_prim = prim;
     applySource();
 }
@@ -216,14 +216,14 @@ void PlayerController::applySource()
 
 QString PlayerController::sourceTag() const
 {
-    if (!run_decode_thread || opening_) return {};
+    if (!sourceReady()) return {};
     if (VideoInfo.tag.dvReadable) return QStringLiteral("Dolby Vision %1").arg(VideoInfo.tag.dvProfile);
     return VideoInfo.tag.trc == HDR_TRC_PQ ? QStringLiteral("PQ") : VideoInfo.tag.trc == HDR_TRC_HLG ? QStringLiteral("HLG") : QStringLiteral("SDR");
 }
 
 QString PlayerController::sourcePrimTag() const
 {
-    if (!run_decode_thread || opening_) return {};
+    if (!sourceReady()) return {};
     if (VideoInfo.color.dovi) return {};   // 色域は決まっているので選べない
     switch (VideoInfo.tag.primaries) {   // AVColorPrimaries の番号
     case 1:                 return QStringLiteral("BT.709");
@@ -235,7 +235,7 @@ QString PlayerController::sourcePrimTag() const
     }
 }
 
-bool PlayerController::sourceCanBeHdr() const { return run_decode_thread && !opening_ && engine_ && engine_->canBeHdr(); }
+bool PlayerController::sourceCanBeHdr() const { return sourceReady() && engine_ && engine_->canBeHdr(); }
 
 void PlayerController::setHdrPeakDown10(int v)
 {
@@ -257,7 +257,7 @@ int PlayerController::hdrMovieNit() const { return hdrSource() ? qRound(VideoInf
 
 QString PlayerController::wideSdr() const
 {
-    if (!run_decode_thread || opening_ || hdrSource()) return {};
+    if (!sourceReady() || hdrSource()) return {};
     return VideoInfo.color.sdrPrim == HDR_PRIM_P3 ? QStringLiteral("P3") : VideoInfo.color.sdrPrim == HDR_PRIM_BT2020 ? QStringLiteral("BT.2020") : QString();
 }
 

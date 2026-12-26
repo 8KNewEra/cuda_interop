@@ -7,7 +7,7 @@
 #include <cuda_runtime.h>
 #include <surface_indirect_functions.h>
 #include <texture_indirect_functions.h>
-#include <cuda_fp16.h>
+#include "half4.cuh"
 #include "split_image.h"
 #include "hdr_grade.h"
 
@@ -19,6 +19,5 @@ __global__ void proc_color_rgba16f_kernel(SplitTex in, SplitSurf out, int width,
     if (x >= width || y >= height) return;
     const float4 p = splitFetch<float4>(in, x, y);
     const HdrRgb c = hdrGrade({ p.x, p.y, p.z }, a);
-    out.write(make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
-                           __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
+    out.write(half4(c.r, c.g, c.b), x, y);
 }

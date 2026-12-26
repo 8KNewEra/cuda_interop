@@ -421,7 +421,6 @@ Rectangle {
 
             // 右: 速度・音量・スクリーンショット
             RowLayout {
-                id: rightGroup
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
@@ -441,7 +440,6 @@ Rectangle {
                 }
 
                 ChipButton {
-                    id: speedChip
                     visible: !root.still
                     enabled: root.active
                     mono: true
@@ -482,7 +480,6 @@ Rectangle {
                 }
 
                 ChipButton {
-                    id: volChip
                     visible: !root.still
                     mono: true
                     text: player.volume

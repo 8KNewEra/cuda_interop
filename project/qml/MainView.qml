@@ -372,7 +372,6 @@ Page {
         //   エンコード設定を開いている間は、開いた瞬間の画面を 1 枚のテクスチャにして
         //   表示し本体は描かない（hideSource）。後ろの映像やスライダーは止まって見える。
         Item {
-            id: bodyHost
             Layout.fillWidth: true
             Layout.fillHeight: true
 
@@ -572,7 +571,6 @@ Page {
 
                 // ---- 画素グリッド: 1 画素が 12px 以上に拡大されたとき画素の境目を描く ----
                 Canvas {
-                    id: pixGrid
                     z: 1
                     anchors.fill: video
                     readonly property rect vr: video.videoRect
@@ -659,7 +657,6 @@ Page {
                         border.color: Theme.accent
                     }
                     Rectangle {
-                        id: eyeCard
                         visible: eye.active && eyeHover.hovered && eye.px.x !== undefined
                         // カーソルの右下。はみ出すときは反対側へ
                         x: (eye.at.x + 18 + width  > eye.width)  ? eye.at.x - 18 - width  : eye.at.x + 18
@@ -953,7 +950,7 @@ Page {
                     format: player.hdrSource && player.hdrMode !== 0 && player.hdrMonitor ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
                 }
             }
-        }   // bodyHost
+        }
     }
 
     ScreenshotPanel {

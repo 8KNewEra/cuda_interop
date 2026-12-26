@@ -110,7 +110,7 @@ void ProcParams::update(const AppSettings& a, const FilterTaps& gauss, const Fil
     const float y = 0.2126f * wb[0] + 0.7152f * wb[1] + 0.0722f * wb[2];
     //   HDR 用: リニアの倍率（2.2 乗）にして、BT.2020 の輝度で割る
     for (int i = 0; i < 3; ++i) hdrWb_[i] = std::pow(wb[i], 2.2f);
-    const float yh = hdrGradeLuma({ hdrWb_[0], hdrWb_[1], hdrWb_[2] });
+    const float yh = hdrLuma2020({ hdrWb_[0], hdrWb_[1], hdrWb_[2] });
     for (float& v : hdrWb_) v /= yh;
     for (float& v : wb) v /= y;
     hdrScale_ = hdrGradeScale(a);

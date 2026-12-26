@@ -11,7 +11,7 @@
 #include "hdr_grade.h"
 #include "split_image.h"
 #ifdef __CUDACC__
-#include <cuda_fp16.h>
+#include "half4.cuh"
 #endif
 
 constexpr int   kHdrPeakBins  = 1024;      // PQ の目盛りの段（1 段は明るさの約 1〜2%）
@@ -42,8 +42,7 @@ struct HdrPeakMap
     }
     __device__ __forceinline__ void put(int x, int y, HdrRgb c) const
     {
-        px[size_t(y >> shift) * cols + (x >> shift)] = make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
-                                                              __half_as_ushort(__float2half_rn(c.b)), 0);
+        px[size_t(y >> shift) * cols + (x >> shift)] = half4(c.r, c.g, c.b);
     }
 #endif
 };

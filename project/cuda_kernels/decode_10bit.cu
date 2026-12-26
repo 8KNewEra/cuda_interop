@@ -29,7 +29,7 @@
 #include "proc_color.cuh"
 #include "write_area.h"
 #include "hdr_peak.h"        // HdrPeakMap（場面ごとの明るさの、測る点の値）
-#include <cuda_fp16.h>
+#include "half4.cuh"
 
 // 0..1 → RGBA16 の 1 チャンネル（四捨五入）
 __device__ __forceinline__ unsigned short to_u16(float v)
@@ -45,8 +45,7 @@ __device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y,
 __device__ __forceinline__ void write_linear16f(const SplitSurf& out, int x, int y, HdrRgb c, const HdrPeakMap& map)
 {
     if (map.wants(x, y)) map.put(x, y, c);
-    out.write(make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
-                           __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
+    out.write(half4(c.r, c.g, c.b), x, y);
 }
 // 信号（R'G'B'）→ BT.2020 のリニアにして RGBA16F へ
 __device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, HdrSource src, const HdrPeakMap& map)
@@ -206,11 +205,6 @@ struct WriteRgba16fGraded {
     HdrSource    src;
     HdrGradeArgs grade;
     HdrPeakMap   map;
-    __device__ static ushort4 half4(HdrRgb v)
-    {
-        return make_ushort4(__half_as_ushort(__float2half_rn(v.r)), __half_as_ushort(__float2half_rn(v.g)),
-                            __half_as_ushort(__float2half_rn(v.b)), __half_as_ushort(__float2half_rn(1.0f)));
-    }
     __device__ void operator()(int Y, int U, int V, int x, int y) const
     {
         float R, G, B;
@@ -218,10 +212,13 @@ struct WriteRgba16fGraded {
         const bool toIn = writesInput(area, x, y), toMap = map.wants(x, y);
         if (toIn || toMap) {
             const HdrRgb v = hdrToLinear(R, G, B, src);
-            if (toIn)  in.write(half4(v), x, y);
+            if (toIn)  in.write(half4(v.r, v.g, v.b), x, y);
             if (toMap) map.put(x, y, v);
         }
-        if (writesOutput(area, x, y)) out.write(half4(hdrGradeFromSignal(R, G, B, src, grade)), x, y);
+        if (writesOutput(area, x, y)) {
+            const HdrRgb v = hdrGradeFromSignal(R, G, B, src, grade);
+            out.write(half4(v.r, v.g, v.b), x, y);
+        }
     }
 };
 }

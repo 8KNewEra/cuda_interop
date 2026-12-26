@@ -13,6 +13,7 @@ ColumnLayout {
     spacing: 12
     readonly property bool hdrOut: player.hdrSource && player.hdrMonitor && player.hdrMode !== 0   // HDR で出している
     readonly property bool wide: player.wideSdr !== ""
+    readonly property int  maxNit: player.hdrMaxManual ? player.hdrMaxSet : player.hdrMaxNit   // 合わせる先のモニターの最大
 
     // 1 項目。status = 右に出す今の値、warn = 手で変えている（値を警告色に）、tip = 名前に載せたときの説明
     component Choice: ColumnLayout {
@@ -97,7 +98,7 @@ ColumnLayout {
     Choice {
         visible: root.hdrOut && player.hdrMode === 2
         title: "モニターの最大輝度"
-        status: (player.hdrMaxManual ? player.hdrMaxSet : player.hdrMaxNit) > 0 ? (player.hdrMaxManual ? player.hdrMaxSet : player.hdrMaxNit) + " nit" : ""
+        status: root.maxNit > 0 ? root.maxNit + " nit" : ""
         warn: player.hdrMaxManual
         tip: "トーンマッピングの目標輝度"
         options: [{ text: "自動", value: false, tip: "Windows から取得した値を使用" }, { text: "手動", value: true, tip: "輝度を手動で指定" }]
@@ -128,7 +129,6 @@ ColumnLayout {
         onPicked: (v) => player.hdrPeakScene = v
     }
     MiniSlider {
-        id: down
         visible: player.hdrSource && player.hdrPeakScene
         Layout.fillWidth: true
         Layout.topMargin: -6

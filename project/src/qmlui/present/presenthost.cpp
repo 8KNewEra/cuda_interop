@@ -24,8 +24,6 @@
 namespace {
 constexpr int      kWatchdogMs  = 250;
 constexpr int      kHdrPollMs   = 1000;      // モニターの HDR の状態を見る間隔（変わっていなければ軽い）
-constexpr float    kDefaultUiWhiteNit = 203.0f;   // Windows から SDR の白が取れないとき（BT.2408）
-constexpr float    kDefaultMaxNit = 1000.0f;      // モニターの最大が取れないとき
 
 // 見えない QQuickWindow の「本当の窓」を PresentHost にする。
 //   Qt Quick はこれを見て、フォーカス（Shortcut の対象・activeFocus）、カーソル、DPI、mapToGlobal（メニューの位置）を決める
@@ -391,10 +389,10 @@ void PresentHost::updateHdrOut()
 {
     const HdrDisplay::State& s = hdrDisplay_.state();
     VideoEngine::HdrOut out, wide;
-    if (s.hdrOn && !hdrFailed_) wide.whiteNit = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kDefaultUiWhiteNit;
+    if (s.hdrOn && !hdrFailed_) wide.whiteNit = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kHdrWhiteNit;   // 取れなければ 203
     if (hdrMode_ != HDR_SHOW_SDR && wide.on()) {
         out.whiteNit = wide.whiteNit;
-        if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = hdrMaxNit_ > 0 ? float(hdrMaxNit_) : s.maxNit > 0 ? s.maxNit : kDefaultMaxNit;
+        if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = hdrMaxNit_ > 0 ? float(hdrMaxNit_) : s.maxNit > 0 ? s.maxNit : kHdrDefaultPeakNit;
     }
     if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(out, wide);
 }

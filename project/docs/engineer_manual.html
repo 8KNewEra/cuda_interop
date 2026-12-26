@@ -116,6 +116,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <tr><td><code>ENCODE_CORE.md</code></td><td>書き出し: タイル分割・NVENC・別 GPU への転送・音声</td></tr>
 <tr><td><code>QML_UI_CORE.md</code></td><td>UI: QML と C++ の約束ごと・画面ごとの実装・性能 HUD の用語（4.4）</td></tr>
 <tr><td><code>README_ALL.md</code></td><td>仕様・引き継ぎ: 作業の約束・今の状態・今後の予定・上の資料の使い分け</td></tr>
+<tr><td><code>PLAN_HDR.md</code></td><td>HDR（PQ / HLG / Dolby Vision）: 素材の読み方・制限・確かめたこと</td></tr>
 <tr><td><code>PLAN_32K.md</code></td><td>32K の計画と計測（記録）</td></tr>
 <tr><td><code>manual.html</code></td><td>利用者向けの操作マニュアル</td></tr>
 </table>
@@ -165,7 +166,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <tr><td><code>src/info/</code></td><td>GPU 使用率（<code>info_thread</code>）・設定ファイル（<code>logfile_control</code>）</td></tr>
 <tr><td><code>cuda_kernels/</code></td><td>変換・画像処理・表示用の縮小・ヒストグラム・エンコード・圧縮転送のカーネル</td></tr>
 <tr><td><code>qml/</code></td><td>画面。直下は <code>MainView.qml</code> と <code>Theme.qml</code>、<code>panels/</code> は各パネルとダイアログ、<code>params/</code> は画像処理・表示ツールの項目、<code>controls/</code> は汎用の部品。フォルダの中のファイルは <code>import ".."</code> で <code>qmldir</code> の一覧を読む</td></tr>
-<tr><td><code>tools/</code></td><td>確認用の素材を作る <code>test_data/</code>（bat を実行する）・画素形式の照合 <code>pixfmt/</code>・壊れた動画 <code>broken_tail/</code></td></tr>
+<tr><td><code>tools/</code></td><td>確認用の素材を作る <code>test_data/</code>（bat を実行する）・画素形式の照合 <code>pixfmt/</code>・壊れた動画 <code>broken_tail/</code>・HDR の素材 <code>test_hdr/</code></td></tr>
 </table>
 <h3>表示まわりの C++ を読む順番</h3>
 <ol>

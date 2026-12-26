@@ -785,12 +785,11 @@ void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
         audioCV.notify_one();
     }
 
-    encode_video(Frame, srcTex, inputReady, convertDone);
+    encode_video(srcTex, inputReady, convertDone);
 }
 
 //映像エンコード（メインスレッド側 = 変換と発行のみ。CPUはブロックしない）
-void save_encode::encode_video(VideoFrame Frame, const SplitTex& srcTex,
-                               cudaEvent_t inputReady, cudaEvent_t* convertDone)
+void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, cudaEvent_t* convertDone)
 {
     if (convertDone) *convertDone = nullptr;
 

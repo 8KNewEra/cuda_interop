@@ -9,6 +9,7 @@
 // ==============================================================
 
 #include "cuda_kernels/dovi_color.h"
+#include "src/videoprocess/common/nal_units.h"
 
 #include <array>
 #include <cstddef>
@@ -59,43 +60,15 @@ private:
 // 前のコマの情報を使い回す RPU があるので、読んだものを覚えておく。1 本の映像に 1 つ。パケットはデコードの順に渡す
 class Reader {
 public:
-    // extra: FFmpeg の extradata（先頭が 1 なら、パケットは「長さ ＋ NAL」の並び。そうでなければ 00 00 01 の区切り）
+    // extra: FFmpeg の extradata（パケットの並び方が分かる）
     std::optional<Rpu> read(const uint8_t* extra, size_t extraSize, const uint8_t* p, size_t n)
     {
-        const uint8_t* nal = nullptr;     // 最後に見つけたもの（1 コマに 1 つ）
-        size_t len = 0;
-        auto found = [&](const uint8_t* q, size_t m) { if (m > 3 && ((q[0] >> 1) & 0x3f) == 62) { nal = q; len = m; } };
-        if (extra && extraSize >= 23 && extra[0] == 1) {
-            const size_t head = (extra[21] & 3) + 1;
-            for (size_t i = 0; n - i > head;) {
-                size_t m = 0;
-                for (size_t k = 0; k < head; k++) m = (m << 8) | p[i + k];
-                i += head;
-                if (m > n - i) break;
-                found(p + i, m);
-                i += m;
-            }
-        } else {
-            size_t start = n;
-            for (size_t i = 0; i + 3 <= n; i++) {
-                if (p[i] || p[i + 1] || p[i + 2] != 1) continue;
-                if (start < n) found(p + start, i - start);
-                start = i + 3;
-                i += 2;
-            }
-            if (start < n) found(p + start, n - start);
-        }
-        if (!nal) return std::nullopt;
-
-        std::vector<uint8_t> b;           // 00 00 03 の 03 を抜く
-        b.reserve(len);
-        int zeros = 0;
-        for (size_t i = 2; i < len; i++) {
-            if (zeros >= 2 && nal[i] == 3) { zeros = 0; continue; }
-            zeros = nal[i] == 0 ? zeros + 1 : 0;
-            b.push_back(nal[i]);
-        }
-        return parse(b.data(), b.size());
+        std::vector<uint8_t> b;           // 最後に見つけたもの（1 コマに 1 つ）
+        nalunits::forEach(p, n, nalunits::lengthSize(true, extra, extraSize), [&](const uint8_t* q, size_t m) {
+            if (m > 3 && ((q[0] >> 1) & 0x3f) == 62) b = nalunits::payload(q, m, 2);
+            return false;
+        });
+        return b.empty() ? std::nullopt : parse(b.data(), b.size());
     }
 
 private:

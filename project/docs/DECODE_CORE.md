@@ -709,8 +709,8 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 ### 5.1 8bit / 10bit の経路の選択
 
-- **10bit 経路（全解像度の入力 RGBA16）**: `wantsRgba16` が真のとき。HDR（PQ / HLG）の素材（8bit も）、NVDEC は `VideoInfo.bitdepth > 8`、CPU 系は 10bit のプレーン
-  （`YUV420P_10` / `YUV422P_10` / `GBRP_10`）。QML 版だけ。
+- **10bit 経路（全解像度の入力 RGBA16）**: `wantsRgba16` が真のとき。HDR（PQ / HLG）の素材（8bit も）、NVDEC は `VideoInfo.bitdepth > 8`、CPU 系は
+  9bit 以上か浮動小数の成分があるもの（`PlaneLayout::wants16`）。
 - **8bit 経路（RGBA8）**: それ以外。
 - 切り替えは素材ごとに自動（全解像度の画像を作り直す）。以降の画像処理・ヒストグラム・書き出しもこの深さで動く
   （`IMG_PROCESS_CORE.md` 4.1）。

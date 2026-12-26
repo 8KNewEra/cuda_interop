@@ -110,7 +110,7 @@ struct ConvRgba16fToP010 {
         const HdrRgb s = hdrFromLinear({ p.x, p.y, p.z }, trc);
         return make_float3(s.r, s.g, s.b);
     }
-    __device__ static float luma2020(float3 c) { return 0.2627f * c.x + 0.6780f * c.y + 0.0593f * c.z; }
+    __device__ static float luma2020(float3 c) { return hdrLuma2020({ c.x, c.y, c.z }); }
     __device__ int luma(float3 c, int, int) const { return round10(64.0f + 876.0f * luma2020(c)); }
     __device__ void chroma(float3 a, int, int, int& u, int& v) const
     {

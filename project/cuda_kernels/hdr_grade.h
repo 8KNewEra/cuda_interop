@@ -69,7 +69,6 @@ HDR_HD float hdrSmooth(float e0, float e1, float x)
     const float t = hdrClamp01((x - e0) / (e1 - e0));
     return t * t * (3.0f - 2.0f * t);
 }
-HDR_HD float hdrGradeLuma(HdrRgb c) { return 0.2627f * c.r + 0.6780f * c.g + 0.0593f * c.b; }
 // ガンマ。黒と 203 nit は動かない。その上は傾きをそろえた直線（べき乗のままだと明部が跳ね上がる）、黒より下はそのまま
 HDR_HD float hdrGradeGamma(float g, float gamma)
 {
@@ -90,12 +89,12 @@ HDR_HD float hdrGradeCurve(const HdrGradeArgs& a, float g, int ch)
 HDR_HD HdrRgb hdrGradeOps(HdrRgb c, const HdrGradeArgs& a)
 {
     c = { (c.r - a.mid) * a.contrast + a.mid, (c.g - a.mid) * a.contrast + a.mid, (c.b - a.mid) * a.contrast + a.mid };
-    const float y = hdrGradeLuma(c);
+    const float y = hdrLuma2020(c);
     const float d = a.shadows * (1.0f - hdrSmooth(0.0f, a.mid, y)) + a.highlights * hdrSmooth(a.mid, a.mid + kHdrGradeHighSpan, y);
     c = { hdrGradeGamma(c.r + d, a.gamma), hdrGradeGamma(c.g + d, a.gamma), hdrGradeGamma(c.b + d, a.gamma) };
     c = { hdrGradeGamma(c.r + a.offset[0], a.rgbGamma[0]), hdrGradeGamma(c.g + a.offset[1], a.rgbGamma[1]),
           hdrGradeGamma(c.b + a.offset[2], a.rgbGamma[2]) };
-    const float l = hdrGradeLuma(c);
+    const float l = hdrLuma2020(c);
     c = { l + (c.r - l) * a.saturation, l + (c.g - l) * a.saturation, l + (c.b - l) * a.saturation };
     if (a.curveOn && a.curve) c = { hdrGradeCurve(a, c.r, 0), hdrGradeCurve(a, c.g, 1), hdrGradeCurve(a, c.b, 2) };
     return c;

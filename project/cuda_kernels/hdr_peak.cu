@@ -25,7 +25,7 @@ __global__ void hdr_peak_count_kernel(unsigned int* bins, HdrPeakSource s, HdrGr
             HdrRgb c;
             if (m.px) {
                 const ushort4 p = m.px[size_t(j) * m.cols + i];
-                c = { __half2float(__ushort_as_half(p.x)), __half2float(__ushort_as_half(p.y)), __half2float(__ushort_as_half(p.z)) };
+                c = { half2f(p.x), half2f(p.y), half2f(p.z) };
             } else {
                 const float4 p = splitFetch<float4>(s.in, i * m.step + m.step / 2, j * m.step + m.step / 2);
                 c = { p.x, p.y, p.z };

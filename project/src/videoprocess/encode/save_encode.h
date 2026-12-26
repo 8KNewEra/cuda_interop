@@ -170,10 +170,7 @@ private:
     int height_,width_;          // 書き出す大きさ（偶数に切り下げ済み）
     int texW_ = 0, texH_ = 0;    // 入力（全解像度の画像）の大きさ。width_ / height_ は偶数に切り下げた書き出す大きさ
 
-    void encode_video(VideoFrame Frame,
-                      const SplitTex& srcTex,
-                      cudaEvent_t  inputReady,
-                      cudaEvent_t* convertDone);
+    void encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, cudaEvent_t* convertDone);
 
     // --- FFmpeg 関連 ---
     std::vector<std::unique_ptr<VideoEncoder>> ve;   // デフォルトコンストラクタで N 個作成

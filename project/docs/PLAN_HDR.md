@@ -1,6 +1,6 @@
-# HDR 対応の計画と現状
+# HDR 対応の作りと現状
 
-更新 2026-12-26。方針: **HDR 素材だけ RGBA16F のルートを通す。SDR（RGBA8 / RGBA16）は変えない。**
+更新 2026-12-27。段階 1〜4 と Dolby Vision プロファイル 5 まで終わり、HDR 対応は一区切り。方針: **HDR 素材だけ RGBA16F のルートを通す。SDR（RGBA8 / RGBA16）は変えない。**
 モニターへの出力（表示モード・canvas・切り替え）と検証の結果は `RENDER_CORE.md` 1.5。ここは素材の読み方・制限・今後。
 
 ## 1. 段階
@@ -12,12 +12,13 @@
 | 3 | HDR のままの書き出し（PQ は PQ、HLG は HLG。`ENCODE_CORE.md` 4.1.1） | 済み（2026-12-26） |
 | 4a | HDR 素材の画像処理: 補正（画像補正・色補正・トーンカーブ）。表示・保存・書き出し・ヒストグラム・スポイト・比較表示に入る | 済み（2026-12-26） |
 | 4b | 同: ガウシアン（ぼかし・シャープ化）・ソーベル・平均化 | 済み（2026-12-26。`IMG_PROCESS_CORE.md` 5.5） |
+| 4c | 「モニター」タブ（素材の種類・色域・ピーク輝度・トーンマッピングなどの手動）、Dolby Vision プロファイル 5、8bit の PQ / HLG | 済み（2026-12-27） |
 | 5 | EXR などの浮動小数を RGBA16F で持つ。露出調整 | 未着手 |
 
 ## 2. 作り
 
 ```
-デコード（P010 / CPU のプレーン）
+デコード（P010・NV12 / CPU のプレーン）
  → 入力  frames_.in()   RGBA16F（BT.2020 のリニア、1.0 = 203 nit）
  → 処理後 frames_.proc() RGBA16F（変換しながら補正をかけて書く。IMG_PROCESS_CORE.md 5.6）
      ├ 書き出し（元の動画に合わせる）: encode_rows_rgba16f_to_p010_kernel（PQ / HLG に戻す）→ NVENC
@@ -29,8 +30,8 @@
 - 色の計算は `cuda_kernels/hdr_color.h` の 1 か所。カーネルとホストで共用する。
 - HDR と見なす条件（`VideoEngine::wantsHdr`）: 伝達特性が PQ か HLG、浮動小数でない、透明度が無い。ビット数は問わない（8bit も RGBA8 を通さず、直接リニアにする）。
 - `bool rgba16_` は HDR 素材でも true（1 画素 8 バイトの 10bit 経路）。画素の読み方が違う所は `hdr_` で分ける。
-- 圧縮（`hdrFit`）: BT.2390 の EETF を RGB の最大値にかけ、3 色に同じ倍率（色相を保つ）。縮める先は、SDR なら 203 nit、
-  「モニターに合わせる」ならモニターの最大。その後 BT.709 の色へ直す（SDR でははみ出しを切り、HDR では負の値のまま残す）。
+- 圧縮（`hdrFit`）: BT.2390 の EETF（既定）か Spline を RGB の最大値にかけ、3 色に同じ倍率（色相を保つ）。縮める先は、SDR なら 203 nit、
+  「モニターに合わせる」ならモニターの最大。その後 BT.709 の色へ直す（SDR でははみ出しを収めるか切り、HDR では負の値のまま残す。`RENDER_CORE.md` 1.9）。
 - **素材の種類を手で選ぶ**（`SourceKind`。「モニター」タブ）: 自動 / SDR / PQ / HLG。印が無い・間違っている動画用で、今のファイルだけ（別のファイルを開くと自動に戻る。
   デコード設定などで同じファイルを開き直したときは残す）。8bit でも選べる（浮動小数・透明度つきの画像だけ選べない: `VideoEngine::canBeHdr`）。
   - 開くときに書いてあったままの値を `DecodeInfo::tag`（`SourceTag`）に控え、`decode_thread::apply_source_kind` が `SourceColor::resolve` で変換・表示・書き出しの使う値（`DecodeInfo::color`）を作る。どちらも `source_color.h`。
@@ -50,9 +51,12 @@
 | コード | 役割 |
 |---|---|
 | `cuda_kernels/hdr_color.h` | 色の式（リニア化・圧縮・SDR / HDR の値） |
+| `cuda_kernels/half4.cuh` | RGBA16F の 1 画素の詰め方・開き方 |
 | `cuda_kernels/hdr_grade.h`・`proc_hdr.cu`、`ProcParams::hdrGrade` | 補正の式とカーネル |
 | `cuda_kernels/hdr_sdr.cu`、`histogram_10bit.cu`、`decode_10bit.cu`・`decode_cpu.cu`・`display_view.cu` の `*_rgba16f_*` | 上の図のカーネル |
-| `src/videoprocess/common/hdr_light.h`、`decode_thread::set_hdr_info`・`apply_source_kind` | 素材が HDR か・原色・明るさの情報 |
+| `src/videoprocess/common/source_color.h`、`decode_thread::set_hdr_info`・`apply_source_kind` | 素材が HDR か・原色（書いてあったままの値と、使う値） |
+| `src/videoprocess/common/hdr_light.h` | 映像の中の明るさの情報・伝達特性 |
+| `src/videoprocess/common/nal_units.h` | HEVC / H.264 のパケットを NAL に分ける（`hdr_light.h` と `dovi_rpu.h` で共用） |
 | `src/videoprocess/encode/save_encode.cpp`（`set_color_tags`・`copy_light_info`） | 書き出す動画の印と明るさの情報 |
 | `src/qmlui/engine/videoengine*`（`wantsHdr`・`ensureSdr`・`setHdrOut`） | どの道を通すか・出し方 |
 | `src/qmlui/present/`（`dxgiswapchain`・`hdrdisplay`・`presenthost`） | モニターへの出力（`RENDER_CORE.md` 1.5） |
@@ -101,12 +105,13 @@
 - 書き出し（2026-12-26、補正を変換とまとめた後）: HDR のまま 0.49、SDR にする 0.53、ガウシアンを入れた HDR 0.34（どれも 1023 段）。
 - ぼかし・シャープ・輪郭・平均化の見た目（PQ）と、再生中の速さ重視（HLG・16K PQ）: `IMG_PROCESS_CORE.md` 5.5・5.7。
 - 変換しながら全画素に補正する形（品質）で、16K 60fps を保つ。比較表示も ON で同じ（2026-12-26。`IMG_PROCESS_CORE.md` 5.6）。
-
-- Dolby Vision の見分け（実機、2026-12-27）: 作ったサンプル（`make_hdr.py` の `dv5_chart`・`dv81_chart`・`dv84_chart`）で、知らせはプロファイル 5 だけに出る。本物の素材では確かめていない。
+- Dolby Vision の見分け（実機、2026-12-27）: 作ったサンプル（`make_hdr.py` の `dv5_chart`・`dv81_chart`・`dv84_chart`）で、知らせは当時未対応だったプロファイル 5 だけに出た。
+- Dolby Vision プロファイル 5（実機、2026-12-27）: `dv5_rpu` の 3 つの区間が `pq_chart_1000` と同じ見え方。再生・逆再生・シークで、色が崩れるコマが無い。
 - 素材の種類・色の範囲・モニターの最大の明るさの手動（実機、2026-12-27）: 再生中も一時停止中もすぐ切り替わり、別のファイルを開くと自動に戻る。
-- 8bit の PQ / HLG（計算だけ、2026-12-27）: `hlg_chart_8bit`・`pq_chart_8bit` の全部の色が、10bit 版と 8bit の PQ の 1.2 段以内。NVDEC と CPU デコードの式の差は 0.005 段以下。SDR と 10bit のカーネルの命令は変更前と同じ。
+- 8bit の PQ / HLG（実機、2026-12-27）: `hlg_chart_8bit`・`pq_chart_8bit` が 10bit 版と同じ見え方。SDR 8bit の素材の種類を再生中に PQ → 自動と切り替えて、元に戻る。
+  計算では、全部の色が 10bit 版と 1.2 段以内（PQ の 255 段で）。NVDEC と CPU デコードの式の差は 0.005 段以下。SDR と 10bit のカーネルの命令は変更前と同じ。
 
-まだ: 8bit の PQ / HLG の実機の表示と速さ、トーンカーブの実機確認、HDR の書き出しのマルチ GPU・大きい解像度、P3 の原色の素材、市販のカメラ・スマートフォン・配信の HDR 動画、32K の HDR の速さ。
+まだ: 8bit の PQ / HLG の速さ（16K）、トーンカーブの実機確認、HDR の書き出しのマルチ GPU・大きい解像度、P3 の原色の素材、市販のカメラ・スマートフォン・配信の HDR 動画、32K の HDR の速さ。
 
 ## 6. Dolby Vision プロファイル 5
 
@@ -126,7 +131,7 @@
 - 画像補正は変換の後にかける（変換しながらの形は無い）。
 - 計算の確認（2026-12-27、ホスト）: `dv5_rpu` の 3 つの区間の 28 色ずつを、`pq_chart_1000` の値と libplacebo の結果と比べ、どちらとも 84 のうち 74 が 4 / 1023 段以内。
   残りは BT.2020 の純色など（ほぼ 0 nit の成分がずれる）。RPU の読み取りは、壊れたデータ 330 万通りで範囲の外を読まない。
-- まだ: 実機の表示、本物の配信素材、速さ。
+- 実機の表示: 5 節。まだ: 本物の配信素材、速さ。
 
 ## 7. 候補
 
@@ -135,3 +140,5 @@
 | UI の白を手で決める | Windows の値が合わないモニター | 小 |
 | 「そのまま」のときだけパネルを濃くする | 明るい映像の上の文字 | 小 |
 | 段階 5（EXR など） | CG・HDR 画像 | 中 |
+| 100% を超える HLG を切らない | カメラの撮影データをそのまま見る | 小 |
+| 色域の広い SDR 素材の画像保存に、色域の情報を付ける | P3 / BT.2020 の SDR 動画 | 小〜中 |

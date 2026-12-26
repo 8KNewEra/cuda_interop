@@ -12,7 +12,7 @@
 // ==============================================================
 #include "display_view.h"
 #include "hdr_color.h"
-#include <cuda_fp16.h>
+#include "half4.cuh"
 
 namespace dispgpu {
 namespace {
@@ -26,9 +26,7 @@ __device__ __forceinline__ int   clampi(int v, int lo, int hi) { return min(max(
 __device__ __forceinline__ void put(const ViewArgs& a, int ox, int oy, float r, float g, float b)
 {
     if (a.hdrOutScale <= 0.0f) { r = clamp01(r); g = clamp01(g); b = clamp01(b); }
-    surf2Dwrite(make_ushort4(__half_as_ushort(__float2half_rn(r)), __half_as_ushort(__float2half_rn(g)),
-                             __half_as_ushort(__float2half_rn(b)), __half_as_ushort(__float2half_rn(1.0f))),
-                a.out, ox * int(sizeof(ushort4)), oy);
+    surf2Dwrite(half4(r, g, b), a.out, ox * int(sizeof(ushort4)), oy);
 }
 
 template <typename P> __device__ __forceinline__ F3 fetch(const SplitTex& t, int x, int y);
@@ -89,7 +87,7 @@ __device__ F3 filtered(const ViewArgs& a, bool orig, float x0, float x1, float y
 template <typename P> __device__ __forceinline__ F3 smallValue(ushort4 v) { const float k = 1.0f / 65535.0f; return { v.x * k, v.y * k, v.z * k }; }
 template <> __device__ __forceinline__ F3 smallValue<float4>(ushort4 v)
 {
-    return { __half2float(__ushort_as_half(v.x)), __half2float(__ushort_as_half(v.y)), __half2float(__ushort_as_half(v.z)) };
+    return { half2f(v.x), half2f(v.y), half2f(v.z) };
 }
 template <typename P> __device__ __forceinline__ ushort4 smallPixel(F3 c)
 {
@@ -98,8 +96,7 @@ template <typename P> __device__ __forceinline__ ushort4 smallPixel(F3 c)
 }
 template <> __device__ __forceinline__ ushort4 smallPixel<float4>(F3 c)
 {
-    return make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
-                        __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f)));
+    return half4(c.r, c.g, c.b);
 }
 template <typename P> __device__ __forceinline__ F3 smallLoad(const ViewArgs::Small& s, int x, int y)
 {

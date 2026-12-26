@@ -86,7 +86,6 @@ extern "C" {
     #include <libavutil/samplefmt.h>
 }
 
-// アプリ設定を保持する構造体
 // HDR 素材の表示モード（docs/RENDER_CORE.md 1.5）。FIT・ASIS はモニターの HDR で出す（Windows の HDR がオフなら SDR）。ini に入る値
 enum HdrDisplayMode {
     HDR_SHOW_SDR  = 0,   // SDR で表示
@@ -94,6 +93,7 @@ enum HdrDisplayMode {
     HDR_SHOW_FIT  = 2,   // モニターに合わせる
 };
 
+// アプリ設定を保持する構造体
 struct AppSettings
 {
     // Path
