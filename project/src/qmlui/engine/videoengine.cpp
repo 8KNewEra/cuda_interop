@@ -560,6 +560,15 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
             qWarning() << "[VideoEngine] 詰めたタイルの先頭・pitch が 16 の倍数ではありません";
             return false;
         }
+        if (VideoInfo.color.dovi) {   // Dolby Vision プロファイル 5: コマごとの補正で読む（画像補正は、後の処理でかける）
+            if (!aligned) {
+                qWarning() << "[VideoEngine] Dolby Vision のコマの先頭・pitch が 16 の倍数ではありません";
+                return false;
+            }
+            const bool ok = CUDA_IMG_Proc->decode_p010_dovi_to_rgba16f(surf, t, width_, height_, Frame.dovi ? *Frame.dovi : doviDefault(), peakMap_, interop_stream);
+            peakMapped_ = ok && peakMap_.px;
+            return ok;
+        }
         if (aligned && gradesOnUpload()) {
             area_ = writeArea();
             uploadGraded_ = CUDA_IMG_Proc->decode_p010_to_rgba16f_graded(surf, frames_.proc().surf, area_, t, width_, height_, c,

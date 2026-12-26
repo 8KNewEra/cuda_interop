@@ -227,12 +227,12 @@ TOIPT = (np.eye(3) * 0.94 + 0.02) @ LMS @ XYZ2020      # 2% ずつ混ぜる
 
 
 def dv5_chart_ipt(name, title, w, h):
-    """pq_chart_1000 と同じ絵を IPT で（0..1、色差は +0.5）"""
+    """pq_chart_1000 と同じ絵を IPT で（0..1）"""
     frame, info = chart(name, 'pq', 1000, title=title, w=w, h=h)
     Y, U, V = np.split(np.frombuffer(frame, np.uint16), [w * h, w * h * 5 // 4])
     up = lambda c: c.reshape(h // 2, w // 2).repeat(2, 0).repeat(2, 1)
     rgb = np.moveaxis(codes_to_rgb([Y.reshape(h, w).astype(np.float32), up(U).astype(np.float32), up(V).astype(np.float32)], '2020', 10), 0, -1)
-    return pq_enc(np.maximum(pq_dec(rgb) @ TOIPT.T, 0)) @ IPT.T + [0, .5, .5], info
+    return pq_enc(np.maximum(pq_dec(rgb) @ TOIPT.T, 0)) @ IPT.T + [0, 512 / 1023, 512 / 1023], info   # 色差の 0 は 512
 
 
 def dv5_planes(ipt):

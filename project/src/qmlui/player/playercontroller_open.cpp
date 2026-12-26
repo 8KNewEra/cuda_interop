@@ -242,6 +242,7 @@ void PlayerController::closeCurrent()
     range_start_ = range_end_ = 0;
     emit frameChanged();
     emit rangeChanged();
+    emit jumpChanged();
     emit stateChanged();
 }
 
@@ -629,6 +630,7 @@ void PlayerController::init_decodethread_complete()
     range_start_ = 0;
     range_end_   = VideoInfo.max_framesNo;
     emit rangeChanged();
+    emit jumpChanged();   // 指定フレームの番号は、動画の長さに収めて出す
     emit stateChanged();
     emit infoChanged();
 

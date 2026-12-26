@@ -112,6 +112,8 @@ QVariantMap PlayerController::buildVideoInfo() const
         QString px = srcPixel_.isEmpty() ? QString("%1bit").arg(VideoInfo.bitdepth) : srcPixel_;
         if (px.contains("モノクロ")) {           // 色の行列は使わない
             if (VideoInfo.color.fullRange) px += " · Full";
+        } else if (VideoInfo.color.dovi) {       // Dolby Vision の専用の色形式
+            px += " · IPT-PQ";
         } else if (!px.contains("RGB")) {
             px += QString(" · %1").arg(yuvMatrixName(VideoInfo.color.matrix));
             if (VideoInfo.color.matrixGuessed) px += " (guessed)";
@@ -199,7 +201,7 @@ QString PlayerController::colorText() const
     const QString wide = wideSdr();
     QStringList src;
     if (VideoInfo.tag.dvProfile > 0)
-        src << QString("Dolby Vision %1%2").arg(VideoInfo.tag.dvProfile).arg(VideoInfo.tag.dvOnly ? " (unsupported)" : "");
+        src << QString("Dolby Vision %1%2").arg(VideoInfo.tag.dvProfile).arg(VideoInfo.tag.dvOnly && !VideoInfo.tag.dvReadable ? " (unsupported)" : "");
     const bool kindSet = g_AppSettings.source_kind != SOURCE_AUTO;
     if (hdr || kindSet) {
         QString kind = !hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ";
@@ -207,7 +209,7 @@ QString PlayerController::colorText() const
         if (kindSet) kind += " (manual)";
         src << kind;
     }
-    if (g_AppSettings.source_prim != SOURCE_PRIM_AUTO) {
+    if (g_AppSettings.source_prim != SOURCE_PRIM_AUTO && !VideoInfo.color.dovi) {
         static const char* const kPrim[] = { "", "BT.709", "P3", "BT.2020" };
         src << QString("%1 (manual)").arg(QLatin1String(kPrim[std::clamp(g_AppSettings.source_prim, 0, 3)]));
     } else if (!wide.isEmpty()) {

@@ -72,6 +72,7 @@ extern "C"{
     // ---- HDR 素材（RGBA16F）: decode_cpu.cu / decode_10bit.cu / hdr_sdr.cu ----
     __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, HdrSource hs);
     __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
+    __global__ void decode_rows_p010_dovi_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, DoviParams p, HdrPeakMap map);
     __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map);
     __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     __global__ void encode_rows_rgba16f_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc);   // encode_10bit.cu
@@ -159,6 +160,19 @@ bool CUDA_ImageProcess::decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& t
     dim3 grid((t.srcH + 1) / 2, t.count);   // 1 ブロック = 1 タイルの Y 2 行 + UV 1 行
     cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_to_rgba16f_kernel, grid, block, args, 0, stream);
     return launch_check(err, "decode_rows_p010_to_rgba16f_kernel");
+}
+
+bool CUDA_ImageProcess::decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const DoviParams& params, const HdrPeakMap& map, cudaStream_t stream)
+{
+    static_assert(sizeof(SplitSurf) + sizeof(P010Tiles) + sizeof(DoviParams) + sizeof(HdrPeakMap) + 64 <= 4096, "カーネルの引数は 4096 バイトまで");
+    HdrPeakMap m = map;
+    P010Tiles t = tiles;
+    DoviParams p = params;
+    void* args[] = { &out, &t, &outW, &outH, &p, &m };
+    dim3 block(256);
+    dim3 grid((t.srcH + 1) / 2, t.count);
+    cudaError_t err = cudaLaunchKernel((const void*)decode_rows_p010_dovi_to_rgba16f_kernel, grid, block, args, 0, stream);
+    return launch_check(err, "decode_rows_p010_dovi_to_rgba16f_kernel");
 }
 
 bool CUDA_ImageProcess::decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,

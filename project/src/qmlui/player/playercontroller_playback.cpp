@@ -4,6 +4,7 @@
 #include "src/videoprocess/decode_thread.h"
 
 #include <algorithm>
+#include <cmath>
 
 // ==============================================================
 // 再生操作
@@ -54,7 +55,7 @@ void PlayerController::jumpBy(bool forward)
 
     switch (g_AppSettings.frame_jump_mode) {
     case JUMP_MODE_SECOND: {
-        const int d = int(VideoInfo.fps * g_AppSettings.jumpValueSecond);
+        const int d = int(std::lround(VideoInfo.fps * g_AppSettings.jumpValueSecond));   // 切り捨てると 29.97fps の 1 秒が 29 コマになる
         highResSeek(forward ? base + d : base - d);
         break;
     }
@@ -68,7 +69,7 @@ void PlayerController::jumpBy(bool forward)
         }
         break;
     case JUMP_MODE_TARGETFRAME:
-        highResSeek(g_AppSettings.jumpValueFrameNo);
+        highResSeek(jumpFrameNo());
         break;
     }
 }
@@ -200,11 +201,17 @@ void PlayerController::setRangeEndFrame(int frame)
     pushPlayIntoRange();
 }
 
+// 指定フレームの番号。開いている動画の最後のコマまでに収める（保存してある値はそのまま。長い動画に戻れば元の番号になる）
+int PlayerController::jumpFrameNo() const
+{
+    return run_decode_thread ? std::min(g_AppSettings.jumpValueFrameNo, VideoInfo.max_framesNo) : g_AppSettings.jumpValueFrameNo;
+}
+
 int PlayerController::jumpValue() const
 {
     switch (g_AppSettings.frame_jump_mode) {
     case JUMP_MODE_FRAME:       return g_AppSettings.jumpValueFrame;
-    case JUMP_MODE_TARGETFRAME: return g_AppSettings.jumpValueFrameNo;
+    case JUMP_MODE_TARGETFRAME: return jumpFrameNo();
     default:                    return g_AppSettings.jumpValueSecond;
     }
 }
@@ -237,7 +244,7 @@ void PlayerController::setJumpValue(int value)
     case JUMP_MODE_TARGETFRAME:
         if (value < 0) value = 0;
         if (open && value > maxF) value = maxF;
-        g_AppSettings.jumpValueFrameNo = value;
+        if (value != jumpFrameNo()) g_AppSettings.jumpValueFrameNo = value;   // 見えている番号のままなら、収める前の値を残す
         break;
     }
     emit jumpChanged();
@@ -249,7 +256,7 @@ QString PlayerController::jumpLabel(bool forward) const
     case JUMP_MODE_FRAME:
         return QString("%1%2f").arg(forward ? "+" : "-").arg(g_AppSettings.jumpValueFrame);
     case JUMP_MODE_TARGETFRAME:
-        return QString("#%1").arg(g_AppSettings.jumpValueFrameNo);
+        return QString("#%1").arg(jumpFrameNo());
     default:
         return QString("%1%2s").arg(forward ? "+" : "-").arg(g_AppSettings.jumpValueSecond);
     }

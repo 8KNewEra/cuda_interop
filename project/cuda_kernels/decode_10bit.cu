@@ -25,6 +25,7 @@
 #include "split_image.h"
 #include "yuv_matrix.h"
 #include "hdr_grade.h"
+#include "dovi_color.h"
 #include "proc_color.cuh"
 #include "write_area.h"
 #include "hdr_peak.h"        // HdrPeakMap（場面ごとの明るさの、測る点の値）
@@ -40,13 +41,17 @@ __device__ __forceinline__ unsigned short to_u16(float v)
 __device__ __forceinline__ ushort4 rgba16_px(float R, float G, float B) { return make_ushort4(to_u16(R), to_u16(G), to_u16(B), 65535); }
 __device__ __forceinline__ void write_rgba16(const SplitSurf& out, int x, int y, float R, float G, float B) { out.write(rgba16_px(R, G, B), x, y); }
 
-// HDR: 信号（R'G'B'）→ BT.2020 のリニアにして RGBA16F へ。測る点なら map にも
-__device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, HdrSource src, const HdrPeakMap& map)
+// HDR: BT.2020 のリニア → RGBA16F。測る点なら map にも
+__device__ __forceinline__ void write_linear16f(const SplitSurf& out, int x, int y, HdrRgb c, const HdrPeakMap& map)
 {
-    const HdrRgb c = hdrToLinear(R, G, B, src);
     if (map.wants(x, y)) map.put(x, y, c);
     out.write(make_ushort4(__half_as_ushort(__float2half_rn(c.r)), __half_as_ushort(__float2half_rn(c.g)),
                            __half_as_ushort(__float2half_rn(c.b)), __half_as_ushort(__float2half_rn(1.0f))), x, y);
+}
+// 信号（R'G'B'）→ BT.2020 のリニアにして RGBA16F へ
+__device__ __forceinline__ void write_rgba16f(const SplitSurf& out, int x, int y, float R, float G, float B, HdrSource src, const HdrPeakMap& map)
+{
+    write_linear16f(out, x, y, hdrToLinear(R, G, B, src), map);
 }
 
 // 10bit の Y / U / V → RGB（0..1）。BT.709 limited は以前の式・値そのまま
@@ -165,6 +170,23 @@ extern "C"
 __global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
 {
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src, map });
+}
+
+// Dolby Vision プロファイル 5（専用の色形式。dovi_color.h）。読み方は同じで、色の計算だけ違う
+namespace {
+struct WriteDovi {
+    SplitSurf  out;
+    const DoviParams& p;
+    HdrPeakMap map;
+    __device__ void operator()(int Y, int U, int V, int x, int y) const { write_linear16f(out, x, y, doviToLinear(Y, U, V, p), map); }
+};
+}
+
+//   補正の表（2.6KB）は __grid_constant__ で引数のまま読む。付けないと、番号で引くために全スレッドが自分の作業領域へ写す
+extern "C"
+__global__ void decode_rows_p010_dovi_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, const __grid_constant__ DoviParams p, HdrPeakMap map)
+{
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteDovi{ out, p, map });
 }
 
 // 変換しながら補正（hdr_grade.h）をかけて out へ。補正前が要る所は in にも書く（どこを書くかは WriteArea）。

@@ -11,6 +11,7 @@
 #include "cuda_kernels/write_area.h"       // WriteArea
 #include "cuda_kernels/tiles_10bit.h"      // P010Tiles / NV12Tiles（10bit 経路の引数）
 #include "cuda_kernels/split_image.h"      // SplitSurf / SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
+#include "cuda_kernels/dovi_color.h"       // DoviParams
 #include "cuda_kernels/yuv_matrix.h"       // YuvCoef（デコードの変換の色の行列とレンジ）
 #include "cuda_kernels/plane_layout.h"     // PlaneLayout / PlanePtrs（CPU デコードのプレーンの読み方）
 #include "cuda_kernels/histogram_10bit.h"  // HistData10（10bit 経路のヒストグラム、1024 段）
@@ -41,6 +42,8 @@ public:
     //   perPixel: 画素ごとの予備（先頭・pitch が 16 の倍数でないとき。詰めたタイルは扱えない）
     bool decode_p010_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
                                 HdrSource hs, bool perPixel, const HdrPeakMap& map, cudaStream_t stream);
+    //   Dolby Vision プロファイル 5（dovi_color.h）。行ごとのカーネルだけ
+    bool decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const DoviParams& params, const HdrPeakMap& map, cudaStream_t stream);
     //   変換しながら補正をかけて out（処理後）へ。補正前が要る所は in へも（area）。行ごとのカーネルだけ
     bool decode_p010_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, int outW, int outH, const YuvCoef& c,
                                        HdrSource hs, const HdrGradeArgs& grade, const HdrPeakMap& map, cudaStream_t stream);

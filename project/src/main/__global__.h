@@ -11,6 +11,7 @@
 #include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
 #include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
 #include "src/videoprocess/common/source_color.h"   // SourceTag / SourceColor（素材の色）
+#include "cuda_kernels/dovi_color.h"    // DoviParams（Dolby Vision のコマごとの補正）
 #include <algorithm>
 #include <atomic>
 #include <memory>
@@ -528,6 +529,8 @@ struct VideoFrame {
     int      packed_delta = 0;
     // 詰めたタイルの解凍がまだ（使う側が変換の前に run する。空なら解凍済み）。decode_ready はそれ以外（取り込み）の完了
     std::shared_ptr<PendingExpand> pending_expand;
+    // Dolby Vision の補正（SourceColor::dovi のとき。RPU から。空なら標準の値）
+    std::shared_ptr<const DoviParams> dovi;
 
     // --- SRC_CPU_PLANES のとき使用 ---
     //   CPUデコード結果をGPUへ上げただけのプレーン（か NVDEC の出力の面）を直接指す（RGBA化しない）

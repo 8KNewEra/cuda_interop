@@ -217,12 +217,14 @@ void PlayerController::applySource()
 QString PlayerController::sourceTag() const
 {
     if (!run_decode_thread || opening_) return {};
+    if (VideoInfo.tag.dvReadable) return QStringLiteral("Dolby Vision %1").arg(VideoInfo.tag.dvProfile);
     return VideoInfo.tag.trc == HDR_TRC_PQ ? QStringLiteral("PQ") : VideoInfo.tag.trc == HDR_TRC_HLG ? QStringLiteral("HLG") : QStringLiteral("SDR");
 }
 
 QString PlayerController::sourcePrimTag() const
 {
     if (!run_decode_thread || opening_) return {};
+    if (VideoInfo.color.dovi) return {};   // 色域は決まっているので選べない
     switch (VideoInfo.tag.primaries) {   // AVColorPrimaries の番号
     case 1:                 return QStringLiteral("BT.709");
     case 5: case 6: case 7: return QStringLiteral("BT.601");

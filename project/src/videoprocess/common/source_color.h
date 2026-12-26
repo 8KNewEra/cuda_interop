@@ -30,7 +30,8 @@ struct SourceTag {
     float peakNit       = kHdrDefaultPeakNit;    // PQ として読むときの最大の明るさ
     hdrlight::Light light;                       // 明るさの情報（PQ でなくても控える。後から PQ として読むことがある）
     int   dvProfile     = 0;                     // Dolby Vision のプロファイル（0 = 違う）
-    bool  dvOnly        = false;                 //   普通の HDR と互換が無い（プロファイル 5 など。専用の色形式なので正しく出ない）
+    bool  dvOnly        = false;                 //   普通の HDR と互換が無い（プロファイル 5 など。専用の色形式）
+    bool  dvReadable    = false;                 //   dvOnly のうち、補正の情報（RPU）を読んで正しく出せるもの（HEVC のプロファイル 5 を NVDEC で読むとき）
 };
 
 struct SourceColor {
@@ -40,6 +41,7 @@ struct SourceColor {
     bool  fullRange     = false;
     // HDR（trc が HDR_TRC_NONE なら SDR）
     int   trc           = HDR_TRC_NONE;
+    bool  dovi          = false;                 // Dolby Vision の専用の色形式として読む（cuda_kernels/dovi_color.h。行列・原色の印は使わない）
     int   hdrPrim       = HDR_PRIM_BT2020;       // HdrPrim。読み込むときに BT.2020 へ直す
     float peakNit       = kHdrDefaultPeakNit;    // 最大の明るさ。PQ でなければ常に 1000
     hdrlight::Light light;                       // HDR のまま書き出すときに引き継ぐ（PQ だけ）
@@ -55,6 +57,17 @@ struct SourceColor {
     static SourceColor resolve(const SourceTag& t, int kind, int prim)
     {
         SourceColor c;
+        if (t.dvReadable && (kind == SOURCE_AUTO || kind == SOURCE_PQ)) {   // 読んだ後は BT.2020 のリニア。書き出しなどは PQ・BT.2020 の素材と同じ
+            c.dovi = true;
+            c.trc = HDR_TRC_PQ;
+            c.primaries = AVCOL_PRI_BT2020;
+            c.sdrPrim = HDR_PRIM_BT2020;
+            c.matrix = YUVMAT_BT2020;
+            c.fullRange = t.fullRange;
+            c.peakNit = t.peakNit;
+            c.light = t.light;
+            return c;
+        }
         c.trc = kind == SOURCE_SDR ? HDR_TRC_NONE : kind == SOURCE_PQ ? HDR_TRC_PQ : kind == SOURCE_HLG ? HDR_TRC_HLG : t.trc;
         const bool forced = c.trc != HDR_TRC_NONE && t.trc == HDR_TRC_NONE;
 

@@ -246,7 +246,7 @@ public:
     void setHdrCurve(int curve);
     bool gamutSoft() const { return g_AppSettings.gamut_soft; }
     void setGamutSoft(bool on);
-    int  dolbyOnly() const { return run_decode_thread && !opening_ && VideoInfo.tag.dvOnly ? VideoInfo.tag.dvProfile : 0; }
+    int  dolbyOnly() const { return run_decode_thread && !opening_ && VideoInfo.tag.dvOnly && !VideoInfo.tag.dvReadable ? VideoInfo.tag.dvProfile : 0; }
     int  sourcePrim() const { return g_AppSettings.source_prim; }
     void setSourcePrim(int prim);
     QString sourcePrimTag() const;
@@ -294,6 +294,7 @@ public:
 
     int    jumpMode() const { return g_AppSettings.frame_jump_mode; }
     int    jumpValue() const;
+    int    jumpFrameNo() const;
     double speed() const    { return g_AppSettings.video_speed_ratio; }
     int    volume() const   { return g_AppSettings.audio_volume; }
     void setJumpMode(int mode);

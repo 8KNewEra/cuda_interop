@@ -147,6 +147,8 @@ protected:
     //   get_last_frame_pts が終端へシークする前に呼ぶ（set_color_info が使う）
     void   read_hdr_light();
     void   set_hdr_info(const AVCodecParameters* par);   // HDR の伝達特性・原色・明るさの情報（set_color_info から）
+    virtual bool can_read_dovi() const { return false; }   // プロファイル 5 の RPU を読んで渡せるか（nvgpudecode）
+    double stream_dovi_nit_ = 0;                        // read_hdr_light が RPU から読んだ、素材の最大の明るさ（0 = 無い）
     hdrlight::Light stream_light_;                      // read_hdr_light が読んだもの
     // インデックスから 1 フレームぶんの pts を実測する。0 = 判定不能。
     int    detect_pts_per_frame(int stream_index);

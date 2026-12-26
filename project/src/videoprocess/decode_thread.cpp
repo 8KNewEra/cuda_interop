@@ -22,6 +22,7 @@ extern "C" {
 }
 #include "cuda_kernels/hdr_color.h"
 #include "src/videoprocess/common/source_color.h"
+#include "src/videoprocess/common/dovi_rpu.h"
 
 #include <cmath>
 
@@ -539,6 +540,13 @@ static hdrlight::Light container_light(const AVCodecParameters* par)
     return l;
 }
 
+// 入れ物に書いてある Dolby Vision の設定（無ければ null）
+static const AVDOVIDecoderConfigurationRecord* dolby_config(const AVCodecParameters* par)
+{
+    const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    return sd ? reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sd->data) : nullptr;
+}
+
 // HDR（PQ / HLG）か・原色・最大の明るさ（docs/PLAN_HDR.md 2）。書いてあるとおりに控え、素材の種類（設定）を当てて使う値を作る
 //   最大の明るさは MaxCLL → 作ったモニターの最大 → 1000 nit の順。どちらも、入れ物に書いてあるものを先に、無ければ映像の中のもの（read_hdr_light）を使う
 void decode_thread::set_hdr_info(const AVCodecParameters* par)
@@ -548,15 +556,15 @@ void decode_thread::set_hdr_info(const AVCodecParameters* par)
     const int trc = stream_light_.preferredTrc > 0 ? stream_light_.preferredTrc : int(par->color_trc);
     VideoInfo.tag.trc = trc == AVCOL_TRC_SMPTE2084 ? HDR_TRC_PQ : trc == AVCOL_TRC_ARIB_STD_B67 ? HDR_TRC_HLG : HDR_TRC_NONE;
 
-    // Dolby Vision（入れ物に書いてある設定）。互換の番号が 0 のもの（プロファイル 5 など）は専用の色形式なので、知らせるだけにする
+    // Dolby Vision。互換の番号が 0 のもの（プロファイル 5 など）は専用の色形式。読めるもの（dvReadable）は補正の情報を使って出し、ほかは知らせるだけ
     VideoInfo.tag.dvProfile = 0;
-    VideoInfo.tag.dvOnly = false;
-    if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF)) {
-        const auto* c = reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(sd->data);
+    VideoInfo.tag.dvOnly = VideoInfo.tag.dvReadable = false;
+    if (const auto* c = dolby_config(par)) {
         VideoInfo.tag.dvProfile = c->dv_profile;
         VideoInfo.tag.dvOnly    = c->dv_bl_signal_compatibility_id == 0;
+        VideoInfo.tag.dvReadable = VideoInfo.tag.dvOnly && c->dv_profile == 5 && can_read_dovi();
         qInfo().noquote() << QString("[decode] Dolby Vision プロファイル %1（%2）").arg(c->dv_profile)
-                                 .arg(VideoInfo.tag.dvOnly ? "普通の HDR と互換が無い。色は正しく出ない" : "互換の HDR / SDR として出す");
+                                 .arg(VideoInfo.tag.dvReadable ? "専用の色形式。補正の情報を読んで出す" : VideoInfo.tag.dvOnly ? "普通の HDR と互換が無い。色は正しく出ない" : "互換の HDR / SDR として出す");
         // 映像に色の印が無くても、互換の番号から中身が分かる（1・6 = HDR10、4 = HLG）。変換し直したファイルで印が落ちていることがある
         const int compat = c->dv_bl_signal_compatibility_id;
         if (trc == AVCOL_TRC_UNSPECIFIED && (compat == 1 || compat == 6 || compat == 4)) {
@@ -576,9 +584,10 @@ void decode_thread::set_hdr_info(const AVCodecParameters* par)
     double nit = 0;
     QString from = "情報なし";
     if (l.maxCll > 0)            { nit = l.maxCll;       from = boxCll ? "入れ物の MaxCLL" : "映像の中の MaxCLL"; }
+    else if (VideoInfo.tag.dvReadable && stream_dovi_nit_ > 0) { nit = stream_dovi_nit_; from = "Dolby Vision の RPU"; }
     else if (l.masteringMax > 0) { nit = l.masteringMax; from = box.masteringMax > 0 ? "入れ物の作ったモニターの最大" : "映像の中の作ったモニターの最大"; }
     VideoInfo.tag.peakNit = nit > 0 ? float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit))) : kHdrDefaultPeakNit;
-    if (VideoInfo.tag.trc == HDR_TRC_PQ)
+    if (VideoInfo.tag.trc == HDR_TRC_PQ || VideoInfo.tag.dvReadable)
         qInfo().noquote() << QString("[decode] 素材の最大の明るさ: %1 nit（%2）").arg(VideoInfo.tag.peakNit, 0, 'f', 0).arg(from);
     apply_source_kind(g_AppSettings.source_kind, g_AppSettings.source_prim);
 }
@@ -590,6 +599,10 @@ void decode_thread::apply_source_kind(int kind, int prim)
     DecodeInfo& v = DecodeInfoManager::getInstance().getSettingsNonConst();
     v.color = SourceColor::resolve(v.tag, kind, prim);
     const SourceColor& c = v.color;
+    if (c.dovi) {
+        qInfo().noquote() << QString("[decode] HDR 素材: Dolby Vision（IPT-PQ-c2）、最大 %1 nit").arg(c.peakNit, 0, 'f', 0);
+        return;
+    }
     static const char* const kPrim[] = { "BT.2020", "BT.709", "P3" };   // HdrPrim の順
     const QString primSet = prim == SOURCE_PRIM_AUTO ? "" : "（手動）";
     if (c.trc == HDR_TRC_NONE) {
@@ -827,12 +840,15 @@ int64_t decode_thread::decode_tail_last_pts(int64_t seek_pts)
 void decode_thread::read_hdr_light()
 {
     stream_light_ = {};
+    stream_dovi_nit_ = 0;
     const AVCodecParameters* par = fmt_ctx->streams[vd[0].stream_index]->codecpar;
     // PQ の明るさの情報と、「優先する伝達特性」（伝達特性の印が BT.2020 の SDR か、無いもの）。BT.709 などの普通の動画では読まない
     const bool pq = par->color_trc == AVCOL_TRC_SMPTE2084;
-    if (!pq && par->color_trc != AVCOL_TRC_BT2020_10 && par->color_trc != AVCOL_TRC_BT2020_12 && par->color_trc != AVCOL_TRC_UNSPECIFIED) return;
+    const auto* dv = dolby_config(par);
+    const bool isP5 = dv && dv->dv_profile == 5 && par->codec_id == AV_CODEC_ID_HEVC;   // 色の印に関係なく、RPU から最大の明るさを読む
+    if (!isP5 && !pq && par->color_trc != AVCOL_TRC_BT2020_10 && par->color_trc != AVCOL_TRC_BT2020_12 && par->color_trc != AVCOL_TRC_UNSPECIFIED) return;
     const hdrlight::Light box = container_light(par);
-    if (pq && box.maxCll > 0 && box.masteringMax > 0) return;   // 入れ物に全部書いてある
+    if (!isP5 && pq && box.maxCll > 0 && box.masteringMax > 0) return;   // 入れ物に全部書いてある
     hdrlight::Codec codec;
     switch (par->codec_id) {
     case AV_CODEC_ID_HEVC: codec = hdrlight::Codec::Hevc; break;
@@ -847,6 +863,10 @@ void decode_thread::read_hdr_light()
         if (packet->stream_index == vd[0].stream_index && packet->size > 0) {
             seen++;
             hdrlight::read(codec, par->extradata, size_t(std::max(0, par->extradata_size)), packet->data, size_t(packet->size), stream_light_);
+            if (isP5 && stream_dovi_nit_ == 0) {
+                dovi::Reader rpu;
+                if (const auto r = rpu.read(par->extradata, size_t(std::max(0, par->extradata_size)), packet->data, size_t(packet->size))) stream_dovi_nit_ = r->peakNit;
+            }
             done = stream_light_.any() || (packet->flags & AV_PKT_FLAG_KEY);
         }
         av_packet_unref(packet);

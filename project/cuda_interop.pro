@@ -140,6 +140,7 @@ HEADERS += \
     $$PWD/src/videoprocess/common/xfer_codec.h \
     $$PWD/src/videoprocess/common/hdr_light.h \
     $$PWD/src/videoprocess/common/source_color.h \
+    $$PWD/src/videoprocess/common/dovi_rpu.h \
     $$PWD/src/info/info_thread.h \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
@@ -243,6 +244,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       display_view.cu    : 表示用の縮小（面積平均）と表示ツール（比較・チャンネル・ゼブラ・タイル境界）。
 #                            全解像度 → 表示の大きさの組のテクスチャ（RGBA16F）。引数の構造体は display_view.h
 #       hdr_color.h        : HDR 素材（PQ / HLG）の色の計算（リニア化・SDR への圧縮。カーネルとホストで共用。docs/PLAN_HDR.md）
+#       dovi_color.h       : Dolby Vision プロファイル 5 の色の計算（コマごとの補正 → BT.2020 のリニア。カーネルとホストで共用）
 #       proc_color.cuh     : SDR 素材の補正の 1 画素の式（proc_filters と、変換しながら補正する decode_* で共用）
 #       write_area.h       : 変換しながら補正するとき、補正前・補正後のどこを書くか（SDR / HDR 共通）
 #       hdr_grade.h        : HDR 素材の補正（画像補正・色補正・トーンカーブ）の式と補正の目盛り（カーネルとホストで共用）

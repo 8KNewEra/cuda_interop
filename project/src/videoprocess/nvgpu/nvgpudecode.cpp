@@ -295,6 +295,7 @@ void nvgpudecode::flush_decoders()
 {
     decode_thread::flush_decoders();
     clear_pending();
+    dovi_queue_.clear();
 }
 
 // 終端: デコーダに残っている出力を出させる（2 回目以降は AVERROR_EOF が返るだけ）
@@ -309,6 +310,7 @@ void nvgpudecode::send_eof(int i)
 //     受け取れたときも送り直す（以前は受け取れたらそのパケットを捨てていた）
 bool nvgpudecode::send_video_packet()
 {
+    if (VideoInfo.tag.dvReadable) read_dovi(packet);
     int r = avcodec_send_packet(vd[0].codec_ctx, packet);
     bool got = false;
     if (r == AVERROR(EAGAIN)) {
@@ -318,6 +320,37 @@ bool nvgpudecode::send_video_packet()
     if (r < 0 && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
     if (got) return true;
     return r == 0 && receive_into_slot(0);
+}
+
+// ---- Dolby Vision プロファイル 5 の補正の情報 ----
+bool nvgpudecode::can_read_dovi() const
+{
+    return vd.size() == 1 && !planeMode_ && VideoInfo.bitdepth == 10
+        && fmt_ctx->streams[vd[0].stream_index]->codecpar->codec_id == AV_CODEC_ID_HEVC;
+}
+
+void nvgpudecode::read_dovi(const AVPacket* p)
+{
+    const AVCodecParameters* par = fmt_ctx->streams[vd[0].stream_index]->codecpar;
+    const auto r = dovi_reader_.read(par->extradata, size_t(std::max(0, par->extradata_size)), p->data, size_t(std::max(0, p->size)));
+    if (!r) {   // このコマは前のコマの補正で出す
+        if (++dovi_misses_ <= 5) qWarning() << "[nvgpudecode] Dolby Vision の RPU を読めないパケット pts =" << p->pts;
+        return;
+    }
+    dovi_queue_.emplace_back(p->pts != AV_NOPTS_VALUE ? p->pts : p->dts, std::make_shared<const DoviParams>(r->params));
+    while (dovi_queue_.size() > 64) dovi_queue_.pop_front();   // デコーダの遅れ（並べ替え ＋ 出力の遅れ）は 20 枚ほど
+}
+
+// 出てきたコマの pts に一番近いものを付ける（cuvid を通ると pts が 1 ずれることがある）。無ければ前のコマのまま
+void nvgpudecode::attach_dovi(int64_t pts)
+{
+    if (pts == AV_NOPTS_VALUE) return;
+    const int64_t tol = std::max<int64_t>(1, half_frame_pts());
+    int64_t best = tol + 1;
+    for (const auto& [t, params] : dovi_queue_) {
+        const int64_t d = std::abs(t - pts);
+        if (d < best) { best = d; Frame.dovi = params; }
+    }
 }
 
 // 1 本: 終わりでデコーダに残りを出させて 1 コマ受け取る
@@ -557,6 +590,7 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
         Frame.tile_w     = VideoInfo.width;
         Frame.tile_h     = VideoInfo.height;
     }
+    if (VideoInfo.tag.dvReadable) attach_dovi(vd[0].hw_frames[ringNo]->best_effort_timestamp);
 
     std::vector<int> remoteTiles;   // このコマで別の GPU から送るタイル（transfer_remote）
     for (uint8_t& p : Frame.tile_packed) p = 0;   // 詰めたタイルは transfer_compressed が付け直す

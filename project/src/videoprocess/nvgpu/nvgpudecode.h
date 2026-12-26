@@ -3,6 +3,7 @@
 
 #include "src/videoprocess/decode_thread.h"
 #include "src/videoprocess/common/xfer_codec.h"
+#include "src/videoprocess/common/dovi_rpu.h"
 
 #include <deque>
 #include <QSet>
@@ -38,6 +39,13 @@ protected:
     // 1 本（タイル分割なし）の 3 つ: 送って受け取る・終わりで残りを出させる・送る（流れは decode_thread の play_single / seek_single）
     bool send_video_packet() override;
     bool drain_one() override;
+    // Dolby Vision プロファイル 5: 送るパケットから補正の情報（RPU）を読み、出てきたコマに pts で付ける（docs/PLAN_HDR.md 6）
+    bool can_read_dovi() const override;
+    void read_dovi(const AVPacket* p);
+    void attach_dovi(int64_t pts);
+    dovi::Reader dovi_reader_;
+    std::deque<std::pair<int64_t, std::shared_ptr<const DoviParams>>> dovi_queue_;   // 送ったパケットの pts と補正（送った順）
+    int dovi_misses_ = 0;                    // RPU の読めなかったパケットの数（最初の数回だけログに出す）
     void publish_frame() override { publish_decode_frame(); }
     bool collect_tile_frames(std::vector<bool>& got, std::vector<int64_t>& pts, int& got_count);   // 各タイルから 1 枚。true = 終端
     int64_t half_frame_pts() const { return VideoInfo.pts_per_frame > 1.0 ? int64_t(VideoInfo.pts_per_frame / 2.0) : 0; }   // タイル間の pts の許容差
