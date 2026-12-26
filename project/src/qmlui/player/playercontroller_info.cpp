@@ -117,26 +117,8 @@ QVariantMap PlayerController::buildVideoInfo() const
             if (VideoInfo.color_guessed) px += tr("（推定）");
             if (VideoInfo.yuv_full_range) px += " · Full";
         }
-        if (g_AppSettings.source_kind != SOURCE_AUTO) {
-            static const char* const kKind[] = { "", "SDR", "PQ", "HLG" };
-            px += tr("（%1 として読む）").arg(QLatin1String(kKind[std::clamp(g_AppSettings.source_kind, 0, 3)]));
-        }
-        if (g_AppSettings.source_prim != SOURCE_PRIM_AUTO) {
-            static const char* const kPrim[] = { "", "BT.709", "P3", "BT.2020" };
-            px += tr("（色の範囲は %1 として読む）").arg(QLatin1String(kPrim[std::clamp(g_AppSettings.source_prim, 0, 3)]));
-        }
-        if (const QString wide = wideSdr(); !wide.isEmpty()) px += (engine_ && engine_->hdrOut().on() ? tr(" · 色の範囲 %1（広いまま表示）") : tr(" · 色の範囲 %1 → BT.709")).arg(wide);
-        if (VideoInfo.dv_profile > 0) px += (VideoInfo.dv_only ? tr(" · Dolby Vision %1（色は正しく出ません）") : tr(" · Dolby Vision %1（互換の色で表示）")).arg(VideoInfo.dv_profile);
-        if (engine_ && engine_->hdrSource()) {   // HDR 素材: どう出しているか（docs/RENDER_CORE.md 1.5）
-            const VideoEngine::HdrOut out = engine_->hdrOut();
-            const int peak = qRound(VideoInfo.hdr_peak_nit);
-            const int scene = qRound(engine_->scenePeakNit());   // 圧縮の基準が場面ごとなら、今の場面の最大
-            if (!out.on())           px += tr(" → SDR（最大 %1 nit を圧縮）").arg(peak);
-            else if (out.maxNit > 0) px += tr(" → HDR（モニターの %1 nit に合わせる・素材の最大 %2 nit）").arg(qRound(out.maxNit)).arg(peak);
-            else                     px += tr(" → HDR（圧縮なし・素材の最大 %1 nit）").arg(peak);
-            if (scene > 0) px += tr("・今の場面 %1 nit").arg(scene);
-        }
         m["pixel"] = px;
+        m["color"] = colorText();
     }
     // 音声: "AAC LC · 48 kHz · 6ch → 2ch"（ダウンミックスしているときは元と再生のチャンネル数）
     QString audio = srcAudio_;
@@ -207,6 +189,38 @@ QVariantList PlayerController::buildGpus() const
         list << m;
     }
     return list;
+}
+
+// 動画情報の Color の行: 素材の色 → 画面への出し方（"HLG 1000 nit → HDR 603 nit"、"P3 (manual) → BT.709" など）。
+//   普通の SDR 素材を書いてあるとおりに読んでいれば空（docs/RENDER_CORE.md 1.5・1.8）
+QString PlayerController::colorText() const
+{
+    const bool hdr = engine_ && engine_->hdrSource();
+    const QString wide = wideSdr();
+    QStringList src;
+    if (VideoInfo.dv_profile > 0)
+        src << QString("Dolby Vision %1%2").arg(VideoInfo.dv_profile).arg(VideoInfo.dv_only ? " (unsupported)" : "");
+    const bool kindSet = g_AppSettings.source_kind != SOURCE_AUTO;
+    if (hdr || kindSet) {
+        QString kind = !hdr ? "SDR" : VideoInfo.hdr_trc == HDR_TRC_HLG ? "HLG" : "PQ";
+        if (hdr)     kind += QString(" %1 nit").arg(qRound(VideoInfo.hdr_peak_nit));
+        if (kindSet) kind += " (manual)";
+        src << kind;
+    }
+    if (g_AppSettings.source_prim != SOURCE_PRIM_AUTO) {
+        static const char* const kPrim[] = { "", "BT.709", "P3", "BT.2020" };
+        src << QString("%1 (manual)").arg(QLatin1String(kPrim[std::clamp(g_AppSettings.source_prim, 0, 3)]));
+    } else if (!wide.isEmpty()) {
+        src << wide;
+    }
+    QString s = src.join(" · ");
+    if (!hdr && wide.isEmpty()) return s;
+
+    const VideoEngine::HdrOut out = engine_ ? engine_->hdrOut() : VideoEngine::HdrOut();
+    if (!out.on()) return s + (hdr ? " → SDR" : " → BT.709");
+    s += " → HDR";
+    if (out.maxNit > 0) s += QString(" %1 nit").arg(qRound(out.maxNit));   // 「モニターに合わせる」の最大
+    return s;
 }
 
 QVariantMap PlayerController::videoInfo() const

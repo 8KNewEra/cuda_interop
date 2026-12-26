@@ -21,6 +21,7 @@ ColumnLayout {
         Layout.fillWidth: true
         enabled: root.p.zebraHighOn
         label: "レベル"
+        tip: "このレベル以上の領域に縞模様を表示（輝度は Rec.709）"
         fieldWidth: 58
         from: 50; to: 100; unit: "%"
         value: root.p.zebraHighLevel
@@ -40,17 +41,10 @@ ColumnLayout {
         Layout.fillWidth: true
         enabled: root.p.zebraLowOn
         label: "レベル"
+        tip: "このレベル以下の領域に縞模様を表示（輝度は Rec.709）"
         fieldWidth: 58
         from: 0; to: 50; unit: "%"
         value: root.p.zebraLowLevel
         onMoved: (v) => player.setFilterParam("zebraLowLevel", v)
-    }
-
-    Text {
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-        text: "白飛びはレベル以上、黒つぶれはレベル以下の領域に縞模様を表示します。輝度は Rec.709 の係数で算出します。"
-        color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
-        lineHeight: 1.3
     }
 }

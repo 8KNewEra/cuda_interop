@@ -232,7 +232,8 @@ flowchart LR
 | InfoPanel | 動画情報（左上）。基本情報 → 描画 fps → GPU ごとの使用率の推移 |
 | PerfHud | 性能 HUD（左下） |
 | HistogramPanel / ZoomNavigator | ヒストグラム、ズーム位置 |
-| FilterPanel | 右ドロワー。タブ「画像処理」「表示ツール」「モニター」。各 *Params.qml を並べる |
+| MainView の `styleToolTip` | ツールチップの見た目と位置（項目のすぐ上。ヘッダーのように上に入らない項目だけ下に出し、`chrome.cursorHeight()` = Windows のポインターの大きさの分だけ空ける）。アプリ中の `ToolTip` は 1 つの部品の使い回しなので、ここだけで全部に効く |
+| FilterPanel | 右ドロワー（ヘッダーの「映像設定」）。説明はツールチップだけに出す。タブ「画像処理」「表示ツール」「モニター」。各 *Params.qml を並べる |
 | EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |
 | AlphaChip | 透明な画像の背景の選択（市松・黒・白・無視） |
 | LayerChip | EXR のレイヤーの選択（2 つ以上あるときだけ） |
@@ -266,7 +267,7 @@ flowchart LR
 | `encoder` | EncodeController | エンコード設定の値・選択肢・GPU 表・進捗、`setValue(key, v)` / `start()` / `cancel()` |
 | `decodeSettings` | DecodeSettings | GPU ごとの重み、転送の圧縮、`apply(reopen)` / `cancel()` |
 | `shotSettings` | ScreenshotSettings | 画像保存の形式・圧縮・品質・深さ・ディザ |
-| `chrome` | WindowChrome | タイトルバーのドラッグ・最大化など（Windows） |
+| `chrome` | WindowChrome | タイトルバーのドラッグ・最大化など、マウスポインターの高さ（Windows） |
 
 `player.gaussianKernel` / `player.averagingKernel`（FilterKernel）、`player.mediaInfo`（MediaProbe）は子オブジェクトとして渡す。
 
@@ -303,6 +304,8 @@ flowchart LR
 タイトルバー  … ファイルメニュー（開く・保存〈書き出し〉・閉じる・プロパティ・デコード設定・全画面）、表示トグル（情報・ヒストグラム・性能）、ウィンドウボタン
 映像（VideoItem）
   ├ 重ね表示: 動画情報（左上）、ヒストグラム、性能 HUD（左下）、ズーム位置
+  │    縦に両方入らなければ性能 HUD を動画情報の右に並べ、横にも入らなければ縦に分け合う（MainView の `panelsBeside`・`panelsShare`）
+  │    上の中央の知らせは、左右のパネルを避けて置く（`noticeX`）
   ├ タイル境界の線と番号（tileGrid）、拡大時の画素グリッド（pixGrid）
   ├ スポイトの枠と値（eye）、比較表示のラベルと境目のドラッグ（cmpLabels）
   └ エンコード中の表示（encText）
@@ -350,20 +353,22 @@ flowchart LR
 
 - **画像処理タブ**（映像そのものを変える。ヒストグラム・画像保存・エンコードに入る）: 画像補正、色補正、トーンカーブ、ガウシアン、ソーベル、平均化。
 - **表示ツールタブ**（画面表示だけ。ヒストグラム・画像保存・エンコードには入らない）: 比較表示、チャンネル表示、タイル境界チェック、スポイト、ゼブラ。
-- **モニタータブ**（`MonitorParams.qml`）: 開いている素材を画面にどう出すか。動かすとすぐ映像に効く。関係のある項目だけを出す。並びは表の順（素材の種類は、選ぶと下の項目が入れ替わるので、ボタンが動かないよう一番上）。
+- **モニタータブ**（`MonitorParams.qml`）: 開いている素材を画面にどう出すか。動かすとすぐ映像に効く。関係のある項目だけを出す。
+  説明は常には出さず、マウスを載せたときのツールチップにする（`Segmented` の `options[].tip` と、項目名の `tip`）。項目名の右に今の値を出し、手で変えていれば警告色。
+  常に出す注意は、Dolby Vision とモニターの HDR がオフのときだけ。並びは表の順（素材の種類は、選ぶと下の項目が入れ替わるので、ボタンが動かないよう一番上）。
   | 項目 | 出すとき | 効く所 |
   |---|---|---|
   | 素材の種類（自動・SDR・PQ・HLG） | いつも（8bit では押せない） | 全部。今のファイルだけ |
-  | 素材の色の範囲（自動・BT.709・P3・BT.2020） | いつも | 画面、HDR 素材の保存・書き出し、SDR のエンコードの印。今のファイルだけ |
+  | 色域（自動・BT.709・P3・BT.2020） | いつも | 画面、HDR 素材の保存・書き出し、SDR のエンコードの印。今のファイルだけ |
   | 表示（モニターに合わせる・そのまま・SDR で表示） | HDR 素材 | 画面 |
-  | モニターの最大の明るさ（自動・手動） | HDR で出していて「モニターに合わせる」 | 画面 |
-  | 明るさの基準（場面ごと・動画全体）と、暗くなる時間 | HDR 素材 | 画面、SDR での保存・書き出し |
-  | 明るい所の縮め方（BT.2390・Spline） | HDR 素材 | 画面、SDR での保存・書き出し |
-  | BT.709 からはみ出す色（色合いを保つ・切る） | HDR 素材、HDR がオフのモニターで広い SDR | SDR で出す画面、HDR 素材の SDR での保存・書き出し |
+  | モニターの最大輝度（自動・手動） | HDR で出していて「モニターに合わせる」 | 画面 |
+  | ピーク輝度（シーンごと・動画全体）と、追従時間 | HDR 素材 | 画面、SDR での保存・書き出し |
+  | トーンマッピング（BT.2390・Spline） | HDR 素材 | 画面、SDR での保存・書き出し |
+  | 色域外の色（色相を維持・クリップ） | HDR 素材、HDR がオフのモニターで広い SDR | SDR で出す画面、HDR 素材の SDR での保存・書き出し |
   | 画面のガンマ（そのまま・2.2・2.4） | SDR で出しているとき | 画面 |
 
-  SDR 素材の原色が P3・BT.2020 なら、どう出しているかを知らせる。正しく出せない Dolby Vision も、ここと画面の上の知らせ（`dolbyNotice`）で伝える。式は `RENDER_CORE.md` 1.5〜1.9、素材の種類と色の範囲は `PLAN_HDR.md` 2。
-- 画像処理タブの上に「再生中のフィルタ」（品質重視 / 速さ重視。`player.filterFast`）。品質重視で再生が間に合わないと、欄の説明が橙になり（`filterSlow`）、
+  SDR 素材の原色が P3・BT.2020 のとき、どう出しているかは動画情報の Color の行に出る。正しく出せない Dolby Vision も、ここと画面の上の知らせ（`dolbyNotice`）で伝える。式は `RENDER_CORE.md` 1.5〜1.9、素材の種類と色の範囲は `PLAN_HDR.md` 2。
+- 画像処理タブの上に「再生中のフィルタ」（品質重視 / 速さ重視。`player.filterFast`）。品質重視で再生が間に合わないと、欄の下に注意が出て（`filterSlow`）、
   映像の上に「速さ重視にする」ボタン付きの知らせが出る（`filterSlowNotice`）。中身は `IMG_PROCESS_CORE.md` 5.7。
 - 処理の中身・設定値とカーネルの値の対応は `IMG_PROCESS_CORE.md` の 5〜10 節。
 - 共通仕様: 大項目が OFF の間は小項目を触れない。スライダーのダブルクリックで既定値。係数の直接編集は保存しない（サイズ・σ・正規化だけ ini に残る）。
@@ -373,6 +378,7 @@ flowchart LR
 ### 4.3 動画情報（InfoPanel）
 
 - 基本情報: ファイル名・デコーダ・デコード方式（マルチ GPU なら Decode GPU の行）・解像度・**Bit Depth**（例 `10bit 4:2:0 · PQ`）・
+  **Color**（色をどう読んで、どう出しているか。例 `HLG 1000 nit → HDR 603 nit`、`P3 (manual) → BT.709`。`PlayerController::colorText`。普通の SDR では出さない）・
   **Process/Render Depth**（例 `16bit / 10bit`、`16bit / 10bit → 8bit`。5 節）・fps・総フレーム・現在フレーム・**Audio**（例 `AAC LC · 48 kHz · 6ch → 2ch`）・**Vsync**（`On` / `On (adaptive)` / `Off` / `Fast Sync` ＋ ` · G-SYNC`。`RENDER_CORE.md` 2.5）。
   Bit Depth / Audio はファイルを開くとき `canUseGpuDecode` の中で一緒に読む（`srcPixel_` / `srcAudio_`）。
 - 描画フレームレート: 実測 / 目標と直近 60 秒の推移（破線 = 目標、一時停止中は線が途切れる）。このアプリはコマを落とさず遅れるだけなので、取りこぼし数は出していない。

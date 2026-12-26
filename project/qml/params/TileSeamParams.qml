@@ -15,7 +15,7 @@ ColumnLayout {
     Text {
         Layout.fillWidth: true
         text: root.tiled ? "タイル構成  " + root.cols + " × " + root.rows + "（" + (root.cols * root.rows) + " タイル）"
-                         : "この動画はタイル分割されていません。"
+                         : "タイル分割なし"
         color: enabled ? Theme.text2 : Theme.faint; font.family: Theme.font; font.pixelSize: 12
     }
 
@@ -45,7 +45,14 @@ ColumnLayout {
         Layout.fillWidth: true
         enabled: root.tiled
         spacing: 8
-        Text { Layout.fillWidth: true; text: "段差を強調"; color: enabled ? Theme.text2 : Theme.faint; font.family: Theme.font; font.pixelSize: 12 }
+        Text {
+            Layout.fillWidth: true
+            text: "段差を強調"; color: enabled ? Theme.text2 : Theme.faint; font.family: Theme.font; font.pixelSize: 12
+            HoverHandler { id: seamHover }
+            ToolTip.visible: seamHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: "タイルの継ぎ目の不自然な段差を指定色で表示\n補正前の映像で判定。平坦な領域では検出できない場合あり"
+        }
         ToggleSwitch { checked: root.p.seamHighlight; onToggled: player.setFilterParam("seamHighlight", checked) }
     }
     RowLayout {
@@ -66,17 +73,9 @@ ColumnLayout {
         labelWidth: 64
         fieldWidth: 58
         label: "しきい値"
+        tip: "検出する段差の大きさ（8bit 階調）"
         from: 1; to: 64; defaultValue: 8
         value: root.p.seamThreshold
         onMoved: (v) => player.setFilterParam("seamThreshold", v)
-    }
-
-    Text {
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-        text: "境界をまたぐ画素の差が、境界の内側の差よりしきい値（8bit 階調）以上大きい箇所を指定色で表示します。"
-              + "判定には補正前の映像を使用します。平坦な領域ではずれを検出できない場合があります。"
-        color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
-        lineHeight: 1.3
     }
 }

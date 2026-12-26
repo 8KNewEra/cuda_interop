@@ -230,6 +230,15 @@ ColumnLayout {
             color: enabled ? Theme.text2 : Theme.faint
             font.family: Theme.mono; font.pixelSize: 11
         }
+        Text {
+            text: "操作方法"
+            color: helpHover.hovered ? Theme.text2 : Theme.muted2; font.family: Theme.font; font.pixelSize: 11
+            HoverHandler { id: helpHover }
+            ToolTip.visible: helpHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: "クリックで制御点を追加、ドラッグで移動、右クリックで削除\nRGB カーブ、各チャンネルの順に適用"
+                          + (root.hdr ? "\n目盛りは輝度（nit）。203 nit = SDR の白。SDR 用のカーブとは別に保存" : "")
+        }
     }
 
     RowLayout {
@@ -257,14 +266,5 @@ ColumnLayout {
                 }
             }
         }
-    }
-
-    Text {
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-        text: "クリックで制御点を追加、ドラッグで移動、ダブルクリックまたは右クリックで削除します。RGB カーブを適用した後に、各チャンネルのカーブを適用します。"
-              + (root.hdr ? " 目盛りは明るさ（nit）で、203 が SDR の白です。SDR の動画のカーブとは別に保存します。" : "")
-        color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
-        lineHeight: 1.3
     }
 }

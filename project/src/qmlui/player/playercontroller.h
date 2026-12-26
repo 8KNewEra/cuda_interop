@@ -258,6 +258,7 @@ public:
     int  hdrSceneNit() const { return sceneNit_; }
     int  hdrMovieNit() const;
     QString wideSdr() const;
+    QString colorText() const;   // 動画情報の Color の行
     void setAlphaBackground(int bg);
     bool zebra() const { return g_AppSettings.zebraEnabled; }
     void setZebra(bool on);

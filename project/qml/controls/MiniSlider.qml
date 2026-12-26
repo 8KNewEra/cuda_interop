@@ -16,7 +16,13 @@ RowLayout {
     property int labelWidth: 64
     // 数値欄の幅。-1 なら桁数から自動。並べるときは同じ値を渡すとスライダーの長さがそろう
     property int fieldWidth: -1
+    property string tip: ""          // マウスを載せたときの説明（省ける）
     signal moved(int v)
+
+    HoverHandler { id: tipHover }
+    ToolTip.visible: tipHover.hovered && tip !== "" && !s.pressed
+    ToolTip.delay: 400
+    ToolTip.text: tip
 
     spacing: 6
     opacity: enabled ? 1.0 : 0.45

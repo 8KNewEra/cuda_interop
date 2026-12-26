@@ -3,7 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import ".."
 
-// 画像処理パネル（右側のドロワー）
+// 映像設定パネル（右側のドロワー。ヘッダーの「映像設定」）
+//   説明は常には出さず、マウスを載せたときのツールチップにする（項目名は kind、設定は各 *Params）
 //   タブで「画像処理」「表示ツール」「モニター」を切り替える
 //     画像処理  … 映像そのものを変える（ヒストグラム・画像保存・エンコードにも入る）
 //     表示ツール … 画面表示だけ（ヒストグラム・画像保存・エンコードには入らない）
@@ -22,11 +23,11 @@ Rectangle {
         { group: "proc", key: "gaussian",     name: "ガウシアンフィルタ", kind: "ぼかし・シャープ" },
         { group: "proc", key: "sobel",        name: "ソーベルフィルタ",   kind: "エッジ検出・ピーキング" },
         { group: "proc", key: "averaging",    name: "平均化フィルタ",     kind: "平滑化" },
-        { group: "view", key: "compare",      name: "比較表示",           kind: "補正前後を並べて表示" },
-        { group: "view", key: "channelView",  name: "チャンネル表示",     kind: "R・G・B・輝度を単色で表示" },
-        { group: "view", key: "tileSeam",     name: "タイル境界チェック", kind: "タイルのつなぎ目を確認" },
-        { group: "view", key: "eyedropper",   name: "スポイト",           kind: "画素の座標と値を表示" },
-        { group: "view", key: "zebra",        name: "ゼブラ表示",         kind: "白飛び・黒つぶれを警告表示" }
+        { group: "view", key: "compare",      name: "比較表示",           kind: "補正前後の比較" },
+        { group: "view", key: "channelView",  name: "チャンネル表示",     kind: "R・G・B・輝度をモノクロで表示" },
+        { group: "view", key: "tileSeam",     name: "タイル境界チェック", kind: "タイルの継ぎ目の確認" },
+        { group: "view", key: "eyedropper",   name: "スポイト",           kind: "カーソル位置の座標・RGB 値・輝度を表示" },
+        { group: "view", key: "zebra",        name: "ゼブラ表示",         kind: "白飛び・黒つぶれの警告表示" }
     ]
     property string tab: "proc"                  // "proc" = 画像処理、"view" = 表示ツール、"monitor" = モニター
     property string expandedKey: ""
@@ -134,10 +135,10 @@ Rectangle {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: root.tab === "proc"
-                      ? "映像に適用され、画像保存・エンコードにも反映されます。上から順に処理します。"
+                      ? "保存・エンコードにも適用"
                       : root.tab === "view"
-                      ? "表示のみに適用されます。画像保存・エンコードには反映されません。"
-                      : "開いている素材を画面にどう出すかの設定です。"   // 1行のまま（素材の種類を切り替えてもボタンが動かない）
+                      ? "表示のみに適用"
+                      : "素材の読み込み方法と画面表示の設定"   // 1行のまま（素材の種類を切り替えてもボタンが動かない）
                 color: root.tab !== "view" ? Theme.muted2 : Theme.accent
                 font.family: Theme.font; font.pixelSize: 11
                 lineHeight: 1.25
@@ -178,18 +179,17 @@ Rectangle {
                 Segmented {
                     Layout.fillWidth: true
                     enabled: player.controlsEnabled
-                    options: [{ text: "品質重視", value: false }, { text: "速さ重視", value: true }]
+                    options: [{ text: "品質重視", value: false, tip: "全画素を処理" }, { text: "速さ重視", value: true, tip: "表示サイズに縮小して処理。一時停止・保存・エンコード時は全画素" }]
                     value: player.filterFast
                     onPicked: (v) => player.filterFast = v
                 }
             }
             Text {
+                visible: player.filterSlow
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: player.filterSlow ? "再生が間に合っていません。速さ重視にすると軽くなります。"
-                    : player.filterFast ? "ぼかし・輪郭・平均化を、再生中だけ画面の大きさに縮めてかけます。一時停止・保存・エンコードは全画素です。"
-                                        : "ぼかし・輪郭・平均化を、いつも全画素にかけます。"
-                color: player.filterSlow ? Theme.warn : Theme.muted2
+                text: "処理が再生に追いついていません（速さ重視を推奨）"
+                color: Theme.warn
                 font.family: Theme.font; font.pixelSize: 11
                 lineHeight: 1.25
             }
@@ -257,18 +257,17 @@ Rectangle {
                                 // 名前（クリックでパラメータ欄を開閉）
                                 MouseArea {
                                     Layout.fillWidth: true
-                                    implicitHeight: 36
+                                    implicitHeight: 28
+                                    hoverEnabled: true
+                                    ToolTip.visible: containsMouse
+                                    ToolTip.delay: 400
+                                    ToolTip.text: card.modelData.kind
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: root.expandedKey = card.expanded ? "" : card.modelData.key
                                     RowLayout {
                                         anchors.fill: parent
                                         spacing: 6
-                                        ColumnLayout {
-                                            spacing: 0
-                                            Layout.fillWidth: true
-                                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: card.modelData.name; color: card.on ? Theme.text : "#AEB4BD"; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.Medium }
-                                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: card.modelData.kind; color: Theme.muted2; font.family: Theme.font; font.pixelSize: 11 }
-                                        }
+                                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: card.modelData.name; color: card.on ? Theme.text : "#AEB4BD"; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.Medium }
                                         Icon {
                                             size: 14
                                             color: Theme.muted2

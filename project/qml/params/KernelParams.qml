@@ -181,7 +181,7 @@ ColumnLayout {
             onToggled: root.kernel.setNormalize(checked)
             ToolTip.visible: hovered
             ToolTip.delay: 500
-            ToolTip.text: "係数の合計が 1 になるよう補正し、明るさを維持します。"
+            ToolTip.text: "係数の合計を 1 に補正し、明るさを維持"
         }
     }
 

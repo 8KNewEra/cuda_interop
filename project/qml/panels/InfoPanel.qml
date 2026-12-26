@@ -127,6 +127,9 @@ Rectangle {
                 Key { text: "Orientation"; visible: !!root.info.turn }
                 Val { text: root.info.turn || ""; visible: !!root.info.turn }
                 Key { text: "Bit Depth" }        Val { text: root.info.pixel || "-" }
+                // HDR・色の範囲が広い SDR・手で選んだとき: どう読んで、どう出しているか
+                Key { text: "Color"; visible: !!root.info.color }
+                Val { text: root.info.color || ""; visible: !!root.info.color }
                 // EXR のレイヤー。深度・法線などは、黒と白にした値も
                 Key { text: "Layer"; visible: !!root.info.layer }
                 Val { text: root.info.layer || ""; visible: !!root.info.layer }

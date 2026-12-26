@@ -21,7 +21,7 @@ ColumnLayout {
         Text { text: "表示"; Layout.preferredWidth: 64; color: enabled ? Theme.muted : Theme.faint; font.family: Theme.font; font.pixelSize: 12 }
         Segmented {
             Layout.fillWidth: true
-            options: [{ text: "エッジ表示", value: 0 }, { text: "ピーキング", value: 1 }]
+            options: [{ text: "エッジ表示", value: 0, tip: "輪郭の強さをモノクロで表示" }, { text: "ピーキング", value: 1, tip: "しきい値を超える輪郭を指定色で強調" }]
             value: root.p.sobelMode
             onPicked: (v) => player.setFilterParam("sobelMode", v)
         }
@@ -31,6 +31,7 @@ ColumnLayout {
         visible: root.peaking
         Layout.fillWidth: true
         label: "しきい値"
+        tip: "ノイズが目立つ場合は、ガウシアンフィルタ（ぼかし）の併用を推奨"
         from: 0; to: 100
         value: root.p.peakingThreshold
         onMoved: (v) => player.setFilterParam("peakingThreshold", v)
@@ -67,14 +68,5 @@ ColumnLayout {
                 }
             }
         }
-    }
-
-    Text {
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-        text: root.peaking ? "しきい値を超える輪郭を指定色で強調します。ノイズが目立つ場合は、ガウシアンフィルタ（ぼかし）を弱く併用してください。"
-                           : "輪郭の強さをモノクロで表示します。"
-        color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
-        lineHeight: 1.3
     }
 }

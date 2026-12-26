@@ -42,6 +42,40 @@ Page {
         }
     }
 
+    // ツールチップの見た目と位置。アプリ中の ToolTip（attached）は 1 つの部品を使い回すので、ここで 1 回変えれば全部に効く
+    //   位置: 載せた項目のすぐ上、横は中央。ポインターは先端から下へ伸びるので、大きくしていても隠れない
+    //   上に入らない項目（ヘッダーのボタン）だけは、ポインターの高さの分を空けて下に出す
+    HoverHandler { id: cursor }
+    Component {
+        id: tipBackground
+        Rectangle { color: Theme.panel2; border.color: Theme.dashed; radius: 6 }
+    }
+    function styleToolTip() {
+        const t = ToolTip.toolTip
+        t.background = tipBackground.createObject(win)
+        t.contentItem.color = Theme.text2
+        t.contentItem.lineHeight = 1.15
+        t.font.family = Theme.font
+        t.font.pixelSize = 12
+        t.leftPadding = t.rightPadding = 10
+        t.topPadding = t.bottomPadding = 6
+        t.x = Qt.binding(() => {
+            const p = t.parent
+            if (!p || !t.visible) return 0
+            const left = win.mapFromItem(p, 0, 0).x     // 窓の左右からはみ出す分は内側へ寄せる
+            const x = left + (p.width - t.implicitWidth) / 2
+            return Math.max(t.margins, Math.min(x, win.width - t.implicitWidth - t.margins)) - left
+        })
+        t.y = Qt.binding(() => {
+            const p = t.parent
+            if (!p || !t.visible) return 0
+            const above = -t.implicitHeight - 4
+            if (win.mapFromItem(p, 0, above).y >= t.margins) return above
+            return Math.max(p.height + 6, win.mapToItem(p, cursor.point.position).y + chrome.cursorHeight())
+        })
+    }
+    Component.onCompleted: styleToolTip()
+
     property bool panelOpen: false      // 画像処理パネルは起動時は閉じておく
     property bool fullscreenVideo: false   // 映像だけを全画面表示
 
@@ -312,12 +346,12 @@ Page {
                 }
 
                 ChipButton {
-                    text: "画像処理"
+                    text: "映像設定"
                     paths: ["M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12", "M18 6a2 2 0 1 1-4 0a2 2 0 1 1 4 0z", "M12 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0z"]
                     badge: (player.imageAdjust ? 1 : 0) + (player.colorCorrect ? 1 : 0) + (player.toneCurve ? 1 : 0) + (player.gaussian ? 1 : 0) + (player.sobel ? 1 : 0) + (player.averaging ? 1 : 0) + (player.compare ? 1 : 0) + (player.channelView ? 1 : 0) + (player.tileSeam ? 1 : 0) + (player.eyedropper ? 1 : 0) + (player.zebra ? 1 : 0)
                     checkedLook: win.panelOpen && player.fileOpen
                     enabled: player.fileOpen && player.controlsEnabled
-                    tip: "画像処理パネルの表示 / 非表示"
+                    tip: "映像設定パネルの表示 / 非表示"
                     onClicked: win.panelOpen = !win.panelOpen
                 }
 
@@ -401,6 +435,23 @@ Page {
                     onDropped: (drop) => { if (drop.hasUrls) { drop.accept(Qt.CopyAction); player.openFile(drop.urls[0]) } }
                 }
 
+                // 動画情報（左上）と性能 HUD（左下）の置き方。縦に両方入らなければ HUD を動画情報の右に並べ、
+                //   横にも入らなければ（右のヒストグラム・ズームの案内の分も見る）縦に分け合う（どちらも中をスクロール）
+                readonly property real panelRoomH: height - 32 - 8     // 上下の余白と、2 つの間
+                readonly property bool panelsClash: infoPanel.visible && perfHud.visible && infoPanel.implicitHeight + perfHud.implicitHeight > panelRoomH
+                readonly property real panelsRight: Math.max(histPanel.visible ? histPanel.width + 12 : 0, zoomNav.visible ? zoomNav.width + 12 : 0)
+                readonly property bool panelsBeside: panelsClash && infoPanel.width + 12 + perfHud.implicitWidth + 32 + panelsRight <= width
+                readonly property bool panelsShare: panelsClash && !panelsBeside
+
+                // 上の中央に出す知らせの x。左の 2 つと右のズームの案内に重なるなら、その間へずらす（入る幅が無ければ中央のまま）
+                function noticeX(w, below) {
+                    const minX = 16 + Math.max(infoPanel.visible ? infoPanel.x + infoPanel.width : 0,
+                                               perfHud.visible && perfHud.y < below ? perfHud.x + perfHud.width : 0)
+                    const maxX = width - 16 - w - (zoomNav.visible ? zoomNav.width + 16 : 0)
+                    const mid = (width - w) / 2
+                    return minX > maxX ? mid : Math.max(minX, Math.min(mid, maxX))
+                }
+
                 InfoPanel {
                     id: infoPanel
                     z: 2      // 重なり順: タイル境界(1) < 各パネル(2) < 比較表示の境目(3)
@@ -409,7 +460,7 @@ Page {
                     anchors.left: parent.left
                     anchors.margins: 16
                     width: Math.min(360, parent.width - 32)
-                    height: Math.min(implicitHeight, parent.height - 32)   // 入りきらなければ中をスクロール
+                    height: Math.min(implicitHeight, videoFrame.panelsShare ? Math.max(120, videoFrame.panelRoomH * 0.45) : parent.height - 32)   // 入りきらなければ中をスクロール
                     info: player.videoInfo
                     gpus: player.gpus
                     fileOpen: player.fileOpen
@@ -424,11 +475,11 @@ Page {
                     id: perfHud
                     z: 2      // 重なり順は上と同じ
                     visible: player.perfVisible && player.fileOpen && !player.encoding
-                    anchors.left: parent.left
+                    x: videoFrame.panelsBeside ? infoPanel.x + infoPanel.width + 12 : 16
                     anchors.bottom: parent.bottom
-                    anchors.margins: 16
+                    anchors.bottomMargin: 16
                     width: Math.min(implicitWidth, parent.width - 32)   // 幅は HUD が文字の大きさから決める（最小 320）
-                    height: Math.min(implicitHeight, parent.height - 32)   // 入りきらなければ中をスクロール
+                    height: Math.min(implicitHeight, videoFrame.panelsShare ? videoFrame.panelRoomH - infoPanel.height : parent.height - 32)   // 入りきらなければ中をスクロール
                     perf: player.perf
                     fileOpen: player.fileOpen
                     fileKey: player.fileOpen ? (player.videoInfo.fileName || "") : ""
@@ -449,6 +500,7 @@ Page {
                 }
 
                 HistogramPanel {
+                    id: histPanel
                     z: 2      // 重なり順は上と同じ
                     visible: player.histVisible && player.fileOpen   // 全画面でも表示トグルどおりに出す
                     anchors.right: parent.right
@@ -726,7 +778,7 @@ Page {
                     property string message: ""
                     visible: shown && player.sequenceOpen && !player.encoding
                     anchors.top: parent.top
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    x: videoFrame.noticeX(width, 74)
                     anchors.topMargin: 16
                     width: noticeRow.implicitWidth + 28
                     height: 50
@@ -770,7 +822,7 @@ Page {
                     property int profile: 0
                     visible: shown && player.dolbyOnly > 0 && !player.encoding
                     anchors.top: parent.top
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    x: videoFrame.noticeX(width, 74)
                     anchors.topMargin: 16
                     width: dolbyText.implicitWidth + 28
                     height: 50
@@ -785,7 +837,7 @@ Page {
                     Text {
                         id: dolbyText
                         anchors.centerIn: parent
-                        text: "Dolby Vision（プロファイル " + dolbyNotice.profile + "）専用の動画です。色が正しく出ません"
+                        text: "Dolby Vision（プロファイル " + dolbyNotice.profile + "）は未対応のため、正しい色で表示できません"
                         color: Theme.warn; font.family: Theme.font; font.pixelSize: 13
                     }
                 }
@@ -824,13 +876,7 @@ Page {
                     anchors.topMargin: seqNotice.visible || dolbyNotice.visible ? 74 : 16
                     width: slowRow.implicitWidth + 28
                     height: 50
-                    // 中央。左の動画情報・性能 HUD、右のズームの案内に重なるなら、その間へずらす（入る幅が無ければ中央のまま）
-                    readonly property real below: anchors.topMargin + height + 8
-                    readonly property real minX: 16 + Math.max(infoPanel.visible ? infoPanel.x + infoPanel.width : 0,
-                                                               perfHud.visible && perfHud.y < below ? perfHud.x + perfHud.width : 0)
-                    readonly property real maxX: parent.width - 16 - width - (zoomNav.visible ? zoomNav.width + 16 : 0)
-                    readonly property real mid: (parent.width - width) / 2
-                    x: minX > maxX ? mid : Math.max(minX, Math.min(mid, maxX))
+                    x: videoFrame.noticeX(width, anchors.topMargin + height + 8)
                     radius: 12
                     color: Theme.panel2
                     border.color: Theme.dashed

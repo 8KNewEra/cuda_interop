@@ -3,6 +3,7 @@
 #include <QWindow>
 #include <QGuiApplication>
 #include <QDebug>
+#include <QScreen>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -13,6 +14,7 @@
 #include <dwmapi.h>
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "advapi32.lib")   // RegGetValueW
 #endif
 
 #ifdef Q_OS_WIN
@@ -37,6 +39,25 @@ WindowChrome::~WindowChrome()
 {
     if (hwnd_ && qApp)
         qApp->removeNativeEventFilter(this);
+}
+
+int WindowChrome::cursorHeight() const
+{
+    double base = 32.0;    // 標準のポインターの枠の大きさ
+#ifdef Q_OS_WIN
+    // 設定で大きくしても GetSystemMetrics(SM_CYCURSOR) は 32 のままなので、設定値を直接読む（32〜256、表示倍率を掛ける前の値）
+    DWORD v = 0, size = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", L"CursorBaseSize",
+                     RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS)
+        base = qBound(32.0, double(v), 256.0);
+
+    // ポインターは主モニターの倍率の大きさのまま、倍率の低いモニターへ移ることがある。その分を見込む
+    const QScreen* main = QGuiApplication::primaryScreen();
+    if (main && window_ && window_->devicePixelRatio() > 0)
+        base *= qMax(1.0, main->devicePixelRatio() / window_->devicePixelRatio());
+#endif
+    // 枠の下の方は空いている。絵（矢印・手）が占めるのは上から 8 割ほど
+    return qRound(base * 0.8);
 }
 
 bool WindowChrome::active() const

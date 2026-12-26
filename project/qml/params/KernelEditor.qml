@@ -64,7 +64,7 @@ Popup {
         Text {
             Layout.leftMargin: 18
             Layout.rightMargin: 18
-            text: "サイズまたは σ を変更すると係数が再計算され、編集内容は破棄されます。"
+            text: "サイズ・σ を変更すると係数を再計算（編集内容は破棄）"
             color: Theme.muted2; font.family: Theme.font; font.pixelSize: 12
         }
 

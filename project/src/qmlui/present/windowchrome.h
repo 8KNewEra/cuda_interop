@@ -43,6 +43,10 @@ public:
     QQuickItem* titleBar() const { return titleBar_; }
     void setTitleBar(QQuickItem* item);
 
+    // マウスポインターの絵の下端までの高さ（論理 px）。Windows の「マウスポインターのサイズ」に合わせて変わる。
+    //   ツールチップをポインターに隠れない所へ出すために使う
+    Q_INVOKABLE int cursorHeight() const;
+
     bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) override;
 
 signals:

@@ -106,6 +106,7 @@ ColumnLayout {
         labelWidth: 72
         fieldWidth: 58
         label: "ゲイン"
+        tip: "明部の補正"
         from: 0; to: 200; unit: "%"; defaultValue: 100
         value: root.p["gain" + root.chKey[root.ch]]
         onMoved: (v) => player.setFilterParam("gain" + root.chKey[root.ch], v)
@@ -115,6 +116,7 @@ ColumnLayout {
         labelWidth: 72
         fieldWidth: 58
         label: "オフセット"
+        tip: "暗部の補正"
         from: -100; to: 100; defaultValue: 0
         value: root.p["offset" + root.chKey[root.ch]]
         onMoved: (v) => player.setFilterParam("offset" + root.chKey[root.ch], v)
@@ -124,6 +126,7 @@ ColumnLayout {
         labelWidth: 72
         fieldWidth: 58
         label: "ガンマ"
+        tip: "中間調の補正"
         from: 10; to: 300; decimals: 2; defaultValue: 100
         value: root.p["gamma" + root.chKey[root.ch]]
         onMoved: (v) => player.setFilterParam("gamma" + root.chKey[root.ch], v)
@@ -133,12 +136,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: 2
         spacing: 8
-        Text {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: "ゲインは明部、オフセットは暗部の色かぶり補正に使用します。"
-            color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
-        }
+        Item { Layout.fillWidth: true }
         AbstractButton {
             id: resetBtn
             text: "初期値に戻す"
@@ -149,6 +147,9 @@ ColumnLayout {
             focusPolicy: Qt.NoFocus
             opacity: enabled ? 1.0 : 0.4
             onClicked: player.resetColorCorrect()
+            ToolTip.visible: hovered
+            ToolTip.delay: 400
+            ToolTip.text: "すべてリセット。スライダーのダブルクリックで個別にリセット"
             background: Rectangle { radius: 7; color: resetBtn.hovered && resetBtn.enabled ? Theme.hover : Theme.panel2; border.color: Theme.border }
             contentItem: Text {
                 id: resetLbl

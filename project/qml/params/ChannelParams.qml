@@ -16,17 +16,9 @@ ColumnLayout {
         Text { text: "表示"; Layout.preferredWidth: 44; color: enabled ? Theme.muted : Theme.faint; font.family: Theme.font; font.pixelSize: 12 }
         Segmented {
             Layout.fillWidth: true
-            options: [{ text: "R", value: 0 }, { text: "G", value: 1 }, { text: "B", value: 2 }, { text: "輝度", value: 3 }]
+            options: [{ text: "R", value: 0 }, { text: "G", value: 1 }, { text: "B", value: 2 }, { text: "輝度", value: 3, tip: "Rec.709 の係数で算出" }]
             value: root.p.channelMode
             onPicked: (v) => player.setFilterParam("channelMode", v)
         }
-    }
-
-    Text {
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-        text: "選択したチャンネルをモノクロで表示します。輝度は Rec.709 の係数で算出します。"
-        color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
-        lineHeight: 1.3
     }
 }

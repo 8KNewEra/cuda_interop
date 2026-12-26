@@ -61,12 +61,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: 2
         spacing: 8
-        Text {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: "スライダーをダブルクリックすると初期値に戻ります。"
-            color: enabled ? Theme.muted2 : Theme.faint; font.family: Theme.font; font.pixelSize: 11
-        }
+        Item { Layout.fillWidth: true }
         AbstractButton {
             id: resetBtn
             text: "初期値に戻す"
@@ -77,6 +72,9 @@ ColumnLayout {
             focusPolicy: Qt.NoFocus
             opacity: enabled ? 1.0 : 0.4
             onClicked: player.resetImageAdjust()
+            ToolTip.visible: hovered
+            ToolTip.delay: 400
+            ToolTip.text: "すべてリセット。スライダーのダブルクリックで個別にリセット"
             background: Rectangle { radius: 7; color: resetBtn.hovered && resetBtn.enabled ? Theme.hover : Theme.panel2; border.color: Theme.border }
             contentItem: Text {
                 id: resetLbl
