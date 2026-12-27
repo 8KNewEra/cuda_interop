@@ -169,7 +169,7 @@ void VideoEngine::putBack(const Slot& s, quint64 freeAfter)
     backFreeAfter_ = freeAfter;
     back_.valid = false;
     back_.used = QSize();          // 書いたときに決める（renderDisplay）
-    back_.histSeq = 0;
+    back_.histSeq = back_.waveSeq = 0;
 }
 
 void VideoEngine::commitBack(const ShownFrame& shown, qint64 releaseAtNs, quint64 releaseAtGen)
@@ -194,7 +194,7 @@ bool VideoEngine::syncFront()
 {
     if (frontReset_.exchange(false)) {       // reset（ファイルを閉じた）: 表を消す
         front_.valid = false;
-        front_.histSeq = 0;
+        front_.histSeq = front_.waveSeq = 0;
         front_.shown = ShownFrame{};
         if (releasing_ && front_.tex.valid()) {
             // ファイルの後始末: 表の組も消す（この sync の後は貼らない。消すのは描画が進んでから: continueRelease）
@@ -267,7 +267,7 @@ void VideoEngine::dropAllReady()
         ReadyFrame r = ready_.front();
         ready_.pop_front();
         r.slot.valid = false;
-        r.slot.histSeq = 0;
+        r.slot.histSeq = r.slot.waveSeq = 0;
         spare_.push_back({r.slot, 0});
     }
 }

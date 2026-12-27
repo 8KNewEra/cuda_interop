@@ -48,6 +48,8 @@ void logfile_control::load_inifile()
     g_AppSettings.seq_threads_p = qBound(0, settings.value("Decode/seq_threads_p", g_AppSettings.seq_threads_p).toInt(), 64);
     g_AppSettings.seq_threads_e = qBound(0, settings.value("Decode/seq_threads_e", g_AppSettings.seq_threads_e).toInt(), 64);
     g_AppSettings.histgram_flag = settings.value("Info/histgram_flag", g_AppSettings.histgram_flag).toBool();
+    g_AppSettings.wave_flag = settings.value("Info/wave_flag", g_AppSettings.wave_flag).toBool();
+    g_AppSettings.wave_mode = std::clamp(settings.value("Info/wave_mode", g_AppSettings.wave_mode).toInt(), 0, 2);
     g_AppSettings.video_speed_ratio = settings.value("Playback/video_speed_ratio", g_AppSettings.video_speed_ratio).toDouble();
     g_AppSettings.audio_volume = settings.value("Playback/audio_volume", g_AppSettings.audio_volume).toInt();
     g_AppSettings.frame_jump_mode = settings.value("Playback/frame_jump_mode", g_AppSettings.frame_jump_mode).toInt();
@@ -223,6 +225,8 @@ void logfile_control::save_inifile(){
     settings.setValue("Decode/seq_threads_p", g_AppSettings.seq_threads_p);
     settings.setValue("Decode/seq_threads_e", g_AppSettings.seq_threads_e);
     settings.setValue("Info/histgram_flag", g_AppSettings.histgram_flag);
+    settings.setValue("Info/wave_flag", g_AppSettings.wave_flag);
+    settings.setValue("Info/wave_mode", g_AppSettings.wave_mode);
     settings.setValue("Playback/video_speed_ratio", g_AppSettings.video_speed_ratio);
     settings.setValue("Playback/audio_volume", g_AppSettings.audio_volume);
     settings.setValue("Playback/frame_jump_mode", g_AppSettings.frame_jump_mode);

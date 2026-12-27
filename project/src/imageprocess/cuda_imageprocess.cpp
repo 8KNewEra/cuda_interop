@@ -40,6 +40,11 @@ extern "C"{
     // ---- histogram_10bit.cu: RGBA16 の画像 からヒストグラム（1024 段） ----
     __global__ void calc_histogram_rgba16_kernel(HistData10* Histdata, SplitTex texObj, int width, int height);
 
+    // ---- waveform.cu: 波形モニター ----
+    __global__ void waveform_rgba8_kernel(WaveArgs a);
+    __global__ void waveform_rgba16_kernel(WaveArgs a);
+    __global__ void waveform_rgba16f_kernel(WaveArgs a, int gradeOn, HdrGradeArgs grade);
+
     // ---- proc_filters.cu: 処理パス（rgba8 = 8bit 経路、rgba16 = 10bit 経路。convolve は r1..r4 = 3×3..9×9）----
     __global__ void proc_color_rgba8_kernel (procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ColorArgs a);
     __global__ void proc_color_rgba16_kernel(procgpu::Image src, procgpu::Image dst, int w, int h, procgpu::ColorArgs a);
@@ -485,6 +490,22 @@ bool CUDA_ImageProcess::calc_histgram_rgba16f(HistData10* Histdata, SplitTex tex
     dim3 grid = hist_grid((const void*)calc_histogram_rgba16f_kernel, width, height, block);
     cudaError_t err = cudaLaunchKernel((const void*)calc_histogram_rgba16f_kernel, grid, block, args, 0, stream);
     return launch_check(err, "calc_histogram_rgba16f_kernel");
+}
+
+// 波形モニター（waveform.cu）。1 ブロック = 線の画像の 1 列。1 列の画素が多いので、ブロックは 1024 スレッド
+bool CUDA_ImageProcess::waveform(const WaveArgs& a, bool rgba16, bool hdr, const HdrGradeArgs* grade, cudaStream_t stream)
+{
+    WaveArgs aa = a;
+    const dim3 block(32, 32), grid(a.mode == WAVE_PARADE ? kWaveW / 3 : kWaveW);
+    if (hdr) {
+        int gradeOn = grade ? 1 : 0;
+        HdrGradeArgs g = grade ? *grade : HdrGradeArgs{};
+        void* args[] = { &aa, &gradeOn, &g };
+        return launch_check(cudaLaunchKernel((const void*)waveform_rgba16f_kernel, grid, block, args, 0, stream), "waveform_rgba16f_kernel");
+    }
+    void* args[] = { &aa };
+    const void* k = rgba16 ? (const void*)waveform_rgba16_kernel : (const void*)waveform_rgba8_kernel;
+    return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), rgba16 ? "waveform_rgba16_kernel" : "waveform_rgba8_kernel");
 }
 
 // 場面ごとの明るさ（hdr_peak.cu）

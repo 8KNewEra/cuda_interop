@@ -24,6 +24,7 @@
         <file>qml/panels/TurnChip.qml</file>
         <file>qml/panels/InfoPanel.qml</file>
         <file>qml/panels/HistogramPanel.qml</file>
+        <file>qml/panels/WaveformPanel.qml</file>
         <file>qml/panels/PerfHud.qml</file>
         <file>qml/panels/ZoomNavigator.qml</file>
         <file>qml/panels/FilterPanel.qml</file>

@@ -6,7 +6,7 @@ import ".."
 // 性能 HUD（映像の左下。Ctrl+Shift+P / 表示トグルの「性能」で ON/OFF）
 //   1 フレームの処理を段に分けた時間（直近 0.5 秒の平均と最大）と、フレーム間隔の推移を出す
 //   値は PlayerController::perf（0.5 秒ごと。中身は PerfMeter::take、perfmeter.h）
-//     段: decode / convert / filter / display / hist / cpu（各 {avg, max, n}。n = 0 は「—」）
+//     段: decode / convert / filter / display / hist / wave / cpu（各 {avg, max, n}。n = 0 は「—」）
 //     マルチ GPU デコード: compress / transfer / expand と内訳 decodeParts / expandParts、nvdecs、frozen
 //     （行の名前と意味は docs/QML_UI_CORE.md 4.4、マルチ GPU の行は DECODE_CORE.md 8.9）
 //     interval（フレーム間隔の {avg, max}）、intervals（フレーム間隔の列）、budget（1 フレームの持ち時間 ms）
@@ -243,6 +243,7 @@ Rectangle {
             Stage { label: "Filters";      v: root.perf.filter;  budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             Stage { label: "Display";      v: root.perf.display; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             Stage { label: "Histogram";    v: root.perf.hist;    budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
+            Stage { label: "Waveform";     v: root.perf.wave;    budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW; visible: player.waveVisible }
             Stage { label: "Upload (CPU)"; v: root.perf.cpu;     budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW }
             // 圧縮転送（nvCOMP）のときだけ: 別 GPU での差分の前処理と圧縮
             Stage { label: "Compress"; v: root.perf.compress; budget: root.budget; labelWidth: root.labelW; valueWidth: root.valW; visible: root.nvdecs.length > 1 && (root.perf.xferRatio || -1) > 0 }

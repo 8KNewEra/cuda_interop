@@ -78,6 +78,10 @@ class PlayerController : public QObject
     // ---- 表示 ----
     Q_PROPERTY(bool infoVisible READ infoVisible WRITE setInfoVisible NOTIFY displayChanged)
     Q_PROPERTY(bool histVisible READ histVisible WRITE setHistVisible NOTIFY displayChanged)
+    // 波形モニター: 表示・種類（WaveMode）・横線の目盛り [{pos: 下から 0..1, text}]（SDR は %、HDR 素材は nit）
+    Q_PROPERTY(bool waveVisible READ waveVisible WRITE setWaveVisible NOTIFY displayChanged)
+    Q_PROPERTY(int  waveMode    READ waveMode    WRITE setWaveMode    NOTIFY displayChanged)
+    Q_PROPERTY(QVariantList waveTicks READ waveTicks NOTIFY stateChanged)
     // 性能 HUD（Ctrl+Shift+P）。perf は 0.25 秒ごとの集計（段ごとの avg / max、フレーム間隔の列など）
     Q_PROPERTY(bool perfVisible READ perfVisible WRITE setPerfVisible NOTIFY displayChanged)
     Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)
@@ -222,6 +226,11 @@ public:
     bool histVisible() const { return g_AppSettings.histgram_flag; }
     void setInfoVisible(bool on);
     void setHistVisible(bool on);
+    bool waveVisible() const { return g_AppSettings.wave_flag; }
+    void setWaveVisible(bool on);
+    int  waveMode() const { return g_AppSettings.wave_mode; }
+    void setWaveMode(int mode);
+    QVariantList waveTicks() const;
     bool perfVisible() const { return g_AppSettings.perf_hud; }
     void setPerfVisible(bool on);
     QVariantMap perf() const { return perf_; }

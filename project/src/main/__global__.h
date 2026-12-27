@@ -132,6 +132,8 @@ struct AppSettings
     int  seq_threads_p = 0;
     int  seq_threads_e = 0;
     bool histgram_flag  = false;
+    bool wave_flag      = false;        // 波形モニター
+    int  wave_mode      = 0;            // WaveMode（waveform.h）
 
     // Playback
     double video_speed_ratio = 1.0;

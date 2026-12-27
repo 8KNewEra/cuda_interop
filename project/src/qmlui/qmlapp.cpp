@@ -4,6 +4,7 @@
 #include "src/qmlui/engine/videoengine.h"
 #include "src/qmlui/engine/videoitem.h"
 #include "src/qmlui/diag/sparklineitem.h"
+#include "src/qmlui/engine/waveformitem.h"
 #include "src/qmlui/present/vblankclock.h"
 #include "src/qmlui/present/windowchrome.h"
 #include "src/qmlui/settings/encodecontroller.h"
@@ -53,6 +54,7 @@ void registerQmlTypes()
 {
     qmlRegisterType<VideoItem>("CudaViewer", 1, 0, "VideoItem");
     qmlRegisterType<HistogramItem>("CudaViewer", 1, 0, "HistogramItem");
+    qmlRegisterType<WaveformItem>("CudaViewer", 1, 0, "WaveformItem");
     qmlRegisterType<SparklineItem>("CudaViewer", 1, 0, "SparklineItem");   // qml/controls/Sparkline.qml の中身
 }
 

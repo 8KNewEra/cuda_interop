@@ -231,7 +231,7 @@ flowchart LR
 | ControlPanel / RangeBar | 下部の操作パネル（再生・ジャンプ・速度・音量・範囲）、再生位置＋範囲スライダー（載せている間・ドラッグ中は指している位置の時刻とコマ番号を吹き出しで出す。下の時刻は今出ている絵の時刻） |
 | InfoPanel | 動画情報（左上）。基本情報 → 描画 fps → GPU ごとの使用率の推移 |
 | PerfHud | 性能 HUD（左下） |
-| HistogramPanel / ZoomNavigator | ヒストグラム、ズーム位置 |
+| HistogramPanel / WaveformPanel / ZoomNavigator | ヒストグラム、波形モニター（ヒストグラムの上。縦に入らなければ左）、ズーム位置 |
 | MainView の `styleToolTip` | ツールチップの見た目と位置（項目のすぐ上。ヘッダーのように上に入らない項目だけ下に出し、`chrome.cursorHeight()` = Windows のポインターの大きさの分だけ空ける）。アプリ中の `ToolTip` は 1 つの部品の使い回しなので、ここだけで全部に効く |
 | FilterPanel | 右ドロワー（ヘッダーの「映像設定」）。説明はツールチップだけに出す。タブ「画像処理」「表示ツール」「モニター」。各 *Params.qml を並べる |
 | EncodePanel / DecodePanel / ScreenshotPanel / PropertiesPanel | 画面全体に重ねるダイアログ |

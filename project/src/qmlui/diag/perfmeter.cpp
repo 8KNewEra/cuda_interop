@@ -21,11 +21,11 @@ void PerfMeter::setEnabled(bool on)
     // 切り替えたら集計をやり直す（OFF の間の古い値を混ぜない）
     for (Slot& s : slots_) {
         s.used = false;
-        s.cuda = s.cudaFilter = s.cudaDisplay = s.cudaHist = false;
+        s.cuda = s.cudaFilter = s.cudaDisplay = s.cudaHist = s.cudaWave = false;
     }
     cur_ = -1;
     haveLast_ = false;
-    decode_.clear(); convert_.clear(); filter_.clear(); display_.clear(); hist_.clear(); cpu_.clear(); interval_ms_.clear();
+    decode_.clear(); convert_.clear(); filter_.clear(); display_.clear(); hist_.clear(); wave_.clear(); cpu_.clear(); interval_ms_.clear();
     transfer_.clear(); transferGbps_.clear(); ratio_.clear(); compress_.clear(); expand_.clear();
     fetch_.clear(); decomp_.clear(); inv_.clear();
     intervals_.clear();
@@ -78,7 +78,7 @@ void PerfMeter::frameBegin()
     s.cuda = false;
     s.cudaFilter = false;
     s.cudaDisplay = false;
-    s.cudaHist = false;
+    s.cudaHist = s.cudaWave = false;
 }
 
 void PerfMeter::convertBegin(cudaStream_t st)
@@ -131,6 +131,19 @@ void PerfMeter::histCudaEnd(cudaStream_t st)
     if (!on_ || cur_ < 0) return;
     cudaEventRecord(slots_[cur_].ev[7], st);
     slots_[cur_].cudaHist = true;
+}
+
+void PerfMeter::waveCudaBegin(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[8], st);
+}
+
+void PerfMeter::waveCudaEnd(cudaStream_t st)
+{
+    if (!on_ || cur_ < 0) return;
+    cudaEventRecord(slots_[cur_].ev[9], st);
+    slots_[cur_].cudaWave = true;
 }
 
 void PerfMeter::addDecode(double ms)
@@ -201,6 +214,7 @@ void PerfMeter::collect()
         if (s.cudaFilter && cudaEventQuery(s.ev[3]) != cudaSuccess) continue;
         if (s.cudaDisplay && cudaEventQuery(s.ev[5]) != cudaSuccess) continue;
         if (s.cudaHist && cudaEventQuery(s.ev[7]) != cudaSuccess) continue;
+        if (s.cudaWave && cudaEventQuery(s.ev[9]) != cudaSuccess) continue;
         if (s.cuda) {
             float ms = 0;
             if (cudaEventElapsedTime(&ms, s.ev[0], s.ev[1]) == cudaSuccess) convert_.add(ms);
@@ -215,6 +229,7 @@ void PerfMeter::collect()
         elapsed(s.cudaFilter, 2, 3, filter_);
         elapsed(s.cudaDisplay, 4, 5, display_);
         elapsed(s.cudaHist, 6, 7, hist_);
+        elapsed(s.cudaWave, 8, 9, wave_);
         s.used = false;
     }
 }
@@ -227,6 +242,7 @@ QVariantMap PerfMeter::take()
     m["filter"]   = filter_.toMap();
     m["display"]  = display_.toMap();
     m["hist"]     = hist_.toMap();
+    m["wave"]     = wave_.toMap();
     m["cpu"]      = cpu_.toMap();
     m["interval"] = interval_ms_.toMap();
     m["transfer"] = transfer_.toMap();
@@ -281,7 +297,7 @@ QVariantMap PerfMeter::take()
         present_.clear(); latency_.clear(); presentIntervals_.clear();
         frameSkips_ = 0; srcGaps_ = 0; overwritten_ = 0;
     }
-    decode_.clear(); convert_.clear(); filter_.clear(); display_.clear(); hist_.clear(); cpu_.clear(); interval_ms_.clear();
+    decode_.clear(); convert_.clear(); filter_.clear(); display_.clear(); hist_.clear(); wave_.clear(); cpu_.clear(); interval_ms_.clear();
     transfer_.clear(); transferGbps_.clear(); ratio_.clear(); compress_.clear(); expand_.clear();
     intervals_.clear();
     return m;

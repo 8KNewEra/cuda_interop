@@ -26,6 +26,7 @@ LayerChip 1.0 panels/LayerChip.qml
 TurnChip 1.0 panels/TurnChip.qml
 InfoPanel 1.0 panels/InfoPanel.qml
 HistogramPanel 1.0 panels/HistogramPanel.qml
+WaveformPanel 1.0 panels/WaveformPanel.qml
 PerfHud 1.0 panels/PerfHud.qml
 ZoomNavigator 1.0 panels/ZoomNavigator.qml
 FilterPanel 1.0 panels/FilterPanel.qml

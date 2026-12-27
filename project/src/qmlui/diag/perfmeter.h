@@ -4,7 +4,7 @@
 // ==============================================================
 // PerfMeter（性能 HUD の計測。HUD が ON のときだけ動く。OFF の間は各フックが即 return する）
 //   段: decode / convert（CUDA イベント）/ process（CUDA イベント）/
-//   display（表示用の縮小と表示ツール。CUDA イベント）/ histogram（CUDA イベント）/ upload（CPU）/
+//   display（表示用の縮小と表示ツール。CUDA イベント）/ histogram・waveform（CUDA イベント）/ upload（CPU）/
 //   compress・transfer・expand（マルチ GPU）、受け取り間隔・表示間隔・upload→表示・飛ばしたコマ（画面に出たコマ）。
 //   GPU の結果は後から届くのでリングで受ける。take() までの区間の平均と最大を返す
 // ==============================================================
@@ -30,6 +30,8 @@ public:
     void displayCudaEnd(cudaStream_t s);
     void histCudaBegin(cudaStream_t s);                             // ヒストグラムの集計の前後
     void histCudaEnd(cudaStream_t s);
+    void waveCudaBegin(cudaStream_t s);                             // 波形モニターの集計の前後
+    void waveCudaEnd(cudaStream_t s);
     void frameEnd();                                                // upload の最後
     void destroy();                                                 // 破棄（CUDA のイベント）
 
@@ -68,7 +70,8 @@ private:
         bool        cudaFilter = false; // 処理パス（CUDA 版）を測った（ev[2]・ev[3]）
         bool        cudaDisplay = false;// 表示用の縮小と表示ツールを測った（ev[4]・ev[5]）
         bool        cudaHist = false;   // ヒストグラムを測った（ev[6]・ev[7]）
-        cudaEvent_t ev[8]    = {};
+        bool        cudaWave = false;   // 波形モニターを測った（ev[8]・ev[9]）
+        cudaEvent_t ev[10]   = {};
     };
 
     bool on_ = false;
@@ -81,7 +84,7 @@ private:
     QElapsedTimer interval_;          // フレーム間隔
     bool haveLast_ = false;
 
-    Acc decode_, convert_, filter_, display_, hist_, cpu_, interval_ms_, transfer_, transferGbps_, ratio_, compress_, expand_, fetch_, decomp_, inv_;
+    Acc decode_, convert_, filter_, display_, hist_, wave_, cpu_, interval_ms_, transfer_, transferGbps_, ratio_, compress_, expand_, fetch_, decomp_, inv_;
     std::vector<float> intervals_;    // take() までのフレーム間隔（ms）
     Acc present_, latency_;           // 表示間隔、upload → 表示
     std::vector<float> presentIntervals_;   // take() までの表示間隔（ms。推移とばらつき用）

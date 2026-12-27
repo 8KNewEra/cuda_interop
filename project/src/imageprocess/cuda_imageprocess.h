@@ -20,6 +20,7 @@
 #include "src/imageprocess/procparams.h"   // 処理パスの値
 #include "src/imageprocess/cube_lut.h"     // CubeLut
 #include "cuda_kernels/log_color.h"        // LogArgs
+#include "cuda_kernels/waveform.h"         // WaveArgs
 #include <QElapsedTimer>
 #include <QString>
 
@@ -117,6 +118,8 @@ public:
     bool calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream = 0);
     //   HDR 素材（RGBA16F）。SDR に圧縮した値で数える。grade があれば、補正をかけてから（texObj は補正前）
     bool calc_histgram_rgba16f(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak, const HdrGradeArgs* grade, HdrLook look, cudaStream_t stream);
+    // 波形モニター: 全解像度の処理後 → 線の画像（a.out。waveform.h）。grade は HDR 素材だけ（calc_histgram_rgba16f と同じ）
+    bool waveform(const WaveArgs& a, bool rgba16, bool hdr, const HdrGradeArgs* grade, cudaStream_t stream);
 
 
     // ==========================================================

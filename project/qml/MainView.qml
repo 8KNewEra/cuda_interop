@@ -303,6 +303,7 @@ Page {
                             model: [
                                 { label: player.stillImage ? "画像情報" : "動画情報", key: "infoVisible", paths: ["M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z", "M12 11v6M12 7.5v.5"] },
                                 { label: "ヒストグラム", key: "histVisible", paths: ["M4 20h16M7 20v-6M11 20V8M15 20v-9M19 20v-4"] },
+                                { label: "波形",         key: "waveVisible", paths: ["M3 12h3l3-7 4 14 3-9 2 2h3"] },
                                 { label: "性能",         key: "perfVisible", paths: ["M4 18a8 8 0 1 1 16 0", "M12 18l4-5"] }
                             ]
                             delegate: AbstractButton {
@@ -438,7 +439,7 @@ Page {
                 //   横にも入らなければ（右のヒストグラム・ズームの案内の分も見る）縦に分け合う（どちらも中をスクロール）
                 readonly property real panelRoomH: height - 32 - 8     // 上下の余白と、2 つの間
                 readonly property bool panelsClash: infoPanel.visible && perfHud.visible && infoPanel.implicitHeight + perfHud.implicitHeight > panelRoomH
-                readonly property real panelsRight: Math.max(histPanel.visible ? histPanel.width + 12 : 0, zoomNav.visible ? zoomNav.width + 12 : 0)
+                readonly property real panelsRight: Math.max((histPanel.visible ? histPanel.width + 12 : 0) + (wavePanel.visible && (wavePanel.beside || !histPanel.visible) ? wavePanel.width + 12 : 0), zoomNav.visible ? zoomNav.width + 12 : 0)
                 readonly property bool panelsBeside: panelsClash && infoPanel.width + 12 + perfHud.implicitWidth + 32 + panelsRight <= width
                 readonly property bool panelsShare: panelsClash && !panelsBeside
 
@@ -511,6 +512,19 @@ Page {
                                     Math.max(360, Math.min(640, videoFrame.width * 0.32)))
                     height: implicitHeight
                     stats: player.histogram
+                }
+
+                // 波形モニター。右下（ヒストグラムがあればその上、縦に入らなければその左）
+                WaveformPanel {
+                    id: wavePanel
+                    z: 2      // 重なり順は上と同じ
+                    visible: player.waveVisible && player.fileOpen
+                    readonly property bool beside: histPanel.visible
+                        && histPanel.height + implicitHeight + 12 + 32 + (zoomNav.visible ? zoomNav.height + 16 : 0) > videoFrame.height
+                    x: videoFrame.width - 16 - width - (beside ? histPanel.width + 12 : 0)
+                    y: videoFrame.height - 16 - height - (histPanel.visible && !beside ? histPanel.height + 12 : 0)
+                    width: histPanel.width
+                    height: implicitHeight
                 }
 
                 // ---- タイル境界線とタイル番号（タイル境界チェック）----

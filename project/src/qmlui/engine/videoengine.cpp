@@ -76,6 +76,7 @@ VideoEngine::~VideoEngine()
         if (h.done) { cudaEventDestroy(h.done); h.done = nullptr; }
         if (h.host) { cudaFreeHost(h.host); h.host = nullptr; }
     }
+    releaseWaveform();
 
     if (interop_stream) { cudaStreamDestroy(interop_stream); interop_stream = nullptr; }
     sync_ = nullptr;
@@ -721,8 +722,8 @@ WriteArea VideoEngine::writeArea()
         const bool lr = areaCompareDir_ == 0;
         const float cut = areaComparePos_ * (lr ? W : H);
         rect(0, 0, lr ? cut + kMargin : W, lr ? H : cut + kMargin, a.inX0, a.inY0, a.inX1, a.inY1);
-        // 補正後を画面のほかの所でも使うとき（ヒストグラム・スポイト・画像保存）は全部書く
-        if (!g.histgram_flag && !g.eyedropperEnabled && !screenshot_flag) {
+        // 補正後を画面のほかの所でも使うとき（ヒストグラム・波形・スポイト・画像保存）は全部書く
+        if (!g.histgram_flag && !g.wave_flag && !g.eyedropperEnabled && !screenshot_flag) {
             a.outAll = 0;
             rect(lr ? cut - kMargin : 0, lr ? 0 : cut - kMargin, W, H, a.outX0, a.outY0, a.outX1, a.outY1);
         }
@@ -920,6 +921,7 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
         hist_valid_ = false;
         emit histogramChanged();
     }
+    waveformToBack();   // 波形モニター（videoengine_scope.cpp）
 
     // 表示用の縮小と表示ツール（比較・チャンネル・ゼブラ・タイル境界）: 処理後 → 裏の組のテクスチャ。
     //   全解像度の処理後は変えないので、ヒストグラム・画像保存・エンコードには入らない
@@ -1108,7 +1110,8 @@ bool VideoEngine::rerenderNeeded(const VideoFrame& Frame) const
         || (hdr_ && renderedPeakScene_ != g_AppSettings.hdr_peak_scene)
         || ((hdr_ || wideSdr()) && !(renderedLook_ == hdrLook()))
         || (viewFiltered_ && !playing_)   // 速さ重視で描いたコマで止まった: 全画素で描き直す
-        || g_AppSettings.histgram_flag != histRendered_;
+        || g_AppSettings.histgram_flag != histRendered_
+        || waveWanted() != waveRendered_ || (waveRendered_ >= 0 && waveSkip_ > 1 && !playing_);   // 後ろ: 飛ばして読んだ波形を、止まったら全部読み直す
 }
 
 void VideoEngine::reset()
@@ -1125,6 +1128,7 @@ void VideoEngine::reset()
     shownHist_.clear();
     shownHistBins_ = 0;
     shownHistKey_ = 0;
+    shownWaveKey_ = 0;
     view_ = renderedView_ = ViewRequest{QRectF(), QSize(), turn_};   // 次のファイルの最初のコマは全体を収める（VideoItem が次の sync で範囲を渡し直す）
     // 表示の計測も次のファイルへ持ち越さない
     rendered_ = presented_ = ShownFrame{};

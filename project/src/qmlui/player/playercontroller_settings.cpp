@@ -7,6 +7,7 @@
 #include "src/qmlui/settings/screenshotsettings.h"
 #include "src/qmlui/settings/decodesettings.h"
 #include "src/qmlui/settings/tonecurve.h"
+#include "cuda_kernels/waveform.h"         // WaveMode / waveFromLinear
 #include "src/imageprocess/procparams.h"   // hdrGradeScale
 
 #include <QDir>
@@ -50,6 +51,33 @@ void PlayerController::setHistVisible(bool on)
     if (g_AppSettings.histgram_flag == on) return;
     g_AppSettings.histgram_flag = on;
     emit displayChanged();
+}
+
+void PlayerController::setWaveVisible(bool on)
+{
+    if (g_AppSettings.wave_flag == on) return;
+    g_AppSettings.wave_flag = on;
+    emit displayChanged();
+}
+
+void PlayerController::setWaveMode(int mode)
+{
+    mode = std::clamp(mode, int(WAVE_LUMA), int(WAVE_PARADE));
+    if (g_AppSettings.wave_mode == mode) return;
+    g_AppSettings.wave_mode = mode;
+    emit displayChanged();
+}
+
+QVariantList PlayerController::waveTicks() const
+{
+    QVariantList l;
+    if (hdrSource()) {
+        for (int nit : { 0, 1, 10, 100, 203, 1000, 4000, 10000 })
+            l << QVariantMap{ { "pos", nit == 0 ? 0.0f : waveFromLinear(nit / kHdrWhiteNit) }, { "text", QString::number(nit) } };
+    } else {
+        for (int p : { 0, 25, 50, 75, 100 }) l << QVariantMap{ { "pos", p / 100.0f }, { "text", QString::number(p) } };
+    }
+    return l;
 }
 
 void PlayerController::setGaussian(bool on)

@@ -54,6 +54,7 @@ flowchart LR
 | `src/imageprocess/procparams.*` | 処理パスの値（設定・係数 → カーネルの引数。6 節） |
 | `cuda_kernels/proc_filters.*` | 処理パスのカーネル（color / 畳み込み / sobel / 素通し。rgba8 / rgba16 の extern "C" カーネル）と引数の構造体 |
 | `cuda_kernels/display_view.*` | 表示用の縮小と表示ツールのカーネルと引数（`dispgpu::ViewArgs`） |
+| `cuda_kernels/waveform.cu` / `waveform.h`、`src/qmlui/engine/videoengine_scope.cpp`・`waveformitem.*` | 波形モニター（9.2） |
 | `cuda_kernels/histogram_8bit.cu` / `histogram_10bit.cu` | ヒストグラムの集計（256 段 / 1024 段） |
 | `cuda_kernels/encode_10bit.cu` | `rgba16_to_rgba8_tex`（10bit 経路の画像保存を 8bit にする） |
 | `src/qmlui/settings/filterkernel.*` | ガウシアン / 平均化の係数（サイズ・σ・正規化・直接編集） |
@@ -87,6 +88,7 @@ flowchart LR
 | パスの間のバッファ（`CUDA_ImageProcess::procBuf_`） | `cudaMallocPitch`、最大 2 枚 | 処理パスが 3 つ以上続くときの受け渡し（16K RGBA8 で 1 枚 約 530MB） |
 | トーンカーブの表（`procCurve_`） | デバイス、256 段 × RGB の float | color のパスが引く（5.1） |
 | 組のテクスチャ（`Slot::tex`） | D3D11 の R16G16B16A16_FLOAT、表示の大きさ | 表示用の縮小と表示ツールの出力。VideoItem が貼る（`RENDER_CORE.md` 6.1） |
+| 波形モニターの線の画像 `d_wave_` と読み出しの輪 `waveReads_` | デバイス 1.5 MB ＋ ピン留め 8 枠 | 9.2 節 |
 | ヒストグラムの集計先 `d_hist_` と読み出しの輪 `histReads_` | デバイス 1 つ ＋ ピン留め 8 枠 | 9 節 |
 | `h_pick_` | ピン留め 16 バイト | スポイトの読み出し先 |
 
@@ -433,6 +435,22 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 - 値は `player.histogram`（`histStats()`。統計は 8bit 経路 0..255 / 10bit 経路 0..1023、`bins` = 256 / 1024）。
 - 経緯: GL の頃は CUDA で集計すると GL ⇔ CUDA の受け渡し（map の GL 待ち 中央値 19.6ms）がフレームの途中に入り、GL のコンピュートシェーダに
   移していた。今は全解像度の画像が CUDA の array なので受け渡しが無く、CUDA に戻した。
+
+### 9.2 波形モニター
+
+- `wave_flag` が ON のとき、ヒストグラムと同じ所（処理パスの後・表示の前）で毎コマ。画面だけで、保存・書き出しには入らない。
+- 横 = 画面の左右の位置（回転・反転した後の向き。ズームには関係なく画像全体）、縦 = 値。種類（`WaveMode`）は 輝度 / RGB を重ねる / パレード。
+  - SDR（LUT の結果が SDR の Log も）: 処理後の R'G'B' と Y' の 0〜100%。
+  - HDR 素材（PQ・HLG・LUT なしの Log）: 圧縮する前の明るさ。PQ の目盛りで 0〜10000 nit（ヒストグラムは SDR に圧縮した値なので、値の意味が違う）。
+- 集計（`waveform.cu`・`waveform.h`、`CUDA_ImageProcess::waveform`）: 1 ブロック（1024 スレッド）が線の画像の 1 列を受け持ち、その範囲の全画素を shared メモリの 512 段に数えて、
+  そのまま色にして書く。768 × 512 の RGBA8。書く列がブロックごとに別なので、全体への atomicAdd が無い。パレードは 256 列を 3 か所へ書く。
+  - 値は素材の 1 段の幅に散らす（画素の位置で決まる乱数。毎コマ同じ）。散らさないと、段の間の隙間が横縞に見える。段が飛んでいる映像（8bit の Log を LUT で広げたものなど）の縞は残る。
+  - 線の明るさは列の中の割合の平方根（`waveGlow`）。1 画素だけの明るい点も薄く見える。
+  - 高さが 4320 を超える動画の再生中は、8 行ずつの帯を飛ばして読む（16K で 2 本に 1 本。コマごとに読む帯を替える）。止まると全部読み直す（`rerenderNeeded`）。
+- 読み出しと表示（`videoengine_scope.cpp`・`WaveformItem`）: 仕組みはヒストグラムと同じ（読み出しの輪 8 枠、組には通し番号）。画像を貼るだけで、CPU では計算しない。
+- 目盛りは `player.waveTicks`、パネルは `WaveformPanel`。時間は性能 HUD の Waveform。
+- 計算の確認（2026-12-28、カーネルの中身を CPU で実行）: 階調の列の中心が期待値と 0.8 段（512 段中）以内、平らな色の R / G / B が 0.1% 以内、向き 7 通りが先に回した画像の結果と同じ。
+- まだ: 実機の表示と速さ。
 
 ## 10. スポイト
 

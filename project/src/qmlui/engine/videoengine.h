@@ -23,6 +23,7 @@
 #include "src/qmlui/diag/perfmeter.h"       // 性能 HUD の計測
 #include "src/qmlui/diag/recentsamples.h"   // 直近の測り値の百分位
 
+#include <QImage>
 #include <QObject>
 #include <QElapsedTimer>
 #include <QMutex>
@@ -168,6 +169,11 @@ public:
     //   key はコマが変わると変わる（描き直しの要否）。コマが変わったときに統計（histStats）も更新する。
     //   表のコマにヒストグラムが無ければ false
     bool    frontHistogram(const unsigned int*& bins, int& nb, quint64& key);
+    // 表のコマの波形モニターの画像（videoengine_scope.cpp）。key は frontHistogram と同じ。前に返した key のままなら img は変えない
+    //   戻り値 false = 出すものが無い（OFF・コマが無い・まだ 1 コマも読み出せていない）
+    bool    frontWaveform(QImage& img, quint64& key);
+    quint64 frontWaveSeq() const { return front_.valid ? front_.waveSeq : 0; }
+    bool    frontWavePending() const { return front_.valid && front_.waveSeq != 0 && front_.waveSeq != shownWaveKey_; }
     // 表のコマのヒストグラムの通し番号（frontHistogram の key と比べる。0 = 無し）
     quint64 frontHistSeq() const { return front_.valid ? front_.histSeq : 0; }
     // 表のコマのヒストグラムをまだ読み出し中（frontHistogram は前のコマのものを返している）
@@ -391,6 +397,21 @@ private:
     int     shownHistBins_ = 0;
     quint64 shownHistKey_ = 0;            // その通し番号（0 = 無し）
 
+    // ---- 波形モニター（videoengine_scope.cpp。集計 → 線の画像 → 読み出しの輪。仕組みはヒストグラムと同じ）----
+    unsigned int* d_wave_ = nullptr;      // 線の画像（デバイス。kWaveW × kWaveH の RGBA8。初めて使うときに作る）
+    struct WaveRead {
+        unsigned int* host = nullptr;
+        cudaEvent_t   done = nullptr;
+        quint64       seq  = 0;           // 通し番号（0 = 空き）
+    };
+    WaveRead waveReads_[kHistReads];
+    quint64  waveSeq_ = 0, shownWaveKey_ = 0;
+    int      waveRendered_ = -1;          // 最後に積んだときの種類（WaveMode。-1 = OFF）
+    int      waveSkip_ = 1;               //   と、読んだ帯の間隔（WaveArgs::skip。2 以上なら止まったときに全部読み直す）
+    static int waveWanted() { return g_AppSettings.wave_flag ? g_AppSettings.wave_mode : -1; }
+    bool     waveformToBack();            // OFF なら裏の組の通し番号を 0 にするだけ
+    void     releaseWaveform();
+
     void queryCudaGPUs();
     void selectDisplayGpu();          // 表示用の GPU（メインのモニターの GPU）と同じ CUDA のデバイスにする（displayLuid_）
     quint64 displayLuid_ = 0;
@@ -587,6 +608,7 @@ private:
         QRectF view;                               // そこに映した範囲（向きを直した画像の画素）
         int    turn = 0;                           // 描いたときの向き
         float  hdrWhite = 0;                       // HDR 用の値で描いたときの UI の白（nit）。0 = SDR
+        quint64 waveSeq = 0;                       // 同じく波形モニター（waveReads_）
         quint64 histSeq = 0;                       // このコマのヒストグラム（histReads_ の通し番号。0 = 無し）
         quint64 key = 0;                           // 書いた通し番号（commitBack。描き直しも別の番号）
         ShownFrame shown;                          // このコマ（表示の計測）

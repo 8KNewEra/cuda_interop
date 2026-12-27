@@ -99,6 +99,8 @@ SOURCES += \
     $$PWD/src/qmlui/engine/videoengine_screenshot.cpp \
     $$PWD/src/qmlui/engine/videoitem.cpp \
     $$PWD/src/qmlui/engine/displaytexture.cpp \
+    $$PWD/src/qmlui/engine/videoengine_scope.cpp \
+    $$PWD/src/qmlui/engine/waveformitem.cpp \
     $$PWD/src/qmlui/present/windowchrome.cpp \
     $$PWD/src/qmlui/present/vblankclock.cpp \
     $$PWD/src/qmlui/present/vblankmeasure.cpp \
@@ -166,6 +168,7 @@ HEADERS += \
     $$PWD/src/qmlui/engine/videoengine.h \
     $$PWD/src/qmlui/engine/videoitem.h \
     $$PWD/src/qmlui/engine/displaytexture.h \
+    $$PWD/src/qmlui/engine/waveformitem.h \
     $$PWD/src/qmlui/present/windowchrome.h \
     $$PWD/src/qmlui/present/vblankclock.h \
     $$PWD/src/qmlui/present/vblankmeasure.h \
@@ -233,6 +236,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       decode_cpu.cu      : CPU デコードのプレーン（画素形式は plane_layout.h の表で読む）→ RGBA8 / RGBA16
 #       encode_10bit.cu    : RGBA16 → NV12 / P010（エンコード入力）/ RGBA8（画像保存）
 #       histogram_10bit.cu : RGBA16 からヒストグラム（1024 段。集計先の構造体は histogram_10bit.h）
+#       waveform.cu        : 波形モニターの線の画像（RGBA8 / RGBA16 / RGBA16F から。引数と式は waveform.h）
 #       tiles_10bit.h      : 10bit 経路のカーネルへ渡すタイルの構造体（cuda_imageprocess.cpp と共用）
 #       tile_layout.h      : タイルの本数の上限（16）と本数 → 列 × 行（デコード・変換・書き出し・UI で共用）
 #       split_image.h      : 1 辺 16384 を超える全解像度の画像を面（2×2 まで）に分けて読み書きする（SplitSurf / SplitTex）
@@ -270,6 +274,7 @@ CUDA_SOURCES = \
     $$PWD/cuda_kernels/decode_cpu.cu \
     $$PWD/cuda_kernels/encode_10bit.cu \
     $$PWD/cuda_kernels/histogram_10bit.cu \
+    $$PWD/cuda_kernels/waveform.cu \
     $$PWD/cuda_kernels/xfer_compress.cu \
     $$PWD/cuda_kernels/proc_filters.cu \
     $$PWD/cuda_kernels/display_view.cu \
