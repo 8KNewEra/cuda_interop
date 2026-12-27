@@ -7,7 +7,7 @@
 //     QRhiTexture で包んで貼る（QSGD3D11Texture::fromNative は RGBA8 としてしか包めない）。
 //     映す範囲（ズーム／パン）は setView で engine に伝え、次に描くコマから使われる。それまでは表のコマが映している
 //     範囲から読み替えて貼る（重なる所だけ）。ズーム／パン: ドラッグ = 移動、ホイール = 拡大縮小、ダブルクリック = 等倍
-//     360° / 180° の素材（sphere）は item 全体に映し、ドラッグ = 見る向き、ホイール = 画角、ダブルクリック = 正面に戻す
+//     見回す形式の素材（sphere）は item 全体に映し、ドラッグ = 見る向き、ホイール = 画角、ダブルクリック = 正面に戻す
 //   HistogramItem: 表のコマのヒストグラム（全解像度から集計した度数）からグリッドと RGB の線を描く（シーングラフの三角形）。
 //     表を入れ替えるのは VideoItem だけ（入れ替えたのに映像の item が包み直さないと、空きに回った組を貼り続ける）
 // ==============================================================
@@ -61,9 +61,11 @@ protected:
 
 private:
     void onFrameReady();
-    bool   sphere() const;             // 360° / 180° として映している
+    bool   sphere() const;             // 見回す形式（360° / 180°・魚眼など）として映している
     void   onVrChanged(bool keepLook);
-    void   paintSphere(QSGImageNode* node, bool fresh);   // 360° / 180° の絵を貼る（見る向きが変わった分をかけ直す）
+    void   lookChanged();              // look_ を変えた後: engine へ渡して描き直す
+    QRectF wholeRect() const;          // item 全体（物理画素に合わせたもの）
+    void   paintSphere(QSGImageNode* node, bool fresh);   // 見回す形式の絵を貼る（見る向きが変わった分をかけ直す）
     void onTurnChanged(int from);      // 向きが変わった: 見ていた所を真ん中に保つ
     QRectF fitRect(const QSize& s) const;   // s の映像を収める表示枠（videoRect）
     double zoomMax() const;
@@ -77,7 +79,7 @@ private:
     double zoomFactor = 1.0;
     double viewCx = 0.0;
     double viewCy = 0.0;
-    VrLook look_;               // 360° / 180° で見ている向きと画角
+    VrLook look_;               // 見回す形式で見ている向きと画角
     bool   panning = false;
     Qt::MouseButton panButton = Qt::NoButton;
     QPointF panLastPos;

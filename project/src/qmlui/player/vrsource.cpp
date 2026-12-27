@@ -32,11 +32,9 @@ VrInfo vrFromFile(const AVCodecParameters* par, bool multilayer)
             r.poleTurn = true;
             r.facePad  = int(std::min(m->padding, 1024u));
             break;
-#if LIBAVUTIL_VERSION_MAJOR >= 60
         case AV_SPHERICAL_HALF_EQUIRECTANGULAR: r.proj = VrInfo::Half180; break;
         case AV_SPHERICAL_RECTILINEAR:          r.proj = VrInfo::Flat; break;
         case AV_SPHERICAL_FISHEYE:              r.proj = VrInfo::Fisheye; break;   // 角度は下の stereo3d に書いてある
-#endif
         default: r.unsupported = QStringLiteral("この形式の VR"); break;
         }
     }
@@ -46,10 +44,8 @@ VrInfo vrFromFile(const AVCodecParameters* par, bool multilayer)
         else if (s->type == AV_STEREO3D_SIDEBYSIDE) r.stereo = VR_SBS;
         else if (s->type == AV_STEREO3D_TOPBOTTOM)  r.stereo = VR_TB;
         r.swapEyes = (s->flags & AV_STEREO3D_FLAG_INVERT) != 0;
-#if LIBAVUTIL_VERSION_MAJOR >= 60
-        const AVRational f = s->horizontal_field_of_view;
-        if (f.num > 0 && f.den > 0 && double(f.num) / f.den >= 90.0 && double(f.num) / f.den <= 280.0) r.angle = double(f.num) / f.den;
-#endif
+        const double fov = s->horizontal_field_of_view.den > 0 ? av_q2d(s->horizontal_field_of_view) : 0.0;
+        if (fov >= 90.0 && fov <= 280.0) r.angle = fov;
     }
     return r;
 }
@@ -67,18 +63,16 @@ VrInfo vrFromName(const QString& base, const QSize& size)
     };
     // 魚眼（レンズ・カメラの名前も）。_fisheye190・_mkx_200 のように角度が付く。あれば 180 / 360 を正距円筒とみなさない
     for (int i = 0; i < words.size(); ++i) {
-        static const struct { QLatin1String mark; int angle; } kLens[] = {
-            { QLatin1String("fisheye"), 180 }, { QLatin1String("mkx"), 200 }, { QLatin1String("vrca"), 220 }, { QLatin1String("rf52"), 190 } };
+        static const struct { QLatin1String mark; int angle; bool number; } kLens[] = {   // number = 次の語の数字も角度（_mkx_200）
+            { QLatin1String("fisheye"), 180, true }, { QLatin1String("mkx"), 200, true }, { QLatin1String("vrca"), 220, false }, { QLatin1String("rf52"), 190, false } };
         for (const auto& l : kLens) {
             if (!words[i].startsWith(l.mark)) continue;
             const QString rest = words[i].mid(l.mark.size());
-            bool ok = rest.isEmpty(), number = false;
-            const int here = rest.toInt(&number), next = i + 1 < words.size() ? words[i + 1].toInt() : 0;
             auto fits = [](int a) { return a >= 140 && a <= 280; };
-            r.angle = l.angle;
-            if (number && fits(here)) { r.angle = here; ok = true; }
-            else if (rest.isEmpty() && l.mark != QLatin1String("rf52") && fits(next)) r.angle = next;
-            if (ok) r.proj = VrInfo::Fisheye;
+            const int here = rest.toInt(), next = i + 1 < words.size() ? words[i + 1].toInt() : 0;   // 数字でなければ 0
+            if (!rest.isEmpty() && !fits(here)) continue;   // たまたま同じ字で始まる別の語
+            r.proj  = VrInfo::Fisheye;
+            r.angle = !rest.isEmpty() ? here : l.number && fits(next) ? next : l.angle;
         }
     }
     const bool fish = r.proj == VrInfo::Fisheye;
@@ -103,98 +97,172 @@ VrInfo vrFromName(const QString& base, const QSize& size)
     return r;
 }
 
-VrResult vrResolve(const VrInfo& file, const VrInfo& name, const VrChoice& pick, const QSize& size)
+// 名前。english = 動画情報（英語で出す）
+static QString projName(const VrInfo& i, bool english = false)
 {
-    const QString inFile = QStringLiteral("ファイルの記載: "), inName = QStringLiteral("ファイル名: ");
-    auto projName = [](const VrInfo& i) {
-        return i.proj == VrInfo::Fisheye ? QStringLiteral("魚眼 %1°").arg(qRound(i.angle))
-             : i.proj == VrInfo::Cube    ? QStringLiteral("キューブマップ")
-             : i.proj == VrInfo::Eac     ? QStringLiteral("EAC")
-             : i.proj == VrInfo::Half180 ? QStringLiteral("180°")
-             : i.proj == VrInfo::Partial ? QStringLiteral("%1°").arg(qRound((1.0 - i.left - i.right) * 360.0)) : QStringLiteral("360°");
-    };
-    auto stereoName = [](int s) { return s == VR_SBS ? QStringLiteral("左右") : s == VR_TB ? QStringLiteral("上下") : QStringLiteral("なし"); };
+    switch (i.proj) {
+    case VrInfo::Full360: return QStringLiteral("360°");
+    case VrInfo::Half180: return QStringLiteral("180°");
+    case VrInfo::Partial: return QStringLiteral("%1°").arg(qRound((1.0 - i.left - i.right) * 360.0));
+    case VrInfo::Fisheye: return (english ? QStringLiteral("Fisheye %1°") : QStringLiteral("魚眼 %1°")).arg(qRound(i.angle));
+    case VrInfo::Cube:    return english ? QStringLiteral("Cubemap") : QStringLiteral("キューブマップ");
+    case VrInfo::Eac:     return QStringLiteral("EAC");
+    default:              return QString();
+    }
+}
+static QString stereoName(int s)
+{
+    return s == VR_SBS ? QStringLiteral("左右") : s == VR_TB ? QStringLiteral("上下") : QStringLiteral("なし");
+}
 
-    VrResult r;
-    VrSource& s = r.source;
-    // ---- 投影 ----
-    VrInfo p;   // 使うもの
-    if      (file.proj != VrInfo::ProjUnknown) { p = file; if (file.proj != VrInfo::Flat) r.projFrom = inFile + projName(file); }
-    else if (!file.unsupported.isEmpty())      r.projFrom = inFile + file.unsupported + QStringLiteral("（未対応）");
-    else if (name.proj != VrInfo::ProjUnknown) { p = name; r.projFrom = inName + projName(name); }
-    switch (pick.proj) {
-    case VR_PICK_OFF:     p.proj = VrInfo::Flat;    break;
-    case VR_PICK_360:     p.proj = VrInfo::Full360; break;
-    case VR_PICK_180:     p.proj = VrInfo::Half180; break;
-    case VR_PICK_FISH180: p.proj = VrInfo::Fisheye; p.angle = 180; break;
-    case VR_PICK_FISH190: p.proj = VrInfo::Fisheye; p.angle = 190; break;
-    case VR_PICK_FISH200: p.proj = VrInfo::Fisheye; p.angle = 200; break;
-    case VR_PICK_FISH220: p.proj = VrInfo::Fisheye; p.angle = 220; break;
-    case VR_PICK_CUBE:    if (p.proj != VrInfo::Cube) { p = VrInfo(); p.proj = VrInfo::Cube; } break;   // ファイルの記載の向き・余白は残す
-    case VR_PICK_EAC:     p.proj = VrInfo::Eac;     break;
+// 「その他」の選択肢。angle = 魚眼の角度（0 = 魚眼ではない）
+static const struct OtherPick { int pick; int angle; const char* text; } kOtherPicks[] = {
+    { VR_PICK_FISH180, 180, "魚眼 180°" },
+    { VR_PICK_FISH190, 190, "魚眼 190°（Canon RF5.2mm など）" },
+    { VR_PICK_FISH200, 200, "魚眼 200°（MKX200 など）" },
+    { VR_PICK_FISH220, 220, "魚眼 220°（VRCA220 など）" },
+    { VR_PICK_CUBE,      0, "キューブマップ" },
+    { VR_PICK_EAC,       0, "EAC（YouTube）" },
+};
+QVariantList vrOtherPicks()
+{
+    QVariantList l;
+    for (const OtherPick& p : kOtherPicks) l << QVariantMap{ { "text", QString::fromUtf8(p.text) }, { "value", p.pick } };
+    return l;
+}
+
+// 手で選んだ投影で上書きする
+static void applyPick(VrInfo& p, int pick)
+{
+    switch (pick) {
+    case VR_PICK_AUTO: return;
+    case VR_PICK_OFF:  p.proj = VrInfo::Flat;    return;
+    case VR_PICK_360:  p.proj = VrInfo::Full360; return;
+    case VR_PICK_180:  p.proj = VrInfo::Half180; return;
+    case VR_PICK_CUBE:   // ファイルの記載がキューブマップなら、書いてある向きと余白は残す
+        if (p.proj != VrInfo::Cube) { p.poleTurn = false; p.facePad = 0; }
+        p.proj = VrInfo::Cube;
+        return;
+    case VR_PICK_EAC:  p.proj = VrInfo::Eac; return;
     default: break;
     }
-    const bool sphere = p.proj > VrInfo::Flat;   // 見回す形式
-    if (p.proj == VrInfo::Fisheye) {
+    for (const OtherPick& o : kOtherPicks)
+        if (o.pick == pick && o.angle > 0) { p.proj = VrInfo::Fisheye; p.angle = o.angle; }
+}
+
+static void setProjection(VrSource& s, const VrInfo& p)
+{
+    switch (p.proj) {
+    case VrInfo::Fisheye:
         s.proj = VR_FISHEYE;
         s.lonSpan = s.latSpan = float(p.angle * kVrPi / 180.0);
         s.lonLeft = -0.5f * s.lonSpan;
         s.latTop  =  0.5f * s.latSpan;
-    } else if (p.proj == VrInfo::Cube) {
+        return;
+    case VrInfo::Cube:
         s.proj = VR_CUBE;
         s.poleTurn = p.poleTurn ? 1 : 0;
         s.facePad  = float(p.facePad);
-    } else if (p.proj == VrInfo::Eac) {
+        return;
+    case VrInfo::Eac:
         s.proj = VR_EAC;
-    } else if (sphere) {
-        s.proj = VR_SPHERE;
-        double left = 0, top = 0, right = 0, bottom = 0;
-        if      (p.proj == VrInfo::Half180) left = right = 0.25;
-        else if (p.proj == VrInfo::Partial) { left = p.left; top = p.top; right = p.right; bottom = p.bottom; }
-        s.lonLeft = float((left * 2.0 - 1.0) * kVrPi);
-        s.lonSpan = float((1.0 - left - right) * 2.0 * kVrPi);
-        s.latTop  = float((0.5 - top) * kVrPi);
-        s.latSpan = float((1.0 - top - bottom) * kVrPi);
+        return;
+    case VrInfo::Full360:
+        s.proj = VR_EQUIRECT;
+        return;                              // 範囲は既定（全周）のまま
+    case VrInfo::Half180:
+        s.proj = VR_EQUIRECT;
+        s.lonLeft = -0.5f * kVrPi;
+        s.lonSpan = kVrPi;
+        return;
+    case VrInfo::Partial:
+        s.proj = VR_EQUIRECT;
+        s.lonLeft = float((p.left * 2.0 - 1.0) * kVrPi);
+        s.lonSpan = float((1.0 - p.left - p.right) * 2.0 * kVrPi);
+        s.latTop  = float((0.5 - p.top) * kVrPi);
+        s.latSpan = float((1.0 - p.top - p.bottom) * kVrPi);
+        return;
+    default:                                 // Flat・分からない: 展開しない
+        return;
     }
+}
+
+// 縦横比から立体の並びを推す（見回す形式だけ。分からなければ VR_MONO）
+static int stereoFromRatio(int proj, const QSize& size)
+{
+    double one = 0;   // 片目の絵の縦横比
+    switch (proj) {
+    case VrInfo::Full360: one = 2.0; break;
+    case VrInfo::Half180: one = 1.0; break;
+    case VrInfo::Cube:    one = 1.5; break;
+    case VrInfo::Fisheye: {   // 円が 1 つ。撮ったままのものは 1:1 からずれるので、ゆるく見る
+        const double a = size.height() > 0 ? double(size.width()) / size.height() : 1.0;
+        return a > 1.5 ? VR_SBS : a < 0.67 ? VR_TB : VR_MONO;
+    }
+    default: return VR_MONO;   // 一部だけの正距円筒・EAC: 片目の縦横比が決まらない
+    }
+    return isRatio(size, one * 2.0) ? VR_SBS : isRatio(size, one * 0.5) ? VR_TB : VR_MONO;
+}
+
+VrResult vrResolve(const VrInfo& file, const VrInfo& name, const VrChoice& pick, const QSize& size)
+{
+    const QString inFile = QStringLiteral("ファイルの記載: "), inName = QStringLiteral("ファイル名: ");
+    VrResult r;
+    VrSource& s = r.source;
+
+    // ---- 投影 ----
+    VrInfo p;   // 使うもの
+    if (file.proj != VrInfo::ProjUnknown) {
+        p = file;
+        if (file.proj != VrInfo::Flat) r.projFrom = inFile + projName(file);
+    } else if (!file.unsupported.isEmpty()) {
+        r.projFrom = inFile + file.unsupported + QStringLiteral("（未対応）");
+    } else if (name.proj != VrInfo::ProjUnknown) {
+        p = name;
+        r.projFrom = inName + projName(name);
+    }
+    applyPick(p, pick.proj);
+    setProjection(s, p);
 
     // ---- 立体の並び ----
-    int stereo = -1, packed = -1;
+    int stereo = VR_MONO, packed = -1;
     bool swap = false;
-    if      (file.stereo >= 0) { stereo = file.stereo; swap = file.swapEyes; packed = name.packed; r.stereoFrom = inFile + stereoName(stereo); }
-    else if (name.stereo >= 0) { stereo = name.stereo; swap = name.swapEyes; packed = name.packed; r.stereoFrom = inName + stereoName(stereo); }
-    else if (file.multiview) { stereo = VR_MONO; r.stereoFrom = inFile + QStringLiteral("MV-HEVC"); }   // 並べてあるのではなく層に分かれている
-    else if (p.proj == VrInfo::Fisheye) {   // 片目は円が 1 つ（ほぼ 1:1）
-        const double a = size.height() > 0 ? double(size.width()) / size.height() : 1.0;
-        stereo = a > 1.5 ? VR_SBS : a < 0.67 ? VR_TB : VR_MONO;
+    if (file.stereo >= 0) {
+        stereo = file.stereo; swap = file.swapEyes; packed = name.packed;
+        r.stereoFrom = inFile + stereoName(stereo);
+    } else if (file.multiview) {   // 並べてあるのではなく層に分かれている。名前の LR などは並びを表さない
+        r.stereoFrom = inFile + QStringLiteral("MV-HEVC");
+    } else if (name.stereo >= 0) {
+        stereo = name.stereo; swap = name.swapEyes; packed = name.packed;
+        r.stereoFrom = inName + stereoName(stereo);
+    } else {
+        stereo = stereoFromRatio(p.proj, size);
         if (stereo != VR_MONO) r.stereoFrom = QStringLiteral("縦横比から: ") + stereoName(stereo);
     }
-    else if (sphere && p.proj != VrInfo::Partial && p.proj != VrInfo::Eac) {   // 片目の絵の縦横比は 360° が 2:1、180° が 1:1、キューブマップが 3:2
-        const double one = p.proj == VrInfo::Half180 ? 1.0 : p.proj == VrInfo::Cube ? 1.5 : 2.0;
-        stereo = isRatio(size, one * 2.0) ? VR_SBS : isRatio(size, one * 0.5) ? VR_TB : VR_MONO;
-        if (stereo != VR_MONO) r.stereoFrom = QStringLiteral("縦横比から: ") + stereoName(stereo);
-    }
-    if      (pick.stereo == VR_STEREO_NONE) stereo = VR_MONO;
-    else if (pick.stereo == VR_STEREO_SBS)  stereo = VR_SBS;
-    else if (pick.stereo == VR_STEREO_TB)   stereo = VR_TB;
-    else if (pick.proj == VR_PICK_OFF)      stereo = VR_MONO;   // オフ = 展開も切り出しもしない元の画像
-    s.stereo = std::max(stereo, int(VR_MONO));
+    int want = stereo;
+    if      (pick.stereo == VR_STEREO_NONE) want = VR_MONO;
+    else if (pick.stereo == VR_STEREO_SBS)  want = VR_SBS;
+    else if (pick.stereo == VR_STEREO_TB)   want = VR_TB;
+    else if (pick.proj == VR_PICK_OFF)      want = VR_MONO;   // オフ = 展開も切り出しもしない元の画像
+    if (want != stereo) { swap = false; packed = -1; }        // 読み取った「右目が先」「半分に縮めた」は、読み取った並びのもの
+    s.stereo = want;
     if (s.stereo != VR_MONO) {
         s.eye = pick.eye ? 1 : 0;
         s.swapEyes = swap ? 1 : 0;
-        if (!sphere) {   // 縮めて並べてあるか: 片目がそのままだと細長すぎる・平たすぎるなら縮めてある
+        if (!s.sphere()) {   // 縮めて並べてあるか: 片目がそのままだと細長すぎる・平たすぎるなら縮めてある
             const double eye = size.height() > 0 ? double(size.width()) / size.height() * (s.stereo == VR_SBS ? 0.5 : 2.0) : 1.0;
             s.packed = packed >= 0 ? packed : s.stereo == VR_SBS ? eye < 1.2 : eye > 2.6;
         }
     }
 
     // ---- 動画情報 ----
-    if (s.on()) {
-        r.text = p.proj == VrInfo::Fisheye ? QStringLiteral("Fisheye %1°").arg(qRound(p.angle))
-               : p.proj == VrInfo::Cube    ? QStringLiteral("Cubemap")
-               : sphere ? projName(p) : QStringLiteral("3D");
-        if (s.stereo != VR_MONO) r.text += (s.stereo == VR_SBS ? QStringLiteral(" · SBS") : QStringLiteral(" · Top-Bottom"))
-                                         + (s.packed ? QStringLiteral(" (half)") : QString()) + (s.eye ? QStringLiteral(" · Right eye") : QStringLiteral(" · Left eye"));
+    QStringList info;
+    if (s.on()) info << (s.sphere() ? projName(p, true) : QStringLiteral("3D"));
+    if (s.stereo != VR_MONO) {
+        info << (s.stereo == VR_SBS ? QStringLiteral("SBS") : QStringLiteral("Top-Bottom")) + (s.packed ? QStringLiteral(" (half)") : QString())
+             << (s.eye ? QStringLiteral("Right eye") : QStringLiteral("Left eye"));
     }
-    if (file.multiview) r.text += (r.text.isEmpty() ? QString() : QStringLiteral(" · ")) + QStringLiteral("MV-HEVC (base view)");
+    if (file.multiview) info << QStringLiteral("MV-HEVC (base view)");
+    r.text = info.join(QStringLiteral(" · "));
     return r;
 }

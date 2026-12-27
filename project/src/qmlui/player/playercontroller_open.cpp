@@ -477,11 +477,7 @@ PlayerController::SourceProbe PlayerController::probeSource(const QString& filen
     if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
         sd && sd->size >= 9 * sizeof(int32_t) && r.turn == 0)
         r.turn = turnFromMatrix(reinterpret_cast<const int*>(sd->data));
-#ifdef AV_DISPOSITION_MULTILAYER
     r.vr = vrFromFile(par, (fmt->streams[videoIndex]->disposition & AV_DISPOSITION_MULTILAYER) != 0);
-#else
-    r.vr = vrFromFile(par, false);
-#endif
 
     const AVPixelFormat pf = static_cast<AVPixelFormat>(par->format);
     const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(pf);

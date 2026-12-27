@@ -91,10 +91,12 @@ bool VideoEngine::screenToSource(int x, int y, int& sx, int& sy) const
     const QSize img = displaySizeFor(turn_);
     if (vr_.on()) {
         const QSize out = view_.outPx.isEmpty() ? disp : view_.outPx;
-        const VrArgs a = vrArgs(vr_, view_.look, float(img.width()), float(img.height()), float(disp.width()), float(disp.height()),
-                                float(out.width()), float(out.height()));
+        VrArgs a = vrArgs(vr_, float(img.width()), float(img.height()), float(disp.width()), float(disp.height()));
         float u = (ix + 0.5f) * a.kx, v = (iy + 0.5f) * a.ky;
-        if (vr_.sphere() && !vrUnproject(a, (ix + 0.5f) / disp.width() * out.width(), (iy + 0.5f) / disp.height() * out.height(), u, v)) return false;
+        if (vr_.sphere()) {
+            vrAim(a, vrAxes(view_.look), out.width() * 0.5f, out.height() * 0.5f, vrFocal(view_.look.fov, float(out.height())));
+            if (!vrUnproject(a, (ix + 0.5f) / disp.width() * out.width(), (iy + 0.5f) / disp.height() * out.height(), u, v)) return false;
+        }
         ix = a.ex + std::clamp(u, 0.0f, a.ew - 1.0f);
         iy = a.ey + std::clamp(v, 0.0f, a.eh - 1.0f);
     }
@@ -196,12 +198,11 @@ void VideoEngine::viewSource(dispgpu::ViewArgs& a)
     const QSize img = displaySizeFor(turn_), disp = displaySize();
     a.dispW = disp.width();
     a.dispH = disp.height();
-    a.vr = vrArgs(vr_, VrLook(), float(img.width()), float(img.height()), float(disp.width()), float(disp.height()), float(disp.width()), float(disp.height()));
+    a.vr = vrArgs(vr_, float(img.width()), float(img.height()), float(disp.width()), float(disp.height()));
 }
 
 void VideoEngine::viewSphere(dispgpu::ViewArgs& a, const QSize& inner, const VrLook& look, int padX, int padY) const
 {
-    const QSize img = displaySizeFor(turn_);
     a.dispW = inner.width();
     a.dispH = inner.height();
     a.outW = inner.width()  + 2 * padX;
@@ -210,8 +211,7 @@ void VideoEngine::viewSphere(dispgpu::ViewArgs& a, const QSize& inner, const VrL
     a.sy = float(-padY);
     a.sw = float(a.outW);
     a.sh = float(a.outH);
-    a.vr = vrArgs(vr_, look, float(img.width()), float(img.height()), a.sw, a.sh, a.sw, a.sh);
-    a.vr.focal = vrFocal(look.fov, float(inner.height()));   // 画角は頼まれた範囲のもの（余白の分は外側に足す）
+    vrAim(a.vr, vrAxes(look), a.sw * 0.5f, a.sh * 0.5f, vrFocal(look.fov, float(inner.height())));   // 画角は頼まれた範囲のもの（余白の分は外側に足す）
     a.nearest = 0;
 }
 
@@ -241,7 +241,7 @@ bool VideoEngine::renderDisplay()
     renderedHdrOut_ = hdrOut();
 
     // 拡大表示（映す範囲が画像より狭い向き）は外側も余分に描く（kOverscan）。倍率は変えず、余白は出力の整数画素
-    //   360° / 180° は、次のコマが来るまでの間、VideoItem が見る向きの変わった分をかけ直して出す（vrReproject）ための余白
+    //   見回す形式は、次のコマが来るまでの間、VideoItem が見る向きの変わった分をかけ直して出す（vrReproject）ための余白
     const bool sphere = vr_.sphere();
     const QSize inner = out;
     const int padX = std::min(int(inner.width()  * kOverscan), (texSize.width()  - inner.width())  / 2);
@@ -288,7 +288,7 @@ bool VideoEngine::renderDisplay()
     a.compareOn    = (partial ? areaCompareDir_ >= 0 : g.compareEnabled) ? 1 : 0;
     a.compareDir   = partial ? std::max(areaCompareDir_, 0) : std::clamp(g.compare_dir, 0, 1);
     a.comparePos   = partial ? areaComparePos_ : std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;
-    const float toolH = sphere ? float(inner.height()) : float(height_);   // ツールの長さの単位（360° / 180° は出力の画素）
+    const float toolH = sphere ? float(inner.height()) : float(height_);   // ツールの長さの単位（見回す形式は出力の画素）
     a.compareLineW = std::max(2.0f, toolH / 540.0f);            // 8K で 8px
     a.channel      = g.channelEnabled ? std::clamp(g.channel_mode, 0, 3) : -1;
     a.zebraOn      = (g.zebraEnabled && (g.zebra_high_on || g.zebra_low_on)) ? 1 : 0;
@@ -327,11 +327,7 @@ bool VideoEngine::renderDisplay()
         back_.used = out;
         back_.view = sphere ? whole : src;
         back_.turn = turn_;
-        back_.vrGen = vrGen_;
-        back_.disp  = disp;
-        back_.inner = sphere ? inner : QSize();
-        back_.look  = view_.look;
-        back_.warp  = !a.compareOn;
+        back_.vr = VrShown{vrGen_, disp, sphere ? inner : QSize(), view_.look, sphere && !a.compareOn};
         back_.hdrWhite = renderedHdrOut_.whiteNit;
     }
     return ok;

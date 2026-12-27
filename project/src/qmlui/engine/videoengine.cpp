@@ -730,7 +730,7 @@ WriteArea VideoEngine::writeArea()
         if (cols > 1) a.tileW = width_ / cols;
         if (rows > 1) a.tileH = height_ / rows;
     }
-    if (g.eyedropperEnabled && pickX_ >= 0) turnToSourcePixel(turn_, width_, height_, pickX_, pickY_, a.pickX, a.pickY);
+    if (g.eyedropperEnabled) screenToSource(pickX_, pickY_, a.pickX, a.pickY);   // 要求が無い（-1）・映像の外なら書き換えない
     return a;
 }
 

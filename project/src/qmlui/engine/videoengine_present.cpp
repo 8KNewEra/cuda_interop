@@ -111,7 +111,7 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs)
     // UI だけの更新は、次にコマを出す vblank の描画にまとめる（RENDER_CORE.md 1.2）。
     // plannedEvery_ より長く描いていなければ UI だけでも描く。コマが控えているときは UI だけでは描かない
     const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load() && ready_.empty();
-    // 360° / 180° を見回しているとき: 動画の fps より細かく動かす。この Present が画面に入ってから次のコマを描けるときだけ
+    // VR を見回しているとき: 動画の fps より細かく動かす。この Present が画面に入ってから次のコマを描けるときだけ
     const bool lookDue = lookMoved_ && !presentInFlight_ && vblanksToNextFrame() >= kLookDrawVblanks;
     if (frameDue() || uiDue || lookDue) {
         awaitingPresent_ = true;

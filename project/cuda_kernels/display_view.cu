@@ -223,10 +223,14 @@ __device__ float seamScore(const ViewArgs& a, int ax, int ay, int stx, int sty, 
 
 // ---- VR（見回す形式。vr_view.h）----
 // 片目の絵の位置（画素）→ 元画像の位置を線形補間で読む。左右がつながる絵は端をまたいで補間し、それ以外の端では隣の目の絵を拾わない
+__device__ __forceinline__ void eyeToSource(const ViewArgs& a, float u, float v, float& x, float& y)
+{
+    turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + u, a.vr.ey + v, x, y);
+}
 __device__ __forceinline__ float4 vrLinearAt(const ViewArgs& a, const SplitTex& t, float u, float v)
 {
     float x, y;
-    turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + u, a.vr.ey + v, x, y);
+    eyeToSource(a, u, v, x, y);
     return splitLinear(t, x, y);
 }
 __device__ float4 vrLinear(const ViewArgs& a, const SplitTex& t, float u, float v)
@@ -266,8 +270,8 @@ __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u,
     int n = 0;
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
-            float su, sv;
-            if (!vrUnproject(a.vr, float(ox) + (float(i) + 0.5f) / float(nx), float(oy) + (float(j) + 0.5f) / float(ny), su, sv)) continue;
+            float su = u, sv = v;   // 1 個だけなら画素の中心（計算済み）
+            if (nx * ny == 1 ? !in : !vrUnproject(a.vr, float(ox) + (float(i) + 0.5f) / float(nx), float(oy) + (float(j) + 0.5f) / float(ny), su, sv)) continue;
             const float4 q = vrLinear(a, t, su, sv);
             const F3 c = graded<P>(a, orig, { q.x, q.y, q.z });
             r += c.r; g += c.g; b += c.b;
@@ -296,8 +300,8 @@ __device__ void viewBody(const ViewArgs& a)
     const bool sphere = VR && a.vr.proj != VR_FLAT;
     float ua, va, ub, vb;
     if (VR) {   // 立体の片目（VR_FLAT）の範囲。見回す形式はこの後で画素ごとに決める
-        turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + x0 * a.vr.kx, a.vr.ey + y0 * a.vr.ky, ua, va);
-        turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + x1 * a.vr.kx, a.vr.ey + y1 * a.vr.ky, ub, vb);
+        eyeToSource(a, x0 * a.vr.kx, y0 * a.vr.ky, ua, va);
+        eyeToSource(a, x1 * a.vr.kx, y1 * a.vr.ky, ub, vb);
     } else {
         turnToSource(a.turn, float(a.srcW), float(a.srcH), x0, y0, ua, va);
         turnToSource(a.turn, float(a.srcW), float(a.srcH), x1, y1, ub, vb);
@@ -325,7 +329,7 @@ __device__ void viewBody(const ViewArgs& a)
                      : filtered<P>(a, useOrig, u0, u1, v0, v1);
     if (sphere) {
         if (cover <= 0.0f) { put(a, ox, oy, 0.0f, 0.0f, 0.0f); return; }   // 映像の無い向き
-        turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + eu, a.vr.ey + ev, cu, cv);
+        eyeToSource(a, eu, ev, cu, cv);
     }
     const F3 src = c;
     const float peak = peakOf<P>(a, useOrig);

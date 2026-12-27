@@ -3,6 +3,7 @@
 
 #include <QSize>
 #include <QString>
+#include <QVariantList>
 #include "cuda_kernels/vr_view.h"
 
 struct AVCodecParameters;
@@ -28,17 +29,18 @@ VrInfo vrFromFile(const AVCodecParameters* par, bool multilayer);   // multilaye
 // base = 拡張子を除いた名前、size = 向きを直した大きさ
 VrInfo vrFromName(const QString& base, const QSize& size);
 
-// 手で選んだもの（VR タブの値。0 = 自動）
-enum VrPick       { VR_PICK_AUTO = 0, VR_PICK_OFF, VR_PICK_360, VR_PICK_180,
-                    VR_PICK_FISH180, VR_PICK_FISH190, VR_PICK_FISH200, VR_PICK_FISH220, VR_PICK_CUBE, VR_PICK_EAC };
+// 手で選んだもの（「モニター」タブの値。0 = 自動）。VR_PICK_OTHER から後ろは「その他」の中の選択肢（vrOtherPicks）
+enum VrPick       { VR_PICK_AUTO = 0, VR_PICK_OFF, VR_PICK_360, VR_PICK_180, VR_PICK_OTHER,
+                    VR_PICK_FISH180 = VR_PICK_OTHER, VR_PICK_FISH190, VR_PICK_FISH200, VR_PICK_FISH220, VR_PICK_CUBE, VR_PICK_EAC, VR_PICK_COUNT };
 enum VrStereoPick { VR_STEREO_AUTO = 0, VR_STEREO_NONE, VR_STEREO_SBS, VR_STEREO_TB };
+QVariantList vrOtherPicks();              // [{text, value}]
 struct VrChoice { int proj = VR_PICK_AUTO, stereo = VR_STEREO_AUTO, eye = 0; };
 
 struct VrResult
 {
     VrSource source;
     QString  projFrom, stereoFrom;       // 自動で決めた根拠（"ファイルの記載: 360°" など。空 = 根拠なし）
-    QString  text;                       // 動画情報（"360° · SBS · Left"。空 = VR でも立体でもない）
+    QString  text;                       // 動画情報（"360° · SBS · Left eye"。空 = VR でも立体でもない）
 };
 VrResult vrResolve(const VrInfo& file, const VrInfo& name, const VrChoice& pick, const QSize& size);
 

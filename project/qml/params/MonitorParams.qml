@@ -144,6 +144,7 @@ ColumnLayout {
         value: player.sourcePrim
         onPicked: (v) => player.sourcePrim = v
     }
+    readonly property int vrOther: player.vrOthers[0].value   // これ以上は「その他」の中
     Choice {
         title: "VR"
         status: player.vrProjFrom
@@ -151,18 +152,17 @@ ColumnLayout {
         tip: "VR 映像の展開表示\nドラッグで向き、ホイールで画角、ダブルクリックで正面"
         options: [{ text: "自動", value: 0, tip: "ファイルの記載とファイル名から判定" }, { text: "オフ", value: 1, tip: "展開せず元の画像を表示" },
                   { text: "360°", value: 2, tip: "360° の正距円筒として展開" }, { text: "180°", value: 3, tip: "180° の正距円筒として展開" },
-                  { text: "その他", value: 4, tip: "魚眼・キューブマップ・EAC" }]
-        value: Math.min(player.vrProj, 4)
-        onPicked: (v) => { if (v !== 4 || player.vrProj < 4) player.vrProj = v }
+                  { text: "その他", value: root.vrOther, tip: "魚眼・キューブマップ・EAC" }]
+        value: Math.min(player.vrProj, root.vrOther)
+        onPicked: (v) => { if (v !== root.vrOther || player.vrProj < v) player.vrProj = v }   // もう「その他」なら、中の選択を変えない
     }
-    Select {   // 値は VrPick（vrsource.h）
-        visible: player.vrProj >= 4
+    Select {
+        visible: player.vrProj >= root.vrOther
         Layout.fillWidth: true
         Layout.topMargin: -6
         implicitHeight: 30
         tip: "魚眼の角度は、円の直径が写す範囲"
-        options: [{ text: "魚眼 180°", value: 4 }, { text: "魚眼 190°（Canon RF5.2mm など）", value: 5 }, { text: "魚眼 200°（MKX200 など）", value: 6 },
-                  { text: "魚眼 220°（VRCA220 など）", value: 7 }, { text: "キューブマップ", value: 8 }, { text: "EAC（YouTube）", value: 9 }]
+        options: player.vrOthers
         value: player.vrProj
         onPicked: (v) => player.vrProj = v
     }

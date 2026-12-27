@@ -374,16 +374,20 @@ void decode_thread::keep_palette(const AVPacket* p)
     if (pal && size > 0) palette_.assign(pal, pal + size);
 }
 
-// MV-HEVC（空間ビデオ）: もう一方の目の層を抜き、基本の映像だけをデコーダに渡す（nal_units.h）。普通の HEVC は見るだけ
-void decode_thread::keep_base_layer(AVPacket* p)
+// MV-HEVC（空間ビデオ）: もう一方の目の層を抜き、基本の映像だけをデコーダに渡す（nal_units.h）。普通の HEVC は見るだけ。
+//   false = 何も残らない（もう一方の目だけのパケット）。空のまま渡すとデコーダがエラーにするので、呼んだ側が捨てる
+bool decode_thread::keep_base_layer(AVPacket* p)
 {
     const AVCodecParameters* par = fmt_ctx->streams[p->stream_index]->codecpar;
-    if (par->codec_id != AV_CODEC_ID_HEVC || !p->data || p->size <= 0) return;
+    if (par->codec_id != AV_CODEC_ID_HEVC || !p->data || p->size <= 0) return true;
     const size_t lenSize = nalunits::lengthSize(true, par->extradata, size_t(std::max(0, par->extradata_size)));
     const size_t n = size_t(p->size);
-    if (nalunits::keepBaseLayer(p->data, n, lenSize, false) == n) return;
-    if (av_packet_make_writable(p) < 0) return;
+    const size_t left = nalunits::keepBaseLayer(p->data, n, lenSize, false);
+    if (left == n) return true;
+    if (left == 0) return false;
+    if (av_packet_make_writable(p) < 0) return true;   // メモリ不足: そのまま渡す
     av_shrink_packet(p, int(nalunits::keepBaseLayer(p->data, n, lenSize, true)));
+    return true;
 }
 
 // デコーダがまだパレットを受け取っていなければ、控えたものを付ける（付いているパケットを送ればそれで受け取ったことになる）。
@@ -410,7 +414,14 @@ int decode_thread::read_packet()
     int ret = 0;
     for (int attempt = 0; attempt < 4; attempt++) {
         ret = av_read_frame(fmt_ctx, packet);
-        if (ret >= 0) { keep_palette(packet); keep_base_layer(packet); }
+        if (ret >= 0) {
+            keep_palette(packet);
+            if (!keep_base_layer(packet)) {   // 捨てて次を読む（失敗の回数には数えない）
+                av_packet_unref(packet);
+                attempt--;
+                continue;
+            }
+        }
         if (ret >= 0 || ret == AVERROR_EOF) return ret;
         av_packet_unref(packet);
         warn_ffmpeg("av_read_frame", ret);
@@ -854,7 +865,7 @@ int64_t decode_thread::decode_tail_last_pts(int64_t seek_pts)
             break;
         }
         keep_palette(packet);
-        keep_base_layer(packet);
+        if (!keep_base_layer(packet)) { av_packet_unref(packet); continue; }
         if (packet->stream_index == vd[0].stream_index) give_palette(packet);
         if (packet->stream_index == vd[0].stream_index && avcodec_send_packet(vd[0].codec_ctx, packet) == 0) {
             while (receive_decoded(vd[0].codec_ctx, f)) last = f->best_effort_timestamp;

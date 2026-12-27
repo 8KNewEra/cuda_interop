@@ -161,7 +161,7 @@ flowchart LR
 | playercontroller_settings | 表示の切り替え・画像処理の設定・スクリーンショット・デコード設定 |
 | playercontroller_encode | 書き出しの段取り |
 | playercontroller_vram | VRAM 不足の扱い（`DECODE_CORE.md` 3.8） |
-| vrsource | VR・立体の形式を決める（`IMG_PROCESS_CORE.md` 8.2） |
+| vrsource | VR・立体の形式を決める（ファイルの記載・名前・縦横比・手で選んだもの）、「その他」の選択肢（`IMG_PROCESS_CORE.md` 8.2） |
 
 **`engine/`（変換と処理）**
 
@@ -323,6 +323,7 @@ flowchart LR
   QRhiTexture（`createFrom`）で包むだけ（コピーなし。実体は engine が持つ。テクスチャが変わったときだけ包み直す: `DisplayTexture::id`）。
   組のテクスチャは表示の大きさで、映す範囲だけが入っている（`setView` で engine に頼む。`IMG_PROCESS_CORE.md` 8）。新しい範囲のコマが来るまでは
   表のコマの範囲から読み替えて貼る。左 / 中ドラッグ = 移動、ホイール = 拡大縮小（カーソル位置固定）、ダブルクリック = 等倍、最大 1 画素 = 32px。
+  VR の見回す形式では、枠いっぱいに映し、ドラッグ = 見る向き、ホイール = 画角、ダブルクリック = 正面（`IMG_PROCESS_CORE.md` 8.2）。回転・反転、タイルの線、画素グリッドは出さない。
   貼る前に表のコマを engine が書き終えるのを GPU で待つ（`waitFrontWritten`。`RENDER_CORE.md` 1.4）。
   - **表示枠は画面の物理画素の格子に合わせる**（`videoRect` → `snapToPixels`）。アスペクト比を保って中央寄せした枠の左上と大きさを、
     item の画面上の位置も含めて物理画素の整数に丸める（アスペクト比の誤差は 0.5px 以内）。engine に頼む大きさ（`pushView`）・貼る範囲

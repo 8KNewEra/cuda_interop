@@ -148,9 +148,11 @@ void VideoItem::onTurnChanged(int from)
 // 表示枠（アスペクト比を保って中央寄せ）。端は画面の物理画素の格子に合わせる（snapToPixels）
 QRectF VideoItem::videoRect() const
 {
-    if (sphere() && width() > 0 && height() > 0 && !sourceSize().isEmpty()) return snapToPixels(QRectF(0, 0, width(), height()));
+    if (sphere() && width() > 0 && height() > 0 && !sourceSize().isEmpty()) return wholeRect();
     return fitRect(sourceSize());
 }
+
+QRectF VideoItem::wholeRect() const { return snapToPixels(QRectF(0, 0, width(), height())); }
 
 QRectF VideoItem::fitRect(const QSize& s) const
 {
@@ -292,9 +294,7 @@ void VideoItem::wheelEvent(QWheelEvent* event)
     if (sphere()) {   // 画角（3 ノッチで √2 倍）
         look_.fov = std::clamp(float(look_.fov * std::pow(2.0, -delta / 720.0)), kVrFovMin, kVrFovMax);
         event->accept();
-        pushView();
-        VideoEngine::instance()->requestLookDraw();
-        update();
+        lookChanged();
         return;
     }
 
@@ -316,6 +316,13 @@ void VideoItem::wheelEvent(QWheelEvent* event)
     event->accept();
     emit viewChanged();
     pushView();
+    update();
+}
+
+void VideoItem::lookChanged()
+{
+    pushView();
+    VideoEngine::instance()->requestLookDraw();
     update();
 }
 
@@ -342,19 +349,13 @@ void VideoItem::mouseMoveEvent(QMouseEvent* event)
     const QPointF d = event->position() - panLastPos;
     if (r.width() > 0 && r.height() > 0 && sphere()) {
         // 画面の真ん中の絵がカーソルに付いてくる角度（1px = 1 / 焦点距離 ラジアン）
-        const VideoEngine* eng = VideoEngine::instance();
-        const double rad = 3.14159265358979 / 180.0, perPx = std::tan(look_.fov * 0.5 * rad) / (r.height() * 0.5) / rad;
-        look_.yaw   -= float(d.x() * perPx);
-        look_.pitch  = std::clamp(float(look_.pitch + d.y() * perPx), -90.0f, 90.0f);
-        if (eng->vr().lonSpan < 2.0f * kVrPi - 1e-3f) {   // 一周していない素材: 絵の端まで
-            const float left = eng->vr().lonLeft / float(rad), right = left + eng->vr().lonSpan / float(rad);
-            look_.yaw = std::clamp(look_.yaw, left, right);
-        } else {
-            look_.yaw = std::remainder(look_.yaw, 360.0f);
-        }
-        pushView();
-        VideoEngine::instance()->requestLookDraw();
-        update();
+        const VrSource& vr = VideoEngine::instance()->vr();
+        const float deg = 180.0f / kVrPi, perPx = deg / vrFocal(look_.fov, float(r.height()));
+        look_.yaw  -= float(d.x()) * perPx;
+        look_.pitch = std::clamp(look_.pitch + float(d.y()) * perPx, -90.0f, 90.0f);
+        look_.yaw   = vr.fullTurn() ? std::remainder(look_.yaw, 360.0f)
+                                    : std::clamp(look_.yaw, vr.lonLeft * deg, (vr.lonLeft + vr.lonSpan) * deg);   // 一周していない素材: 絵の端まで
+        lookChanged();
     } else if (r.width() > 0 && r.height() > 0) {
         double sx, sy, sw, sh;
         visibleSrcRect(sx, sy, sw, sh);
@@ -418,21 +419,22 @@ void clearWarp(QSGImageNode* image)
 }
 } // namespace
 
-// 360° / 180° の絵: 描いたときと同じ向きなら真ん中を 1:1 で貼る。再生中に見る向き・画角を変えたときは、新しい向きのコマが
+// 見回す形式の絵: 描いたときと同じ向きなら真ん中を 1:1 で貼る。再生中に見る向き・画角を変えたときは、新しい向きのコマが
 //   来るまで、描いてある絵（まわりに余白がある）を今の向きにかけ直して出す（コマの間も動く。requestLookDraw）。
 //   平らな絵どうしの向きの違いなので、ずれは出ない（vrReproject。格子の点の間は線形）
 void VideoItem::paintSphere(QSGImageNode* node, bool fresh)
 {
     const VideoEngine* eng = VideoEngine::instance();
-    const QRectF dst = snapToPixels(QRectF(0, 0, width(), height()));
-    const QSize  U = eng->frontUsed(), in = eng->frontInner(), T = eng->frontTexSize();
+    const VideoEngine::VrShown& shown = eng->frontVr();
+    const QRectF dst = wholeRect();
+    const QSize  U = eng->frontUsed(), in = shown.inner, T = eng->frontTexSize();
     const qreal  dpr = window()->effectiveDevicePixelRatio();
     const float  W = float(dst.width() * dpr), H = float(dst.height() * dpr);
-    const VrLook from = eng->frontLook();
+    const VrLook from = shown.look;
     const float  focal = vrFocal(from.fov, float(in.height()));
     const bool   sized = std::abs(W - in.width()) < 0.5f && std::abs(H - in.height()) < 0.5f;
     VrLook to = look_;
-    if (fresh && eng->frontWarp() && !(sized && to == from)
+    if (fresh && shown.warp && !(sized && to == from)
         && vrWarpLook(to, W, H, from, focal, float(U.width() - 1), float(U.height() - 1))) {
         QSGGeometryNode* n = warpNode(node);
         auto* m = static_cast<QSGOpaqueTextureMaterial*>(n->material());
@@ -448,13 +450,14 @@ void VideoItem::paintSphere(QSGImageNode* node, bool fresh)
                     for (quint16 k : { a, c, b, b, c, d }) *q++ = k;
                 }
         }
-        const float toFocal = vrFocal(to.fov, H);
+        const VrAxes toAxes = vrAxes(to), fromAxes = vrAxes(from);
+        const float  toFocal = vrFocal(to.fov, H);
         QSGGeometry::TexturedPoint2D* p = g->vertexDataAsTexturedPoint2D();
         for (int j = 0; j <= kWarpRows; ++j)
             for (int i = 0; i <= kWarpCols; ++i) {
                 const float fx = float(i) / kWarpCols, fy = float(j) / kWarpRows;
                 float u = 0, v = 0;
-                vrReproject(to, toFocal, from, focal, (fx - 0.5f) * W, (fy - 0.5f) * H, u, v);   // 四隅が収まっているので必ず求まる
+                vrReproject(toAxes, toFocal, fromAxes, focal, (fx - 0.5f) * W, (fy - 0.5f) * H, u, v);   // 四隅が収まっているので必ず求まる
                 (p++)->set(float(dst.x() + fx * dst.width()), float(dst.y() + fy * dst.height()),
                            (U.width() * 0.5f + u) / T.width(), (U.height() * 0.5f + v) / T.height());
             }
@@ -504,8 +507,8 @@ QSGNode* VideoItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         texId_ = id;
     }
 
-    const bool fresh = eng->frontVrGen() == eng->vrGen();   // false = VR・立体の形式を変えた直後の、前の形式の絵
-    if (!eng->frontInner().isEmpty()) {
+    const bool fresh = eng->frontVr().gen == eng->vrGen();   // false = VR・立体の形式を変えた直後の、前の形式の絵
+    if (!eng->frontVr().inner.isEmpty()) {
         paintSphere(node, fresh);
         return node;
     }
@@ -517,13 +520,9 @@ QSGNode* VideoItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
     visibleSrcRect(sx, sy, sw, sh);
     QRectF S(sx, sy, sw, sh);
     const QRectF V = eng->frontView();
-    if (eng->frontTurn() != eng->turn()) {   // 向きを変えた直後で、まだ前の向きの絵: 新しい絵が来るまで、そのままの形で出す
+    if (!fresh || eng->frontTurn() != eng->turn()) {   // 形式・向きを変えた直後で、まだ前の絵: 新しい絵が来るまで、前の形のまま出す
         S = V;
-        dst = fitRect(eng->displaySizeFor(eng->frontTurn()));
-    }
-    if (!fresh) {   // 新しい形式の絵が来るまで、前の形のまま出す
-        S = V;
-        dst = fitRect(eng->frontDisp());
+        dst = fitRect(eng->frontVr().disp);
     }
     const QSize  U = eng->frontUsed();
     const QRectF I = S.intersected(V);

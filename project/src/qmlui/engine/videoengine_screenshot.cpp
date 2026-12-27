@@ -6,7 +6,7 @@
 //      このコマの処理の後・次のコマが処理後を書き換える前に写る。圧縮はしない（1 回きりの転送））
 //   3. 10bit 経路で 8bit 保存なら、その GPU で RGBA16 → RGBA8 に丸める（写し先を texture にして同じカーネル）
 //   4. 圧縮・書き出しは別スレッドで、その GPU の gpuimg::Encoder。終わったら Encoder・写し先・ストリームを全部放す
-//   VR・立体の素材は、見えている画面をそのまま保存することもできる（shotAsView。表示用 GPU で描き、2・3 の代わりにする）
+//   VR・立体の素材は、見えている画面を保存することもできる（shotAsView。表示用 GPU で描き、2 の代わりにする）
 //   透明度のある画像は、背景が市松模様なら PNG / TIFF に透明のまま保存する（shotWithAlpha）。黒・白なら重ねた見た目どおり
 //   写し先と作業領域を表示用 GPU に常駐させない（32K 10bit で写し先だけ 4.25 GB。再生中の余裕を食っていた）
 // ==============================================================
@@ -126,27 +126,36 @@ void VideoEngine::waitScreenshotSaved()
         QThread::msleep(1);
 }
 
-// VR・立体の素材: 元画像ではなく、見えている画面を保存する（設定 screenshot_vr_view）
 bool VideoEngine::shotAsView() const
 {
     return vr_.on() && g_AppSettings.screenshot_vr_view && !view_.outPx.isEmpty();
 }
 
-// 見えている範囲を、表示ツールと画面のガンマなしの SDR で out（RGBA16F）に描く
-bool VideoEngine::renderShotView(cudaSurfaceObject_t out, const QSize& size)
+bool VideoEngine::drawShotView(cudaArray_t& arr, cudaSurfaceObject_t& surf, void* dst, size_t pitch, const QSize& size)
 {
+    const cudaChannelFormatDesc half4 = cudaCreateChannelDesc(16, 16, 16, 16, cudaChannelFormatKindFloat);
+    if (!CUDA_OK(cudaMallocArray(&arr, &half4, size_t(size.width()), size_t(size.height()), cudaArraySurfaceLoadStore))) return false;
+    cudaResourceDesc rd = {};
+    rd.resType = cudaResourceTypeArray;
+    rd.res.array.array = arr;
+    if (!CUDA_OK(cudaCreateSurfaceObject(&surf, &rd))) return false;
+
     dispgpu::ViewArgs a;
     viewSource(a);
     a.hdrPeaks = scenePeaks();
-    a.out  = out;
+    a.out  = surf;
     a.outW = size.width();
     a.outH = size.height();
-    const QRectF whole(QPointF(0, 0), QSizeF(displaySize()));
-    QRectF src = view_.src.intersected(whole);
-    if (src.isEmpty()) src = whole;
-    a.sx = float(src.x()); a.sy = float(src.y()); a.sw = float(src.width()); a.sh = float(src.height());
-    if (vr_.sphere()) viewSphere(a, size, view_.look);
-    return CUDA_IMG_Proc->display_view(a, rgba16_, hdr_, interop_stream);
+    if (vr_.sphere()) {
+        viewSphere(a, size, view_.look);
+    } else {
+        const QRectF whole(QPointF(0, 0), QSizeF(displaySize()));
+        QRectF src = view_.src.intersected(whole);
+        if (src.isEmpty()) src = whole;
+        a.sx = float(src.x()); a.sy = float(src.y()); a.sw = float(src.width()); a.sh = float(src.height());
+    }
+    return CUDA_IMG_Proc->display_view(a, rgba16_, hdr_, interop_stream)
+        && CUDA_IMG_Proc->display_view_pack(surf, static_cast<uint8_t*>(dst), pitch, size.width(), size.height(), rgba16_, interop_stream);
 }
 
 bool VideoEngine::shotKeepsAlpha(const VideoFrame& Frame) const
@@ -203,11 +212,12 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
     QString ext;
     gpuimg::EncodeParams params = makeScreenshotParams(ext);
     const bool save16 = rgba16_ && (ext == "png" || ext == "tif") && g_AppSettings.screenshot_depth != "8";
-    const bool to8 = rgba16_ && !save16 && !asView;   // 10bit 経路で 8bit に丸めて保存
-    const size_t srcBpp = (asView ? save16 : rgba16_) ? 8 : 4;
+    const bool to8 = rgba16_ && !save16;   // 10bit 経路で 8bit に丸めて保存
+    const size_t srcBpp = rgba16_ ? 8 : 4;
     const int    turn = asView ? 0 : turn_;   // 見えている向きで保存する（asView は描くときに直す）
-    const QSize  outSize = asView ? view_.outPx : displaySizeFor(turn_);
-    const int    rawW = asView ? outSize.width() : width_, rawH = asView ? outSize.height() : height_;
+    const QSize  rawSize = asView ? view_.outPx : sourceSize();   // 写し先（asView は描く先）
+    const QSize  outSize = asView ? rawSize : displaySizeFor(turn_);
+    const int    rawW = rawSize.width(), rawH = rawSize.height();
     const size_t outBpp = to8 ? 4 : srcBpp;
 
     // 1. 保存する GPU（空きがいちばん多い GPU）と必要な量
@@ -221,8 +231,7 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
         unsigned long long f = 0, t = 0;
         freeB = gpuMemoryInfo(displayDev, f, t) ? double(f) : -1;
     }
-    const double need = double(rawW) * rawH * (srcBpp + (asView ? 8 : 0)) + (to8 ? double(width_) * height_ * 4 : 0.0)
-                      + (turn ? double(width_) * height_ * outBpp : 0.0)
+    const double need = double(rawW) * rawH * double(srcBpp + (asView ? 8 : 0) + (to8 ? 4 : 0) + (turn ? outBpp : 0))
                       + kEncoderBytes + kShotKeepBytes;
     if (freeB >= 0 && need > freeB) {
         const QString nums = QString("必要 %1 GB／空き %2 GB（GPU%3。いちばん空いている GPU）")
@@ -239,7 +248,7 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
     bool ok = CUDA_OK(cudaSetDevice(job.dev))
            && CUDA_OK(cudaStreamCreateWithFlags(&job.stream, cudaStreamNonBlocking))
            && CUDA_OK(cudaMallocPitch(&job.raw, &job.rawPitch, size_t(rawW) * srcBpp, size_t(rawH)))
-           && (!to8 || CUDA_OK(cudaMallocPitch(&job.out8, &job.out8Pitch, size_t(width_) * 4, size_t(height_))))
+           && (!to8 || CUDA_OK(cudaMallocPitch(&job.out8, &job.out8Pitch, size_t(rawW) * 4, size_t(rawH))))
            && (!turn || CUDA_OK(cudaMallocPitch(&job.turned, &job.turnedPitch, size_t(outSize.width()) * outBpp, size_t(outSize.height()))));
     if (!ok) {
         job.release();
@@ -247,33 +256,30 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
         abortScreenshot(QString("GPU%1 に保存用のメモリを確保できませんでした（%2）").arg(job.dev).arg(QString::fromUtf8(cudaGetErrorString(cudaGetLastError()))));
         return;
     }
-    if (!CUDA_OK(cudaSetDevice(displayDev))) { abortScreenshot("表示用 GPU に戻れませんでした。"); return; }
-
-    if (asView) {   //   見えている画面を描いて、保存する形に詰める
-        const cudaChannelFormatDesc half4 = cudaCreateChannelDesc(16, 16, 16, 16, cudaChannelFormatKindFloat);
-        ok = CUDA_OK(cudaMallocArray(&job.view, &half4, size_t(rawW), size_t(rawH), cudaArraySurfaceLoadStore));
-        if (ok) {
-            cudaResourceDesc rd = {};
-            rd.resType = cudaResourceTypeArray;
-            rd.res.array.array = job.view;
-            ok = CUDA_OK(cudaCreateSurfaceObject(&job.viewSurf, &rd)) && renderShotView(job.viewSurf, outSize)
-              && CUDA_IMG_Proc->display_view_pack(job.viewSurf, static_cast<uint8_t*>(job.raw), job.rawPitch, rawW, rawH, save16, interop_stream);
-        }
+    if (!CUDA_OK(cudaSetDevice(displayDev))) {
+        job.release();
+        abortScreenshot("表示用 GPU に戻れませんでした。");
+        return;
     }
-    //   全解像度の処理後（上の行が 0 行目）を面ごとにその位置へ写して 1 枚にする（split_image.h）。
-    //   面（CUDA の array）からは要素の数で範囲を指定する
-    const FrameStore::Plane& src = sdrPlane();
-    const SplitGrid& g = frames_.grid();
-    for (int i = 0; i < g.count() && ok && !asView; i++) {
-        cudaMemcpy3DPeerParms pp = {};
-        pp.srcArray  = src.array[i];
-        pp.srcDevice = displayDev;
-        pp.dstPtr    = make_cudaPitchedPtr(static_cast<uint8_t*>(job.raw) + size_t(g.originY(i)) * job.rawPitch
-                                           + size_t(g.originX(i)) * srcBpp,
-                                           job.rawPitch, size_t(g.planeW(i)) * srcBpp, size_t(g.planeH(i)));
-        pp.dstDevice = job.dev;
-        pp.extent    = make_cudaExtent(size_t(g.planeW(i)), size_t(g.planeH(i)), 1);
-        ok = CUDA_OK(cudaMemcpy3DPeerAsync(&pp, interop_stream));
+
+    if (asView) {
+        ok = drawShotView(job.view, job.viewSurf, job.raw, job.rawPitch, rawSize);
+    } else {
+        //   全解像度の処理後（上の行が 0 行目）を面ごとにその位置へ写して 1 枚にする（split_image.h）。
+        //   面（CUDA の array）からは要素の数で範囲を指定する
+        const FrameStore::Plane& src = sdrPlane();
+        const SplitGrid& g = frames_.grid();
+        for (int i = 0; i < g.count() && ok; i++) {
+            cudaMemcpy3DPeerParms pp = {};
+            pp.srcArray  = src.array[i];
+            pp.srcDevice = displayDev;
+            pp.dstPtr    = make_cudaPitchedPtr(static_cast<uint8_t*>(job.raw) + size_t(g.originY(i)) * job.rawPitch
+                                               + size_t(g.originX(i)) * srcBpp,
+                                               job.rawPitch, size_t(g.planeW(i)) * srcBpp, size_t(g.planeH(i)));
+            pp.dstDevice = job.dev;
+            pp.extent    = make_cudaExtent(size_t(g.planeW(i)), size_t(g.planeH(i)), 1);
+            ok = CUDA_OK(cudaMemcpy3DPeerAsync(&pp, interop_stream));
+        }
     }
     ok = ok && CUDA_OK(cudaEventRecord(screenshot_event, interop_stream))
             && CUDA_OK(cudaStreamWaitEvent(job.stream, screenshot_event, 0));
@@ -294,8 +300,8 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
             rd.resType = cudaResourceTypePitch2D;
             rd.res.pitch2D.devPtr = job.raw;
             rd.res.pitch2D.desc = cudaCreateChannelDesc<ushort4>();
-            rd.res.pitch2D.width = size_t(width_);
-            rd.res.pitch2D.height = size_t(height_);
+            rd.res.pitch2D.width = size_t(rawW);
+            rd.res.pitch2D.height = size_t(rawH);
             rd.res.pitch2D.pitchInBytes = job.rawPitch;
             cudaTextureDesc td = {};
             td.addressMode[0] = td.addressMode[1] = cudaAddressModeClamp;
@@ -303,7 +309,7 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
             td.readMode = cudaReadModeElementType;
             ok = CUDA_OK(cudaCreateTextureObject(&job.rawTex, &rd, &td, nullptr))
               && CUDA_IMG_Proc->rgba16_to_rgba8_tex(SplitTex(job.rawTex), static_cast<uint8_t*>(job.out8), job.out8Pitch,
-                                                    width_, height_, g_AppSettings.screenshot_dither != "off", keepAlpha, job.stream);
+                                                    rawW, rawH, g_AppSettings.screenshot_dither != "off", keepAlpha, job.stream);
         }
         if (!CUDA_OK(cudaSetDevice(displayDev))) ok = false;
     }

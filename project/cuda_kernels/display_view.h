@@ -35,7 +35,7 @@ struct ViewArgs
     int   dispW = 0, dispH = 0;
     // 映す範囲（向きを直した画像の画素。左上原点。小数でよい）
     float sx = 0, sy = 0, sw = 0, sh = 0;
-    // VR・立体（on のときは display_view_vr_* を使う）。360° / 180° では、映す範囲・比較の境目・縞は出力の画素（頼まれた範囲が
+    // VR・立体（on のときは display_view_vr_* を使う）。見回す形式（vr_view.h）では、映す範囲・比較の境目・縞は出力の画素（頼まれた範囲が
     //   0 〜 dispW。余白の分だけ sx・sy が負になる）。元画像のどこを読むかは画素ごとに vr から決める
     VrArgs vr;
     // 出力（表示用の組のテクスチャ。RGBA16F = D3D11 の R16G16B16A16_FLOAT。outW × outH だけ書く）

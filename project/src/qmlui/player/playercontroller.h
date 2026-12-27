@@ -90,6 +90,7 @@ class PlayerController : public QObject
     // ---- VR・立体（IMG_PROCESS_CORE.md 8.2。今のファイルだけ）----
     //   vrProj / vrStereo = 選んだもの（VrPick / VrStereoPick。0 = 自動）。vrProjFrom / vrStereoFrom = 自動で決めた根拠
     Q_PROPERTY(int  vrProj     READ vrProj     WRITE setVrProj     NOTIFY vrChanged)
+    Q_PROPERTY(QVariantList vrOthers READ vrOthers CONSTANT)       // vrProj の「その他」の選択肢 [{text, value}]。値は最初のもの以上
     Q_PROPERTY(int  vrStereo   READ vrStereo   WRITE setVrStereo   NOTIFY vrChanged)
     Q_PROPERTY(int  vrEye      READ vrEye      WRITE setVrEye      NOTIFY vrChanged)
     Q_PROPERTY(bool vrOn       READ vrOn       NOTIFY vrChanged)   // 展開しているか、片目だけを映している
@@ -243,6 +244,7 @@ public:
     void setWaveMode(int mode);
     QVariantList waveTicks() const;
     int  vrProj() const   { return vrPick_.proj; }
+    QVariantList vrOthers() const { return vrOtherPicks(); }
     int  vrStereo() const { return vrPick_.stereo; }
     int  vrEye() const    { return vrPick_.eye; }
     void setVrProj(int v);
