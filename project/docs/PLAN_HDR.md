@@ -57,7 +57,7 @@
 | `cuda_kernels/hdr_sdr.cu`、`histogram_10bit.cu`、`decode_10bit.cu`・`decode_cpu.cu`・`display_view.cu` の `*_rgba16f_*` | 上の図のカーネル |
 | `src/videoprocess/common/source_color.h`、`decode_thread::set_hdr_info`・`apply_source_kind` | 素材が HDR か・原色（書いてあったままの値と、使う値） |
 | `src/videoprocess/common/hdr_light.h` | 映像の中の明るさの情報・伝達特性 |
-| `src/videoprocess/common/nal_units.h` | HEVC / H.264 のパケットを NAL に分ける（`hdr_light.h` と `dovi_rpu.h` で共用） |
+| `src/videoprocess/common/nal_units.h` | HEVC / H.264 のパケットを NAL に分ける（`hdr_light.h` と `dovi_rpu.h` で共用）。MV-HEVC の層を抜く（`DECODE_CORE.md` 4.2） |
 | `src/videoprocess/encode/save_encode.cpp`（`set_color_tags`・`copy_light_info`） | 書き出す動画の印と明るさの情報 |
 | `src/qmlui/engine/videoengine*`（`wantsHdr`・`ensureSdr`・`setHdrOut`） | どの道を通すか・出し方 |
 | `src/qmlui/present/`（`dxgiswapchain`・`hdrdisplay`・`presenthost`） | モニターへの出力（`RENDER_CORE.md` 1.5） |

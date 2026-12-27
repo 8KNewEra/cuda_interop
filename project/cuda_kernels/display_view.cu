@@ -221,7 +221,7 @@ __device__ float seamScore(const ViewArgs& a, int ax, int ay, int stx, int sty, 
     return s / 5.0f;
 }
 
-// ---- VR（360° / 180°）----
+// ---- VR（見回す形式。vr_view.h）----
 // 片目の絵の位置（画素）→ 元画像の位置を線形補間で読む。左右がつながる絵は端をまたいで補間し、それ以外の端では隣の目の絵を拾わない
 __device__ __forceinline__ float4 vrLinearAt(const ViewArgs& a, const SplitTex& t, float u, float v)
 {
@@ -238,7 +238,7 @@ __device__ float4 vrLinear(const ViewArgs& a, const SplitTex& t, float u, float 
     return splitLerp4(vrLinearAt(a, t, hi, v), vrLinearAt(a, t, 0.5f, v), clamp01(k));
 }
 
-// 出力 1 画素の色。u, v = 画素の中心の位置、cover = 映像のある割合（180° の端をなめらかにする）
+// 出力 1 画素の色。u, v = 画素の中心の位置、cover = 映像のある割合（180°・魚眼の端をなめらかにする）
 template <typename P>
 __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u, float& v, float& cover)
 {
@@ -250,8 +250,17 @@ __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u,
     auto step = [&](float d) { d = fabsf(d); return a.vr.wrap && d > a.vr.ew * 0.5f ? a.vr.ew - d : d; };
     const float sx = fmaxf(step(ur - u), fabsf(vr - v)), sy = fmaxf(step(ud - u), fabsf(vd - v));
     int nx = min(a.maxTaps, max(1, int(ceilf(sx * 0.5f)))), ny = min(a.maxTaps, max(1, int(ceilf(sy * 0.5f))));
-    const float near = 1.5f * fmaxf(sx, sy);
-    if (!a.vr.wrap && (in != inR || in != inD || fminf(fabsf(u), fabsf(a.vr.ew - u)) < near || fminf(fabsf(v), fabsf(a.vr.eh - v)) < near)) nx = ny = 4;
+    if (a.vr.edge) {   // 映像の端
+        const float near = 1.5f * fmaxf(sx, sy);
+        bool atEdge = in != inR || in != inD;
+        if (a.vr.proj == VR_FISHEYE) {
+            const float dx = 2.0f * u / a.vr.ew - 1.0f, dy = 2.0f * v / a.vr.eh - 1.0f;
+            atEdge = atEdge || fabsf(sqrtf(dx * dx + dy * dy) - 1.0f) * 0.5f * a.vr.ew < near;
+        } else {
+            atEdge = atEdge || fminf(fabsf(u), fabsf(a.vr.ew - u)) < near || fminf(fabsf(v), fabsf(a.vr.eh - v)) < near;
+        }
+        if (atEdge) nx = ny = 4;
+    }
     const SplitTex& t = orig ? a.origLinear : a.procLinear;
     float r = 0.0f, g = 0.0f, b = 0.0f;
     int n = 0;
@@ -284,9 +293,9 @@ __device__ void viewBody(const ViewArgs& a)
     const float y0 = a.sy + float(oy) * stepY, y1 = y0 + stepY;
     const float cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
     // 同じ範囲を元画像の座標で（向きを直していなければ同じ）
-    const bool sphere = VR && a.vr.proj == VR_SPHERE;
+    const bool sphere = VR && a.vr.proj != VR_FLAT;
     float ua, va, ub, vb;
-    if (VR) {   // 立体の片目（VR_FLAT）の範囲。360° / 180° はこの後で画素ごとに決める
+    if (VR) {   // 立体の片目（VR_FLAT）の範囲。見回す形式はこの後で画素ごとに決める
         turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + x0 * a.vr.kx, a.vr.ey + y0 * a.vr.ky, ua, va);
         turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + x1 * a.vr.kx, a.vr.ey + y1 * a.vr.ky, ub, vb);
     } else {
@@ -309,7 +318,7 @@ __device__ void viewBody(const ViewArgs& a)
         }
         useOrig = d < cut;
     }
-    float eu = 0.0f, ev = 0.0f, cover = 1.0f;   // 360° / 180°: 片目の絵の位置と、映像のある割合
+    float eu = 0.0f, ev = 0.0f, cover = 1.0f;   // 見回す形式: 片目の絵の位置と、映像のある割合
     F3 c = sphere ? vrFiltered<P>(a, useOrig, ox, oy, eu, ev, cover)
          : !useOrig && a.small.ptr ? smallAt<P>(a.small, cu, cv)
          : a.nearest ? graded<P>(a, useOrig, fetch<P>(useOrig ? a.orig : a.proc, iu, iv))

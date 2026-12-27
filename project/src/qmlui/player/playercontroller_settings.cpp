@@ -101,7 +101,7 @@ void PlayerController::pickVr(int& field, int value)
     field = value;
     applyVr();
 }
-void PlayerController::setVrProj(int v)   { pickVr(vrPick_.proj,   std::clamp(v, int(VR_PICK_AUTO), int(VR_PICK_180))); }
+void PlayerController::setVrProj(int v)   { pickVr(vrPick_.proj,   std::clamp(v, int(VR_PICK_AUTO), int(VR_PICK_EAC))); }
 void PlayerController::setVrStereo(int v) { pickVr(vrPick_.stereo, std::clamp(v, int(VR_STEREO_AUTO), int(VR_STEREO_TB))); }
 void PlayerController::setVrEye(int v)    { pickVr(vrPick_.eye,    std::clamp(v, 0, 1)); }
 

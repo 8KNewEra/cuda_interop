@@ -262,6 +262,7 @@ protected:
     //   シークの前に先頭のパケットを読んで控え（get_last_frame_pts → keep_palette）、デコーダがまだ受け取っていなければ
     //   送るパケットに付ける（give_palette）
     void keep_palette(const AVPacket* p);
+    void keep_base_layer(AVPacket* p);   // MV-HEVC: 基本の映像だけを残す
     void give_palette(AVPacket* p);
     std::vector<uint8_t> palette_;
     bool palette_given_ = false;

@@ -160,7 +160,18 @@ bool nvgpudecode::open_tile_decoder(int i, int streamIndex, int gpu)
     if (!dec.codec_ctx->hw_device_ctx) return fail_open(QStringLiteral("メモリが足りません（av_buffer_ref）"));
     dec.codec_ctx->pkt_timebase = st->time_base;
 
-    int ret = avcodec_parameters_to_context(dec.codec_ctx, st->codecpar);
+    // MV-HEVC（空間ビデオ）: もう一方の目の設定（SPS など）を抜く。混ざったまま渡すと基本の映像の設定が書き換わる。
+    //   コマのデータの分は keep_base_layer
+    AVCodecParameters* par = st->codecpar;
+    if (par->codec_id == AV_CODEC_ID_HEVC && par->extradata_size > 0) {
+        const std::vector<uint8_t> base = nalunits::baseLayerConfig(par->extradata, size_t(par->extradata_size));
+        if (!base.empty()) {
+            std::memcpy(par->extradata, base.data(), base.size());
+            std::memset(par->extradata + base.size(), 0, size_t(par->extradata_size) - base.size());
+            par->extradata_size = int(base.size());
+        }
+    }
+    int ret = avcodec_parameters_to_context(dec.codec_ctx, par);
     if (ret < 0) return fail_open(QStringLiteral("デコーダを準備できません（%1）").arg(ffmpegErrStr(ret)));
 
     // ★ 出力サーフェスの数は cuvid の surfaces で明示する（既定 25 枚。リング 8 段 ＋ 余裕）。
