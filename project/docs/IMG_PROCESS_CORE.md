@@ -23,7 +23,7 @@ flowchart LR
     IN --> CC
     AV --> PROC
     PROC --> D --> SLOT --> VI
-    PROC --> H[ヒストグラム（CUDA で集計）]
+    PROC --> H[ヒストグラム・波形モニター（CUDA で集計）]
     PROC --> S[画像保存（gpuimg）]
     PROC --> E[エンコード（save_encode）]
     PROC --> K[スポイト 補正後]
@@ -44,7 +44,8 @@ flowchart LR
 | `src/qmlui/engine/videoengine.cpp` | `upload`（変換）、`renderToBack`（1 コマの処理の流れ）、処理パスの呼び出し、スポイト、エンコードへの受け渡し |
 | `src/qmlui/engine/videoengine_screenshot.cpp` | 画像保存（11 節） |
 | `cuda_kernels/orientation.h` | 向き（回転・反転。8.1） |
-| `src/qmlui/engine/videoengine_display.cpp` | 映す範囲（`setView`）、表示用の縮小と表示ツール（`renderDisplay`）、一時停止中の描き直し（`redisplay`）、ヒストグラム |
+| `src/qmlui/engine/videoengine_display.cpp` | 映す範囲（`setView`）、表示用の縮小と表示ツール（`renderDisplay`）、一時停止中の描き直し（`redisplay`） |
+| `src/qmlui/engine/videoengine_scope.cpp` | ヒストグラムと波形モニター: 集計を積む、読み出しの輪、表のコマの結果（9 節） |
 | `src/qmlui/engine/videoengine_ring.cpp` | 組の輪（`RENDER_CORE.md` 6） |
 | `src/imageprocess/framestore.*` | 全解像度の入力・処理後（CUDA の array・surface・texture object） |
 | `src/imageprocess/d3d11planes.*` | その array を D3D11 のテクスチャとして作り CUDA に取り込む（既定の置き場。3.2） |
@@ -54,7 +55,7 @@ flowchart LR
 | `src/imageprocess/procparams.*` | 処理パスの値（設定・係数 → カーネルの引数。6 節） |
 | `cuda_kernels/proc_filters.*` | 処理パスのカーネル（color / 畳み込み / sobel / 素通し。rgba8 / rgba16 の extern "C" カーネル）と引数の構造体 |
 | `cuda_kernels/display_view.*` | 表示用の縮小と表示ツールのカーネルと引数（`dispgpu::ViewArgs`） |
-| `cuda_kernels/waveform.cu` / `waveform.h`、`src/qmlui/engine/videoengine_scope.cpp`・`waveformitem.*` | 波形モニター（9.2） |
+| `cuda_kernels/waveform.cu` / `waveform.h`、`src/qmlui/engine/waveformitem.*` | 波形モニターの集計と、線の画像を貼る item（9.2） |
 | `cuda_kernels/histogram_8bit.cu` / `histogram_10bit.cu` | ヒストグラムの集計（256 段 / 1024 段） |
 | `cuda_kernels/encode_10bit.cu` | `rgba16_to_rgba8_tex`（10bit 経路の画像保存を 8bit にする） |
 | `src/qmlui/settings/filterkernel.*` | ガウシアン / 平均化の係数（サイズ・σ・正規化・直接編集） |
@@ -69,7 +70,7 @@ flowchart LR
 
 ### 3.1 ストリームとスレッド
 
-- engine の仕事はすべて GUI スレッドから、変換のストリーム `interop_stream` に順に積む（変換 → 処理パス → ヒストグラム → 表示 →
+- engine の仕事はすべて GUI スレッドから、変換のストリーム `interop_stream` に順に積む（変換 → 処理パス → ヒストグラム・波形 → 表示 →
   スポイト・画像保存のコピー）。CPU は待たない。
 - `interop_stream` は最高の優先度で作る（`displayStreamPriority`。`CUDA_VIEWER_DISPLAY_PRIO=0` で既定）。
   デコーダが「読み終えた」印（`VideoFrame::consumed`）を付けたコマでは non-blocking、付いていなければ blocking
@@ -134,7 +135,7 @@ sequenceDiagram
     alt エンコード中
         VE->>CU: 処理後を save_encode へ（表示はしない）
     else 通常
-        VE->>CU: ヒストグラム（ON のとき）→ ピン留めメモリへ
+        VE->>CU: ヒストグラム・波形（ON のとき）→ ピン留めメモリへ
         VE->>CU: 組が描画に読み終えられるのを待つ → 表示用の縮小と表示ツール → 裏の組
         VE->>CU: スポイトのコピー（ON のとき。待たない）
         VE->>VE: commitBack（wrote の合図）→ 処理済みへ（出してよい sync 付き）
@@ -145,7 +146,7 @@ sequenceDiagram
 
 - 一時停止中に設定を変えたときは `rerender`（全解像度の入力はそのままで `renderToBack` だけ）。デコーダは止まっている間も同じコマを
   再生の刻みごとに送り直してくる（ハンドシェイクを回すため）ので、描き直すのは前に描いたコマから変わったときだけ
-  （`rerenderNeeded`: 別のコマ・処理の設定や係数・画像保存の要求・ヒストグラムの ON/OFF）。スポイトは描き直さずに読む。
+  （`rerenderNeeded`: 別のコマ・処理の設定や係数・画像保存の要求・ヒストグラムと波形の ON/OFF・波形の種類・飛ばして読んだ波形）。スポイトは描き直さずに読む。
   以前は送り直しのたびに描き直していて、一時停止中も表示用 GPU の使用率が再生中と変わらなかった（2026-12。CSV で 60 枚/秒の描き直しを確認）。映す範囲（ズーム・パン）だけが
   変わったときは `redisplay`（処理後もそのまま、表示だけ描き直す。8 節）。
 - 設定の反映: QML → `PlayerController::setFilterParam` などが `g_AppSettings` を書き換え、`engine_->filter_change_flag = true`。
@@ -285,7 +286,7 @@ HDR 素材の入力・処理後は RGBA16F（BT.2020 のリニア、1.0 = 203 ni
   丸めるので、処理パスでかけたのと同じ値になる（`correctPx`）。
 - **補正前（入力）**は、画面に出すのに要る所だけ一緒に書く（`VideoEngine::writeArea`、`write_area.h`）: 比較表示は境目の片側ずつ
   （補正前の側は補正後を書かない）、タイル境界の段差は境目の前後 4 画素、スポイトは 1 画素。両方を全画素に書くと、HDR の 16K では
-  Convert が 7.8〜8.4ms になり 60fps → 30fps に落ちた。比較表示とヒストグラム・スポイトを一緒に使うときは、補正後は全部書く。
+  Convert が 7.8〜8.4ms になり 60fps → 30fps に落ちた。比較表示とヒストグラム・波形・スポイトを一緒に使うときは、補正後は全部書く。
 - **一時停止中の描き直し**（スライダーなど）は、補正前も全部書く形で変換からやり直す（`rerender` → `upload`）。2 回目からは補正前から。
   止まっている間、デコーダはリングを進めずに同じコマを送り直すので、YUV は残っている。圧縮転送で詰めたタイルも、解凍前のデータが
   リングの段に残っていて解凍し直せる。
@@ -319,7 +320,7 @@ HDR 素材の入力・処理後は RGBA16F（BT.2020 のリニア、1.0 = 203 ni
   16K を 4K で見たときに約 4 倍強くぼける。HDR のぼかし・平均化は、縮める平均も補正の目盛りの上で取る。ソーベルは、縮めた画像では
   線が太く・なだらかな変化が強く出るので、強さを 1 / √倍率、線の濃さを 1 / 倍率にする。**近い見え方**で、同じ値にはならない。
 - 止まったとき: 速さ重視で描いたコマなら、全画素で描き直す（`rerenderNeeded`）。
-- 速さ重視の再生中、ヒストグラムとスポイトの値はフィルタの前（補正までは入る）。比較表示・ゼブラなどは画面のとおり。
+- 速さ重視の再生中、ヒストグラム・波形・スポイトの値はフィルタの前（補正までは入る）。比較表示・ゼブラなどは画面のとおり。
 - 小さい画像のバッファは表示の大きさ × 2 枚（4K の画面で約 300MB まで）。性能 HUD では Display に入る（Filters は「–」）。
 - 品質重視のフィルタで、再生が 3 秒続けて目標の 9 割に届かないと知らせる（`PlayerController::checkFilterSpeed`）。勝手には切り替えない。
 - 確かめ（計算だけ、2026-12-26）: カーネルのコードを CPU で動かし、細かい線・雑音の入った絵で品質重視と比べた。等倍・拡大は差 0
@@ -428,7 +429,8 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
   変換のストリームの上で、処理パスの後・表示の前。
 - 読み出し: 度数を読み出しの輪（`histReads_`。ピン留め 8 枠）の次の枠へ非同期でコピーし、終わりの印を付ける。裏の組には通し番号だけ付ける
   （`histogramToBack`）。輪を組と別に持つのは、vsync オフでは表のコマの読み出しが終わる前に次のコマが表に入るため
-  （表を外れたコマの結果も「読み出しが終わった一番新しいもの」として使う）。
+  （表を外れたコマの結果も「読み出しが終わった一番新しいもの」として使う）。輪の仕組み（`HostRead`・`prepareRead`・`newestRead`）は波形と共通。
+  ファイルを閉じると前の結果を捨てる（`resetScopes`）。
 - 表示: 描画の sync で、表のコマまでのうち読み出しが終わった一番新しいものを写し（待たない）、統計（最小・最大・平均・縦軸の最大と目盛り）を
   作る（`frontHistogram` / `updateHistStats`）。`HistogramItem` がその度数から線を描く（シーングラフの頂点。背景・目盛りの数字は QML の
   `HistogramPanel`）。線・統計とも画面に出ているコマのもの。
@@ -450,7 +452,7 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
     2 本に 1 本なら、高さ 16 画素以上のものは 1 コマでも必ず拾う。4 本に 1 本にすると、同じ 16 画素で 28% 見落とし、線の点の約 1 割が消える（CPU で計算）ので、これ以上は飛ばさない。
   - 同じ条件でヒストグラムも出しているときは、1 コマごとに片方ずつ集計する（`scopesToBack`）。更新はそれぞれ 2 コマに 1 回で、1 回の集計の中身は変えない。
     毎コマ両方だと、16K60 の Log ＋ LUT で 48fps に落ちた。HUD の Histogram / Waveform は、集計した 1 回の時間。
-- 読み出しと表示（`videoengine_scope.cpp`・`WaveformItem`）: 仕組みはヒストグラムと同じ（読み出しの輪 8 枠、組には通し番号）。画像を貼るだけで、CPU では計算しない。
+- 読み出しと表示（`videoengine_scope.cpp`・`WaveformItem`）: 読み出しの輪はヒストグラムと共通の仕組み（8 枠、組には通し番号）。画像を貼るだけで、CPU では計算しない。
 - 目盛りは `player.waveTicks`、パネルは `WaveformPanel`。時間は性能 HUD の Waveform。
 - 計算の確認（2026-12-28、カーネルの中身を CPU で実行）: 階調の列の中心が期待値と 0.8 段（512 段中）以内、平らな色の R / G / B が 0.1% 以内、向き 7 通りが先に回した画像の結果と同じ。
 - 実機（2026-12-28、RTX 5000 Ada）: SDR と PQ のチャートの段が目盛りどおり。一時停止中の設定変更にも追従。
@@ -494,7 +496,7 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 
 ## 12. エンコードへの受け渡し
 
-- エンコード中は `renderToBack` が処理パスの後で `encodeFrame` を呼んで戻る（ヒストグラム・表示・スポイトは動かない）。
+- エンコード中は `renderToBack` が処理パスの後で `encodeFrame` を呼んで戻る（ヒストグラム・波形・表示・スポイトは動かない）。
 - 処理の終わりの印（`encode_ready_event`）と全解像度の処理後の texture object を `save_encode::encode` へ渡す。エンコーダの変換が
   読み終える印（`convertDone`）を変換のストリームに待たせてから、次のコマの変換・処理を積む（同じ全解像度の画像に書くため）。
   続きは `ENCODE_CORE.md`。
@@ -507,6 +509,7 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 | Filters | 処理パスの前後（`filterCudaBegin` / `filterCudaEnd`） | 同上 |
 | Display | 表示用の縮小と表示ツールの前後（`displayCudaBegin` / `displayCudaEnd`） | 同上 |
 | Histogram | ヒストグラムの集計の前後（`histCudaBegin` / `histCudaEnd`） | 同上 |
+| Waveform | 波形モニターの集計の前後（`waveCudaBegin` / `waveCudaEnd`） | 同上 |
 | Upload (CPU) | `upload` 全体 | CPU の実時間 |
 | Upload interval | `upload` の先頭どうし（`PerfMeter::frameBegin`） | CPU の実時間 |
 | Present interval・Upload→present・Skipped frames | 画面に出たコマ（`RENDER_CORE.md` 8） | CPU の実時間（画面に入った合図の時刻） |

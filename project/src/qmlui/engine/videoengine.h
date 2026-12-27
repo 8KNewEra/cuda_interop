@@ -378,44 +378,42 @@ private:
     void   redisplay();                   // 今のコマを今の映す範囲で描き直す（新しいコマが来ないとき）
     qint64 lastUploadNs_ = 0;             // 最後の upload の時刻（描き直すかどうか）
 
-    // ---- ヒストグラム（全解像度の処理後から CUDA で集計 → 読み出しの輪（ピン留めメモリ）へ）----
+    // ---- ヒストグラムと波形モニター（videoengine_scope.cpp。全解像度の処理後から CUDA で集計 → 読み出しの輪（ピン留めメモリ）へ）----
     //   読み出しは組と別の輪に持つ: vsync オフでは表のコマの読み出しが終わる前に次のコマが表に入るので、
     //   表を外れたコマの結果も「読み出しが終わった一番新しいもの」として使えるようにする
-    void*   d_hist_ = nullptr;            // 集計先（HistData10 の大きさ。8bit 経路は HistData の先頭 3 × 256 段）
-    struct HistRead {
-        unsigned int* host = nullptr;     // R → G → B に bins 段ずつ（1024 段まで入る）
+    struct HostRead {
+        unsigned int* host = nullptr;     // ヒストグラム: R → G → B に bins 段ずつ（1024 段まで入る）/ 波形: 線の画像
         cudaEvent_t   done = nullptr;     // 読み出しが終わった印
         quint64       seq  = 0;           // 通し番号（0 = 空き）
         int           bins = 0;
     };
-    static constexpr int kHistReads = 8;  // 表・処理済み（4 組まで）と読み出し待ちが重なっても上書きしない数
-    HistRead histReads_[kHistReads];
-    quint64  histSeq_ = 0;
-    bool    histogramToBack();            // 集計と読み出しを積み、裏の組に通し番号を付ける
+    static constexpr int kHostReads = 8;  // 表・処理済み（4 組まで）と読み出し待ちが重なっても上書きしない数
+    static bool prepareRead(HostRead& r, size_t bytes);
+    static const HostRead* newestRead(const HostRead (&reads)[kHostReads], quint64 upTo, quint64 shown);
+    // 大きい動画の再生中に両方を出しているときは、1 コマごとに片方ずつ集計する（1 コマに乗る重さを片方ぶんにする）
+    enum class ScopeTurn { Both, Hist, Wave };
+    ScopeTurn scopeTurn_ = ScopeTurn::Both;   // 最後に積んだもの
+    bool    scopeBoth_ = false;           // 前のコマの組に、両方の結果が付いたか
+    void    scopesToBack();               // 出しているものを積み、裏の組に通し番号を付ける
+    void    resetScopes();
+    void    releaseScopes();
+
+    void*   d_hist_ = nullptr;            // 集計先（HistData10 の大きさ。8bit 経路は HistData の先頭 3 × 256 段）
+    HostRead histReads_[kHostReads];
+    quint64 histSeq_ = 0;
+    bool    histogramToBack();
     void    updateHistStats(const unsigned int* bins, int nb);   // 表のコマの統計（histStats）
-    std::vector<unsigned int> shownHist_; // 表に出しているヒストグラム（読み出しが終わったコマの写し。組は使い回されるので写す）
+    std::vector<unsigned int> shownHist_; // 表に出しているヒストグラム（読み出しが終わったコマの写し。枠は使い回されるので写す）
     int     shownHistBins_ = 0;
     quint64 shownHistKey_ = 0;            // その通し番号（0 = 無し）
 
-    // ---- 波形モニター（videoengine_scope.cpp。集計 → 線の画像 → 読み出しの輪。仕組みはヒストグラムと同じ）----
     unsigned int* d_wave_ = nullptr;      // 線の画像（デバイス。kWaveW × kWaveH の RGBA8。初めて使うときに作る）
-    struct WaveRead {
-        unsigned int* host = nullptr;
-        cudaEvent_t   done = nullptr;
-        quint64       seq  = 0;           // 通し番号（0 = 空き）
-    };
-    WaveRead waveReads_[kHistReads];
-    quint64  waveSeq_ = 0, shownWaveKey_ = 0;
-    int      waveRendered_ = -1;          // 最後に積んだときの種類（WaveMode。-1 = OFF）
-    int      waveSkip_ = 1;               //   と、読んだ帯の間隔（WaveArgs::skip。2 以上なら止まったときに全部読み直す）
+    HostRead waveReads_[kHostReads];
+    quint64 waveSeq_ = 0, shownWaveKey_ = 0;
+    int     waveRendered_ = -1;           // 最後に積んだときの種類（WaveMode。-1 = OFF）
+    int     waveSkip_ = 1;                //   と、読んだ帯の間隔（WaveArgs::skip。2 以上なら止まったときに全部読み直す）
     static int waveWanted() { return g_AppSettings.wave_flag ? g_AppSettings.wave_mode : -1; }
-    // 大きい動画の再生中に両方を出しているとき、1 コマごとに片方ずつ集計する（1 コマに乗る重さを片方ぶんにする）
-    enum class ScopeTurn { Both, Hist, Wave };
-    ScopeTurn scopeTurn_ = ScopeTurn::Both;   // 最後に積んだもの
-    bool      scopeBoth_ = false;             // 前のコマも両方を出していたか
-    void     scopesToBack();              // ヒストグラムと波形を積む（出しているものだけ）
-    bool     waveformToBack();            // OFF なら裏の組の通し番号を 0 にするだけ
-    void     releaseWaveform();
+    bool    waveformToBack();             // OFF なら裏の組の通し番号を 0 にするだけ
 
     void queryCudaGPUs();
     void selectDisplayGpu();          // 表示用の GPU（メインのモニターの GPU）と同じ CUDA のデバイスにする（displayLuid_）

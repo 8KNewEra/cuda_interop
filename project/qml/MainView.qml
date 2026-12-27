@@ -523,7 +523,7 @@ Page {
                         && histPanel.height + implicitHeight + 12 + 32 + (zoomNav.visible ? zoomNav.height + 16 : 0) > videoFrame.height
                     x: videoFrame.width - 16 - width - (beside ? histPanel.width + 12 : 0)
                     y: videoFrame.height - 16 - height - (histPanel.visible && !beside ? histPanel.height + 12 : 0)
-                    width: histPanel.width
+                    width: Math.max(260, histPanel.width)   // 260 = 見出しの行が入る幅
                     height: implicitHeight
                 }
 

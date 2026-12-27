@@ -34,7 +34,7 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
 | `src/qmlui/engine/videoengine.cpp` | upload・処理 |
 | `src/qmlui/engine/videoengine_present.cpp` | 拍・描画の前後・画面に出たコマの計測（1・8 章） |
 | `src/qmlui/engine/videoengine_ring.cpp` | 組の輪（6 章） |
-| `src/qmlui/engine/videoengine_display.cpp` | 表示用の縮小と表示ツール・ヒストグラム・描き直し（`IMG_PROCESS_CORE.md`） |
+| `src/qmlui/engine/videoengine_display.cpp` | 表示用の縮小と表示ツール・描き直し（`IMG_PROCESS_CORE.md`） |
 | `src/qmlui/player/playercontroller_present.cpp` | 表示のペース・表示の間隔・デコードの上限・UI の通知（2〜5 章） |
 | `src/qmlui/present/presenttimeline.*` / `src/qmlui/diag/presenttrace.*` / `src/qmlui/diag/perfmeter.*` | 表示の統計・Present ごとの記録・性能 HUD の集計 |
 | `src/qmlui/diag/guiactivity.*` / `guistallwatch.*` / `src/main/gpuworklog.*` / `src/main/renderdebug.*` | 診断（9 章） |
@@ -545,7 +545,7 @@ SDR の素材と、HDR 素材を「SDR で表示」しているとき（モニ�
   1 vblank ごとの間に 12.7ms と出て 1 → 4 に上げ、2 に戻るまで約 2 秒 30fps だった（2 で測ると 6〜7ms。2026-11-29）。
   測れるまで（ファイルを開いた直後・間隔を変えた直後の 16 枚）は下限より小さければ上げるだけで、下げない。下限は 1 コマの GPU の仕事の
   中央値で決める（`gpuWorkMedianMs`。ファイルを開いた直後の 1 枚目は処理済みのコマの組を作るぶん重く、9 割の値だと 1 枚で上げていた）。
-  1 コマの仕事が変わったら（画像処理の ON / OFF・カーネルの大きさ・ヒストグラムの表示。`noteWorkChanged`）、1 コマの GPU の仕事・
+  1 コマの仕事が変わったら（画像処理の ON / OFF・カーネルの大きさ・ヒストグラムと波形の表示。`noteWorkChanged`）、1 コマの GPU の仕事・
   処理に要る時間・1 コマに要る時間をすべて測り直し（`restartWorkMeasure`。変える前に upload したコマは数えない）、測れたら待たずに
   その値で決める（下げるまで待つ長さは境目の揺れを避けるためで、仕事の変化には要らない）。以前は前の仕事で測った値（直近 64 枚）が
   抜けるまで待ってから 1 秒待っていて、重い画像処理を外しても 9 vblank ごと（約 27fps）から 2 vblank ごとに戻るまで 1.6〜3.5 秒かかり、
@@ -619,7 +619,7 @@ SDR の素材と、HDR 素材を「SDR で表示」しているとき（モニ�
 
 - 表示に使う組（`Slot`）= 表示の大きさのテクスチャ（`DisplayTexture`。swapchain と同じ D3D11 のデバイスの R16G16B16A16_FLOAT、
   RENDER_TARGET | SHADER_RESOURCE・NT ハンドルで共有。CUDA に取り込んで surface を作ったまま持ち、表示用の縮小 `display_view.cu` が
-  半精度で書く）＋ 書いた範囲・映した元画像の範囲 ＋ そのコマのヒストグラムの通し番号。大きさは窓がある画面で決まる（`displayCap_`。6.1）。
+  半精度で書く）＋ 書いた範囲・映した元画像の範囲 ＋ そのコマのヒストグラムと波形の通し番号。大きさは窓がある画面で決まる（`displayCap_`。6.1）。
   全解像度の画像は組に持たない（`FrameStore`。最後に処理したコマだけ。`IMG_PROCESS_CORE.md`）。
 - `back_` が「裏」（engine が今書いている組）、`front_` が「表」（描画が貼る組）、`ready_` が「処理済み」（書き終えて表を待つコマ。出す順）、
   `spare_` が「空き」（`videoengine_ring.cpp`）。VideoItem は表のテクスチャを QRhiTexture（RGBA16F。`createFrom`）で包んで貼る

@@ -57,11 +57,12 @@ classDiagram
     class VideoEngine {
         CUDA（GUI スレッドから積む）
         upload / renderToBack
-        ヒストグラム・スポイト・画像保存
+        ヒストグラム・波形・スポイト・画像保存
     }
     class PresentHost
     class VideoItem
     class HistogramItem
+    class WaveformItem
     class EncodeController
     class ScreenshotSettings
     class DecodeSettings
@@ -89,10 +90,11 @@ classDiagram
     main_cpp --> PresentHost : 表示の窓
     VideoItem ..> VideoEngine : syncFront / frontTexture
     HistogramItem ..> VideoEngine : frontHistogram
+    WaveformItem ..> VideoEngine : frontWaveform
     DisplayProbe ..> PlayerController : 表示の深さ
 ```
 
-- QML から見えるのは context property（3 節）と `CudaViewer 1.0` の `VideoItem` / `HistogramItem`。
+- QML から見えるのは context property（3 節）と `CudaViewer 1.0` の `VideoItem` / `HistogramItem` / `WaveformItem`。
 - `PlayerController` が窓口で、VideoEngine・各設定・各スレッドを持つ。
 
 ### 2.2 スレッド
@@ -167,8 +169,10 @@ flowchart LR
 | videoengine | 1 フレームの処理（`IMG_PROCESS_CORE.md`）。変換（`DECODE_CORE.md` 5 節）、エンコードへの受け渡し |
 | videoengine_present | 拍と描画の順番・画面に出たコマの計測（`RENDER_CORE.md` 1・8） |
 | videoitem | `VideoItem`（映像表示・ズーム / パン）、`HistogramItem` |
+| waveformitem | `WaveformItem`（波形モニターの線の画像を貼る） |
 | displaytexture | 組のテクスチャ（D3D11 の RGBA16F を CUDA に取り込み、surface で書く） |
-| videoengine_display | 映す範囲・表示用の縮小と表示ツール・描き直し・ヒストグラム（`IMG_PROCESS_CORE.md` 8・9） |
+| videoengine_display | 映す範囲・表示用の縮小と表示ツール・描き直し（`IMG_PROCESS_CORE.md` 8） |
+| videoengine_scope | ヒストグラムと波形モニター（`IMG_PROCESS_CORE.md` 9） |
 | videoengine_ring | VideoEngine の組の輪（表・処理済み・裏・空き）。どの組に書くか、どのコマを表に入れるか、組の数（表示用 GPU の空きメモリで 2〜4）（`RENDER_CORE.md` 6） |
 | videoengine_screenshot | 画像の保存（`IMG_PROCESS_CORE.md`） |
 
@@ -278,7 +282,7 @@ flowchart LR
 | `stateChanged` | ファイル・再生状態・操作可否・エンコード中など |
 | `frameChanged` | 再生位置（エンコード中は出さない。毎フレームの描き直しで NVENC と GPU を取り合うため） |
 | `rangeChanged` / `jumpChanged` / `speedChanged` / `volumeChanged` | 範囲 / ジャンプ量 / 再生速度 / 音量 |
-| `displayChanged` | 表示トグル（情報・ヒストグラム・性能 HUD） |
+| `displayChanged` | 表示トグル（情報・ヒストグラム・波形・性能 HUD）、波形の種類 |
 | `filterChanged` | 画像処理・表示ツールの ON/OFF と値（`filterParams`、`curves`） |
 | `infoChanged` / `histogramChanged` / `perfChanged` / `pickChanged` | 動画情報と GPU / ヒストグラム / 性能 HUD / スポイト |
 
@@ -301,9 +305,9 @@ flowchart LR
 ### 4.1 メイン画面（MainView.qml）
 
 ```
-タイトルバー  … ファイルメニュー（開く・保存〈書き出し〉・閉じる・プロパティ・デコード設定・全画面）、表示トグル（情報・ヒストグラム・性能）、ウィンドウボタン
+タイトルバー  … ファイルメニュー（開く・保存〈書き出し〉・閉じる・プロパティ・デコード設定・全画面）、表示トグル（情報・ヒストグラム・波形・性能）、ウィンドウボタン
 映像（VideoItem）
-  ├ 重ね表示: 動画情報（左上）、ヒストグラム、性能 HUD（左下）、ズーム位置
+  ├ 重ね表示: 動画情報（左上）、ヒストグラムと波形（右下）、性能 HUD（左下）、ズーム位置
   │    縦に両方入らなければ性能 HUD を動画情報の右に並べ、横にも入らなければ縦に分け合う（MainView の `panelsBeside`・`panelsShare`）
   │    上の中央の知らせは、左右のパネルを避けて置く（`noticeX`）
   ├ タイル境界の線と番号（tileGrid）、拡大時の画素グリッド（pixGrid）
@@ -418,6 +422,7 @@ flowchart LR
   | Filters | 処理パス（全パス。CUDA イベント）。変換と一緒にかけた補正は Convert、速さ重視のフィルタは Display に入る |
   | Display | 表示用の縮小と表示ツール（比較・チャンネル・ゼブラ・タイル境界。CUDA イベント） |
   | Histogram | ヒストグラムの集計（CUDA イベント） |
+  | Waveform | 波形モニターの集計（CUDA イベント。表示しているときだけ行を出す） |
   | Upload (CPU) | `VideoEngine::upload` 全体の CPU 時間（GUI スレッド。GPU 待ちを含む） |
   | Compress / Transfer / Decompress | マルチ GPU デコードの圧縮・転送・展開（内訳: Fetch / nvCOMP decompress / Delta decode + write） |
   | Upload interval | 新しいコマを upload した間隔（画面に出た間隔ではない） |
@@ -514,7 +519,7 @@ flowchart LR
 
 ## 6. 操作・状態
 
-- 全画面（F11）でも、重ね表示（動画情報・ヒストグラム・性能 HUD）は表示トグルの状態どおりに出す（タイトルバーと操作パネルは隠す）。
+- 全画面（F11）でも、重ね表示（動画情報・ヒストグラム・波形・性能 HUD）は表示トグルの状態どおりに出す（タイトルバーと操作パネルは隠す）。
 - ショートカット: Space（再生 / 一時停止）、← →（1 枚の画像: 前後の画像）、R / Shift+R（右 / 左へ 90° 回転）、H / V（左右 / 上下反転）、D（HDR 素材の表示の切り替え。選んだものを少しの間だけ映像の下に出す）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
   context は既定の `Qt.WindowShortcut` にする（`Qt.ApplicationShortcut` は使わない）。QML の窓は見えない QQuickWindow（`QQuickRenderControl` で
   PresentHost に描く）で、Qt Quick Controls の判定は ApplicationShortcut を「その item の窓が見えているか」で決め、見える窓（`renderWindow`）に

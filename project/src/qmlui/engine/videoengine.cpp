@@ -71,12 +71,7 @@ VideoEngine::~VideoEngine()
     // 組（ふつうは PresentHost が detachDisplay で先に消している）
     destroyAllSlots();
     releaseFrameStore();
-    if (d_hist_) { cudaFree(d_hist_); d_hist_ = nullptr; }
-    for (HistRead& h : histReads_) {
-        if (h.done) { cudaEventDestroy(h.done); h.done = nullptr; }
-        if (h.host) { cudaFreeHost(h.host); h.host = nullptr; }
-    }
-    releaseWaveform();
+    releaseScopes();   // ヒストグラムと波形
 
     if (interop_stream) { cudaStreamDestroy(interop_stream); interop_stream = nullptr; }
     sync_ = nullptr;
@@ -912,8 +907,7 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
     if (encode_state != STATE_NOT_ENCODE) return;
 
     // ---- 表示モード ----
-    // ヒストグラム（全解像度の処理後から。結果は裏の組のピン留めメモリへ。統計は表に入ってから: frontHistogram）
-    // と波形モニター（videoengine_scope.cpp）
+    // ヒストグラムと波形モニター（全解像度の処理後から。videoengine_scope.cpp）
     histRendered_ = g_AppSettings.histgram_flag;
     if (!histRendered_ && hist_valid_) {
         hist_valid_ = false;
@@ -1119,15 +1113,8 @@ void VideoEngine::reset()
     peakFrame_ = -1;
     peakDue_ = false;
     sourceDirty_ = false;
-    hist_valid_  = false;
     frame_serial_++;
-    h_hist_stats = HistStats{};           // 前のファイルの統計を持ち越さない
-    hist_labels_.clear();
-    shownHist_.clear();
-    shownHistBins_ = 0;
-    shownHistKey_ = 0;
-    shownWaveKey_ = 0;
-    scopeBoth_ = false;
+    resetScopes();                        // ヒストグラムと波形
     view_ = renderedView_ = ViewRequest{QRectF(), QSize(), turn_};   // 次のファイルの最初のコマは全体を収める（VideoItem が次の sync で範囲を渡し直す）
     // 表示の計測も次のファイルへ持ち越さない
     rendered_ = presented_ = ShownFrame{};
