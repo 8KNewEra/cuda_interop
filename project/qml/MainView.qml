@@ -122,10 +122,10 @@ Page {
     Shortcut { sequence: "Left";  enabled: !win.modalOpen && player.stillImage && !player.encoding; onActivated: player.openNeighbor(-1) }
     Shortcut { sequence: "Right"; enabled: !win.modalOpen && player.stillImage && !player.encoding; onActivated: player.openNeighbor(1) }
     // 向き（TurnChip）
-    Shortcut { sequence: "R";       enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("right") }
-    Shortcut { sequence: "Shift+R"; enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("left") }
-    Shortcut { sequence: "H";       enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("mirrorH") }
-    Shortcut { sequence: "V";       enabled: win.canOperate && player.fileOpen; onActivated: player.turnView("mirrorV") }
+    Shortcut { sequence: "R";       enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("right") }
+    Shortcut { sequence: "Shift+R"; enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("left") }
+    Shortcut { sequence: "H";       enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("mirrorH") }
+    Shortcut { sequence: "V";       enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("mirrorV") }
     // HDR 素材の表示の切り替え（モニターに合わせる → そのまま → SDR で表示。全画面ではパネルが出ないので、これで変える）
     Shortcut { sequence: "D";       enabled: win.canOperate && player.hdrSource; onActivated: { player.hdrMode = (player.hdrMode + 2) % 3; hdrNotice.show() } }
     Shortcut { sequence: "F11";   enabled: win.canOperate; onActivated: win.toggleFullscreenVideo() }
@@ -537,7 +537,7 @@ Page {
                     readonly property int cols: player.videoInfo.tileCols || 1
                     readonly property int rows: player.videoInfo.tileRows || 1
                     visible: player.tileSeam && (player.filterParams.seamGrid ?? true) && cols * rows > 1
-                             && player.fileOpen && video.hasVideo && !player.encoding
+                             && player.fileOpen && video.hasVideo && !player.encoding && !player.vrOn   // VR・立体は並びが違うので出さない
                     readonly property rect vr: video.videoRect
                     readonly property rect sr: video.viewRect
                     readonly property color lineColor: (Theme.seamColors[player.filterParams.seamGridColor ?? 0] || Theme.seamColors[0]).c
@@ -592,7 +592,7 @@ Page {
                     readonly property size src: video.sourceSize
                     // 画面上での 1 画素の大きさ（px）
                     readonly property real pxSize: src.width > 0 ? vr.width / (sr.width * src.width) : 0
-                    visible: video.hasVideo && player.fileOpen && pxSize >= 12
+                    visible: video.hasVideo && player.fileOpen && !player.vrOn && pxSize >= 12
                     onVisibleChanged: requestPaint()
                     onPxSizeChanged: requestPaint()
                     onSrChanged: requestPaint()
@@ -662,7 +662,7 @@ Page {
                     // 拡大時（1 画素が 6px 以上）は読み取り中の画素を枠で囲む
                     Rectangle {
                         readonly property real pxSize: video.sourceSize.width > 0 ? eye.vr.width / (eye.sr.width * video.sourceSize.width) : 0
-                        visible: eye.active && eyeHover.hovered && eye.px.x !== undefined && pxSize >= 6
+                        visible: eye.active && eyeHover.hovered && eye.px.x !== undefined && !player.vrOn && pxSize >= 6
                         x: eye.vr.x + ((eye.px.x ?? 0) - eye.sr.x * video.sourceSize.width)  * pxSize
                         y: eye.vr.y + ((eye.px.y ?? 0) - eye.sr.y * video.sourceSize.height) * pxSize
                         width: pxSize; height: pxSize

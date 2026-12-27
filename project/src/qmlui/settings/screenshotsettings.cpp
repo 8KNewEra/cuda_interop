@@ -38,6 +38,11 @@ const Opt kDithers[] = {
     {"あり（なめらか）",     "on"},
     {"なし（値そのまま）",   "off"},
 };
+// VR・立体の素材で保存するもの
+const Opt kVrRanges[] = {
+    {"見えている画面", "view"},
+    {"元の画像",       "source"},
+};
 const Opt kModes[] = {
     {"fast",   "fast"},
     {"normal", "normal"},
@@ -93,6 +98,7 @@ QVariantList ScreenshotSettings::tiffCompressionOptions() const { return toOptio
 QVariantList ScreenshotSettings::jpegSubsamplingOptions() const { return toOptions(kJpegSubsamplings); }
 QVariantList ScreenshotSettings::modeOptions() const            { return toOptions(kModes); }
 QVariantList ScreenshotSettings::ditherOptions() const          { return toOptions(kDithers); }
+QVariantList ScreenshotSettings::vrRangeOptions() const         { return toOptions(kVrRanges); }
 // 8bit の動画のときは 8bit だけ（希望の値 depth_ は残すので、10bit の動画では元に戻る）
 QVariantList ScreenshotSettings::depthOptions() const
 {
@@ -111,6 +117,7 @@ void ScreenshotSettings::loadFromGlobal()
     mode_            = normalized(kModes,            g_AppSettings.screenshot_mode,             def.screenshot_mode);
     depth_           = normalized(kDepths,           g_AppSettings.screenshot_depth,            def.screenshot_depth);
     dither_          = normalized(kDithers,          g_AppSettings.screenshot_dither,           def.screenshot_dither);
+    vrRange_         = QString::fromLatin1(g_AppSettings.screenshot_vr_view ? "view" : "source");
 }
 
 void ScreenshotSettings::commitToGlobal()
@@ -123,6 +130,7 @@ void ScreenshotSettings::commitToGlobal()
     g_AppSettings.screenshot_mode             = mode_;
     g_AppSettings.screenshot_depth            = depth_;
     g_AppSettings.screenshot_dither           = dither_;
+    g_AppSettings.screenshot_vr_view          = vrRange_ == "view";
 }
 
 void ScreenshotSettings::open()
@@ -138,6 +146,7 @@ void ScreenshotSettings::setValue(const QString& key, const QVariant& value)
     if      (key == "format"          && contains(kFormats, v))          format_ = v;
     else if (key == "tiffCompression" && contains(kTiffCompressions, v)) tiffCompression_ = v;
     else if (key == "jpegSubsampling" && contains(kJpegSubsamplings, v)) jpegSubsampling_ = v;
+    else if (key == "vrRange"         && contains(kVrRanges, v))         vrRange_ = v;
     else if (key == "mode"            && contains(kModes, v))            mode_ = v;
     else if (key == "depth"           && contains(kDepths, v))           depth_ = v;
     else if (key == "dither"          && contains(kDithers, v))          dither_ = v;

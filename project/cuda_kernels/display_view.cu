@@ -13,6 +13,7 @@
 #include "display_view.h"
 #include "hdr_color.h"
 #include "half4.cuh"
+#include <stdint.h>
 
 namespace dispgpu {
 namespace {
@@ -220,7 +221,57 @@ __device__ float seamScore(const ViewArgs& a, int ax, int ay, int stx, int sty, 
     return s / 5.0f;
 }
 
+// ---- VR（360° / 180°）----
+// 片目の絵の位置（画素）→ 元画像の位置を線形補間で読む。左右がつながる絵は端をまたいで補間し、それ以外の端では隣の目の絵を拾わない
+__device__ __forceinline__ float4 vrLinearAt(const ViewArgs& a, const SplitTex& t, float u, float v)
+{
+    float x, y;
+    turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + u, a.vr.ey + v, x, y);
+    return splitLinear(t, x, y);
+}
+__device__ float4 vrLinear(const ViewArgs& a, const SplitTex& t, float u, float v)
+{
+    const float hi = a.vr.ew - 0.5f;
+    v = fminf(fmaxf(v, 0.5f), a.vr.eh - 0.5f);
+    if (!a.vr.wrap || (u >= 0.5f && u <= hi)) return vrLinearAt(a, t, fminf(fmaxf(u, 0.5f), hi), v);
+    const float k = u < 0.5f ? u + 0.5f : u - hi;   // 右端の画素から左端の画素へ
+    return splitLerp4(vrLinearAt(a, t, hi, v), vrLinearAt(a, t, 0.5f, v), clamp01(k));
+}
+
+// 出力 1 画素の色。u, v = 画素の中心の位置、cover = 映像のある割合（180° の端をなめらかにする）
 template <typename P>
+__device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u, float& v, float& cover)
+{
+    const float px = float(ox) + 0.5f, py = float(oy) + 0.5f;
+    // 隣の画素までの動きから、この画素が覆う範囲を見積もる
+    float ur, vr, ud, vd;
+    const bool in  = vrUnproject(a.vr, px, py, u, v);
+    const bool inR = vrUnproject(a.vr, px + 1.0f, py, ur, vr), inD = vrUnproject(a.vr, px, py + 1.0f, ud, vd);
+    auto step = [&](float d) { d = fabsf(d); return a.vr.wrap && d > a.vr.ew * 0.5f ? a.vr.ew - d : d; };
+    const float sx = fmaxf(step(ur - u), fabsf(vr - v)), sy = fmaxf(step(ud - u), fabsf(vd - v));
+    int nx = min(a.maxTaps, max(1, int(ceilf(sx * 0.5f)))), ny = min(a.maxTaps, max(1, int(ceilf(sy * 0.5f))));
+    const float near = 1.5f * fmaxf(sx, sy);
+    if (!a.vr.wrap && (in != inR || in != inD || fminf(fabsf(u), fabsf(a.vr.ew - u)) < near || fminf(fabsf(v), fabsf(a.vr.eh - v)) < near)) nx = ny = 4;
+    const SplitTex& t = orig ? a.origLinear : a.procLinear;
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    int n = 0;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            float su, sv;
+            if (!vrUnproject(a.vr, float(ox) + (float(i) + 0.5f) / float(nx), float(oy) + (float(j) + 0.5f) / float(ny), su, sv)) continue;
+            const float4 q = vrLinear(a, t, su, sv);
+            const F3 c = graded<P>(a, orig, { q.x, q.y, q.z });
+            r += c.r; g += c.g; b += c.b;
+            ++n;
+        }
+    cover = float(n) / float(nx * ny);
+    if (!n) return { 0.0f, 0.0f, 0.0f };
+    const float inv = 1.0f / float(n);
+    return { r * inv, g * inv, b * inv };
+}
+
+// VR = false は普通の表示（VR の分岐を持たない）
+template <typename P, bool VR = false>
 __device__ void viewBody(const ViewArgs& a)
 {
     const int ox = blockIdx.x * blockDim.x + threadIdx.x;
@@ -233,11 +284,17 @@ __device__ void viewBody(const ViewArgs& a)
     const float y0 = a.sy + float(oy) * stepY, y1 = y0 + stepY;
     const float cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
     // 同じ範囲を元画像の座標で（向きを直していなければ同じ）
+    const bool sphere = VR && a.vr.proj == VR_SPHERE;
     float ua, va, ub, vb;
-    turnToSource(a.turn, float(a.srcW), float(a.srcH), x0, y0, ua, va);
-    turnToSource(a.turn, float(a.srcW), float(a.srcH), x1, y1, ub, vb);
+    if (VR) {   // 立体の片目（VR_FLAT）の範囲。360° / 180° はこの後で画素ごとに決める
+        turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + x0 * a.vr.kx, a.vr.ey + y0 * a.vr.ky, ua, va);
+        turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + x1 * a.vr.kx, a.vr.ey + y1 * a.vr.ky, ub, vb);
+    } else {
+        turnToSource(a.turn, float(a.srcW), float(a.srcH), x0, y0, ua, va);
+        turnToSource(a.turn, float(a.srcW), float(a.srcH), x1, y1, ub, vb);
+    }
     const float u0 = fminf(ua, ub), u1 = fmaxf(ua, ub), v0 = fminf(va, vb), v1 = fmaxf(va, vb);
-    const float cu = 0.5f * (u0 + u1), cv = 0.5f * (v0 + v1);
+    float cu = 0.5f * (u0 + u1), cv = 0.5f * (v0 + v1);
     const int   iu = clampi(int(floorf(cu)), 0, a.srcW - 1), iv = clampi(int(floorf(cv)), 0, a.srcH - 1);
 
     // 1) 比較表示: 境目の片側に補正前を出し、境目に線を引く（どちら側かは中心で決める）
@@ -252,9 +309,15 @@ __device__ void viewBody(const ViewArgs& a)
         }
         useOrig = d < cut;
     }
-    F3 c = !useOrig && a.small.ptr ? smallAt<P>(a.small, cu, cv)
+    float eu = 0.0f, ev = 0.0f, cover = 1.0f;   // 360° / 180°: 片目の絵の位置と、映像のある割合
+    F3 c = sphere ? vrFiltered<P>(a, useOrig, ox, oy, eu, ev, cover)
+         : !useOrig && a.small.ptr ? smallAt<P>(a.small, cu, cv)
          : a.nearest ? graded<P>(a, useOrig, fetch<P>(useOrig ? a.orig : a.proc, iu, iv))
                      : filtered<P>(a, useOrig, u0, u1, v0, v1);
+    if (sphere) {
+        if (cover <= 0.0f) { put(a, ox, oy, 0.0f, 0.0f, 0.0f); return; }   // 映像の無い向き
+        turnToSource(a.turn, float(a.srcW), float(a.srcH), a.vr.ex + eu, a.vr.ey + ev, cu, cv);
+    }
     const F3 src = c;
     const float peak = peakOf<P>(a, useOrig);
     c = toDisplay<P>(a, peak, c);
@@ -264,7 +327,8 @@ __device__ void viewBody(const ViewArgs& a)
     // 1.5) 透明な所の市松模様。処理後の画像は A を持たないので、アルファは処理前から読む。チャンネル表示では足さない（値を見るため）
     bool clear = false;
     if (a.checkerOn && a.channel < 0) {
-        const float A = a.nearest ? fetchAlpha<P>(a.orig, iu, iv)
+        const float A = sphere ? vrLinear(a, a.origLinear, eu, ev).w
+                      : a.nearest ? fetchAlpha<P>(a.orig, iu, iv)
                                   : filteredAlpha(a.origLinear, u0, u1, v0, v1, a.maxTaps);
         const int k = (int(floorf(cx / stepX / a.checkerCell)) + int(floorf(cy / stepY / a.checkerCell))) & 1;
         const float v = (k ? 0.60f : 0.80f) * (1.0f - A);
@@ -281,7 +345,8 @@ __device__ void viewBody(const ViewArgs& a)
     // 3) ゼブラ: 輝度（チャンネル表示前の色）が上限以上 → 黒、下限以下 → 青の斜め縞。
     //    縞の向きは旧版（GL の y は下から数える: x + (H − y)）と同じ
     if (a.zebraOn && !clear) {   // 完全に透明な所は黒つぶれと数えない
-        const bool stripe = fmodf(cx + (float(a.dispH) - cy), a.zebraPeriod) < a.zebraPeriod * 0.5f;
+        const float along = cx + (float(a.dispH) - cy) + (VR ? 1024.0f * a.zebraPeriod : 0.0f);   // VR は余白で負になる分をずらす
+        const bool stripe = fmodf(along, a.zebraPeriod) < a.zebraPeriod * 0.5f;
         if (stripe && a.zebraHighOn && zl >= a.zebraHigh)     c = { 0.0f, 0.0f, 0.0f };
         else if (stripe && a.zebraLowOn && zl <= a.zebraLow)  c = { 0.15f, 0.45f, 1.0f };
     }
@@ -311,6 +376,7 @@ __device__ void viewBody(const ViewArgs& a)
         c = { powf(clamp01(c.r), a.outGamma), powf(clamp01(c.g), a.outGamma), powf(clamp01(c.b), a.outGamma) };
         if (a.outSrgb) c = { hdrSrgbCurve(c.r), hdrSrgbCurve(c.g), hdrSrgbCurve(c.b) };
     }
+    if (sphere && cover < 1.0f) c = { c.r * cover, c.g * cover, c.b * cover };
     put(a, ox, oy, c.r, c.g, c.b);
 }
 
@@ -326,6 +392,31 @@ display_view_rgba16_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<ushort4>(a);
 
 extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
 display_view_rgba16f_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<float4>(a); }
+
+// VR・立体（a.vr.on）
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_vr_rgba8_kernel(dispgpu::ViewArgs a)  { dispgpu::viewBody<uchar4, true>(a); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_vr_rgba16_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<ushort4, true>(a); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_vr_rgba16f_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<float4, true>(a); }
+
+// 見えている画面を画像保存する: display_view の出力（RGBA16F。SDR の 0..1）→ RGBA8 / RGBA16
+extern "C" __global__ void display_view_pack_kernel(cudaSurfaceObject_t src, uint8_t* dst, size_t pitch, int width, int height, int is16)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height) return;
+    ushort4 h;
+    surf2Dread(&h, src, x * int(sizeof(ushort4)), y);
+    const float r = dispgpu::clamp01(half2f(h.x)), g = dispgpu::clamp01(half2f(h.y)), b = dispgpu::clamp01(half2f(h.z));
+    uint8_t* row = dst + size_t(y) * pitch;
+    if (is16) reinterpret_cast<ushort4*>(row)[x] = make_ushort4((unsigned short)(r * 65535.0f + 0.5f), (unsigned short)(g * 65535.0f + 0.5f),
+                                                                (unsigned short)(b * 65535.0f + 0.5f), 65535);
+    else      reinterpret_cast<uchar4*>(row)[x] = make_uchar4((unsigned char)(r * 255.0f + 0.5f), (unsigned char)(g * 255.0f + 0.5f),
+                                                              (unsigned char)(b * 255.0f + 0.5f), 255);
+}
 
 // 速さ重視のフィルタ用の小さい画像を作る（dst は a.small と同じ並びの線形バッファ）
 extern "C" __global__ void display_shrink_rgba8_kernel(dispgpu::ViewArgs a, void* dst)   { dispgpu::shrinkBody<uchar4>(a, dst); }

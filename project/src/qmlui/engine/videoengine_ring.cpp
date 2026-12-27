@@ -255,6 +255,7 @@ bool VideoEngine::syncFront()
     front_.valid = true;
     front_.shown.syncNs = now;
     front_.shown.entryGen = gen;
+    ticksSinceFrame_ = 0;
     front_.shown.heldNotReady = r.heldNotReady;
     emit backFreed();          // 受け手は Queued
     return true;

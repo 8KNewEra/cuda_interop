@@ -24,6 +24,7 @@
 #include "src/qmlui/diag/recentsamples.h"
 #include "src/qmlui/diag/gpufault.h"
 #include "src/videoprocess/seq/image_files.h"
+#include "src/qmlui/player/vrsource.h"   // VR・立体の形式
 
 
 class VideoEngine;
@@ -85,6 +86,16 @@ class PlayerController : public QObject
     // 性能 HUD（Ctrl+Shift+P）。perf は 0.25 秒ごとの集計（段ごとの avg / max、フレーム間隔の列など）
     Q_PROPERTY(bool perfVisible READ perfVisible WRITE setPerfVisible NOTIFY displayChanged)
     Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)
+
+    // ---- VR・立体（IMG_PROCESS_CORE.md 8.2。今のファイルだけ）----
+    //   vrProj / vrStereo = 選んだもの（VrPick / VrStereoPick。0 = 自動）。vrProjFrom / vrStereoFrom = 自動で決めた根拠
+    Q_PROPERTY(int  vrProj     READ vrProj     WRITE setVrProj     NOTIFY vrChanged)
+    Q_PROPERTY(int  vrStereo   READ vrStereo   WRITE setVrStereo   NOTIFY vrChanged)
+    Q_PROPERTY(int  vrEye      READ vrEye      WRITE setVrEye      NOTIFY vrChanged)
+    Q_PROPERTY(bool vrOn       READ vrOn       NOTIFY vrChanged)   // 展開しているか、片目だけを映している
+    Q_PROPERTY(bool vrTwoEyes  READ vrTwoEyes  NOTIFY vrChanged)   // 立体（目を選べる）
+    Q_PROPERTY(QString vrProjFrom   READ vrProjFrom   NOTIFY vrChanged)
+    Q_PROPERTY(QString vrStereoFrom READ vrStereoFrom NOTIFY vrChanged)
 
     // ---- 画像処理（CUDA の処理パス）----
     Q_PROPERTY(bool gaussian  READ gaussian  WRITE setGaussian  NOTIFY filterChanged)
@@ -231,6 +242,16 @@ public:
     int  waveMode() const { return g_AppSettings.wave_mode; }
     void setWaveMode(int mode);
     QVariantList waveTicks() const;
+    int  vrProj() const   { return vrPick_.proj; }
+    int  vrStereo() const { return vrPick_.stereo; }
+    int  vrEye() const    { return vrPick_.eye; }
+    void setVrProj(int v);
+    void setVrStereo(int v);
+    void setVrEye(int v);
+    bool vrOn() const      { return vrNow_.source.on(); }
+    bool vrTwoEyes() const { return vrNow_.source.stereo != VR_MONO; }
+    QString vrProjFrom() const   { return vrNow_.projFrom; }
+    QString vrStereoFrom() const { return vrNow_.stereoFrom; }
     bool perfVisible() const { return g_AppSettings.perf_hud; }
     void setPerfVisible(bool on);
     QVariantMap perf() const { return perf_; }
@@ -393,6 +414,7 @@ signals:
     void displayChanged();
     void filterChanged();
     void hdrSceneChanged();    // 今の場面の最大の明るさ（動画情報を出していなくても 0.5 秒ごとに見て、変わったときだけ）
+    void vrChanged();
     void hdrChanged();        // HDR 素材の表示モード・モニターの HDR の状態
     void jumpChanged();
     void speedChanged();
@@ -445,7 +467,13 @@ private:
         std::vector<ImageLayer> layers;   // EXR のレイヤーと、出すもの（添字）
         int layer = -1;
         int turn = 0;                 // ファイルに書かれた向き（TurnBits）
+        VrInfo vr;                    // ファイルに書かれた VR・立体の形式
     };
+    VrInfo   vrFile_;                     // 今のファイルに書かれた形式
+    VrChoice vrPick_;                     // 手で選んだもの（別のファイルを開くと自動に戻る）
+    VrResult vrNow_;                      // 今映している形式
+    void applyVr();                       // 形式を決め直して engine へ
+    void pickVr(int& field, int value);
     int  fileTurn_ = 0;                   // 今のファイルに書かれた向き
     std::optional<int> turnWanted_;       // 同じファイルを開き直すとき: 今の向きのままにする
     static QString turnText(int turn);    // "右へ 90°" など

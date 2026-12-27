@@ -45,17 +45,70 @@ int overscanPx(double wantPx, double roomSrc, double pxPerSrc, int roomTex)
 // 映す範囲
 // ==============================================================
 
-void VideoEngine::setView(const QRectF& srcRect, const QSize& outPx)
+QSize VideoEngine::displaySize() const
+{
+    const QSize s = displaySizeFor(turn_);
+    if (vr_.stereo == VR_MONO || vr_.sphere()) return s;
+    float x, y, w, h;
+    vr_.eyeRect(float(s.width()), float(s.height()), x, y, w, h);
+    if (vr_.packed) (vr_.stereo == VR_SBS ? w : h) *= 2.0f;   // 縮めて並べてあるものは元の縦横比に伸ばす
+    return QSize(std::max(1, int(w)), std::max(1, int(h)));
+}
+
+void VideoEngine::redisplaySoon()
+{
+    if (redisplayPending_) return;
+    redisplayPending_ = true;
+    QTimer::singleShot(0, this, [this] { redisplay(); });
+}
+
+void VideoEngine::resetView()
+{
+    view_ = ViewRequest{QRectF(), QSize(), turn_, VrLook(), vrGen_};
+}
+
+void VideoEngine::setVr(const VrSource& v)
+{
+    if (v == vr_) return;
+    VrSource sameEye = v;
+    sameEye.eye = vr_.eye;
+    const bool keepLook = sameEye == vr_;
+    vr_ = v;
+    vrGen_++;
+    pickResult_.clear();                      // 前の並びでの位置
+    // 補正前・補正後を一部しか書いていないコマ・フィルタを表示の大きさでかけたコマは、そのままでは映せない: 変換からやり直す
+    if (frame_valid_ && (!inValid_ || viewFiltered_)) sourceDirty_ = true;
+    resetView();
+    emit vrChanged(keepLook);
+    redisplaySoon();
+}
+
+bool VideoEngine::screenToSource(int x, int y, int& sx, int& sy) const
+{
+    const QSize disp = displaySize();
+    if (x < 0 || y < 0 || x >= disp.width() || y >= disp.height()) return false;
+    float ix = float(x), iy = float(y);       // 向きを直した画像の画素
+    const QSize img = displaySizeFor(turn_);
+    if (vr_.on()) {
+        const QSize out = view_.outPx.isEmpty() ? disp : view_.outPx;
+        const VrArgs a = vrArgs(vr_, view_.look, float(img.width()), float(img.height()), float(disp.width()), float(disp.height()),
+                                float(out.width()), float(out.height()));
+        float u = (ix + 0.5f) * a.kx, v = (iy + 0.5f) * a.ky;
+        if (vr_.sphere() && !vrUnproject(a, (ix + 0.5f) / disp.width() * out.width(), (iy + 0.5f) / disp.height() * out.height(), u, v)) return false;
+        ix = a.ex + std::clamp(u, 0.0f, a.ew - 1.0f);
+        iy = a.ey + std::clamp(v, 0.0f, a.eh - 1.0f);
+    }
+    turnToSourcePixel(turn_, width_, height_, std::clamp(int(ix), 0, img.width() - 1), std::clamp(int(iy), 0, img.height() - 1), sx, sy);
+    return true;
+}
+
+void VideoEngine::setView(const QRectF& srcRect, const QSize& outPx, const VrLook& look)
 {
     if (outPx.width() > displayCap_.width() || outPx.height() > displayCap_.height()) updateDisplayCap(outPx);
-    const ViewRequest v{srcRect, outPx, turn_};
+    const ViewRequest v{srcRect, outPx, turn_, look, vrGen_};
     if (v == view_) return;
     view_ = v;
-    // 次の GUI の処理で、今のコマを新しい範囲で描き直すか決める（続けて呼ばれても 1 回にまとめる）
-    if (!redisplayPending_) {
-        redisplayPending_ = true;
-        QTimer::singleShot(0, this, [this] { redisplay(); });
-    }
+    redisplaySoon();   // 今のコマを新しい範囲で描き直すか決める
 }
 
 void VideoEngine::setTurn(int turn)
@@ -63,12 +116,9 @@ void VideoEngine::setTurn(int turn)
     if (turn == turn_) return;
     const int from = std::exchange(turn_, turn);
     pickResult_.clear();                      // 前の向きの位置
-    view_ = ViewRequest{QRectF(), QSize(), turn_};   // 範囲は VideoItem が渡し直す（それまでは全体を収める）
+    resetView();
     emit turnChanged(from);
-    if (!redisplayPending_) {
-        redisplayPending_ = true;
-        QTimer::singleShot(0, this, [this] { redisplay(); });
-    }
+    redisplaySoon();
 }
 
 void VideoEngine::setHdrOut(const HdrOut& out, const HdrOut& wide)
@@ -76,10 +126,7 @@ void VideoEngine::setHdrOut(const HdrOut& out, const HdrOut& wide)
     const HdrOut before = hdrOut();
     hdrOut_  = out;
     wideOut_ = wide;
-    if (!(before == hdrOut()) && !redisplayPending_) {
-        redisplayPending_ = true;
-        QTimer::singleShot(0, this, [this] { redisplay(); });
-    }
+    if (!(before == hdrOut())) redisplaySoon();
 }
 
 // 窓がある画面が決まった・変わった（PresentHost）。px は画面の実画素。組の大きさと数を決め直す（組は acquireBack が作り直す）
@@ -108,9 +155,7 @@ VideoEngine::ScreenGamma VideoEngine::screenGamma() const
 void VideoEngine::updateScreenGamma(bool monitorHdr)
 {
     monitorHdr_ = monitorHdr;
-    if (screenGamma() == renderedGamma_ || redisplayPending_) return;
-    redisplayPending_ = true;
-    QTimer::singleShot(0, this, [this] { redisplay(); });
+    if (!(screenGamma() == renderedGamma_)) redisplaySoon();
 }
 
 // 組のテクスチャの大きさ: 窓がある画面（実画素）× 余白の分（kOverscan）。頼まれた大きさがそれを超えたら広げる。
@@ -130,6 +175,44 @@ void VideoEngine::updateDisplayCap(const QSize& atLeast)
                                  .arg(cap.width()).arg(cap.height()).arg(DisplayTexture::bytes(cap) / 1e6, 0, 'f', 0)
                                  .arg(screen.width()).arg(screen.height());
     displayCap_ = cap;
+}
+
+void VideoEngine::viewSource(dispgpu::ViewArgs& a)
+{
+    const FrameStore::Plane& shown = procPlane();   // HDR 素材はリニアの RGBA16F。カーネルが SDR に圧縮するか HDR 用の値にする
+    a.proc = shown.tex;
+    a.orig = frames_.in().tex;
+    a.procLinear = shown.texLinear;
+    a.origLinear = frames_.in().texLinear;
+    if (hdr_) { a.hdrPeak = hdrProcPeak(); a.hdrPeakOrig = hdrPeak(); }
+    if (hdr_ && grade()) { a.gradeOn = 1; a.grade = *grade(); }
+    if (!hdr_) a.sdrPrim = VideoInfo.color.sdrPrim;   // 原色が BT.709 でない SDR 素材は、BT.709 に直すか、HDR の canvas に広いまま出す
+    a.look = hdrLook();
+    a.srcW = width_;
+    a.srcH = height_;
+    a.turn = turn_;
+    static const int taps = viewTapsFromEnv();
+    a.maxTaps = taps;
+    const QSize img = displaySizeFor(turn_), disp = displaySize();
+    a.dispW = disp.width();
+    a.dispH = disp.height();
+    a.vr = vrArgs(vr_, VrLook(), float(img.width()), float(img.height()), float(disp.width()), float(disp.height()), float(disp.width()), float(disp.height()));
+}
+
+void VideoEngine::viewSphere(dispgpu::ViewArgs& a, const QSize& inner, const VrLook& look, int padX, int padY) const
+{
+    const QSize img = displaySizeFor(turn_);
+    a.dispW = inner.width();
+    a.dispH = inner.height();
+    a.outW = inner.width()  + 2 * padX;
+    a.outH = inner.height() + 2 * padY;
+    a.sx = float(-padX);
+    a.sy = float(-padY);
+    a.sw = float(a.outW);
+    a.sh = float(a.outH);
+    a.vr = vrArgs(vr_, look, float(img.width()), float(img.height()), a.sw, a.sh, a.sw, a.sh);
+    a.vr.focal = vrFocal(look.fov, float(inner.height()));   // 画角は頼まれた範囲のもの（余白の分は外側に足す）
+    a.nearest = 0;
 }
 
 // 処理後 → 裏の組のテクスチャ（表示用の縮小と表示ツール。cuda_kernels/display_view.cu）
@@ -158,7 +241,14 @@ bool VideoEngine::renderDisplay()
     renderedHdrOut_ = hdrOut();
 
     // 拡大表示（映す範囲が画像より狭い向き）は外側も余分に描く（kOverscan）。倍率は変えず、余白は出力の整数画素
-    {
+    //   360° / 180° は、次のコマが来るまでの間、VideoItem が見る向きの変わった分をかけ直して出す（vrReproject）ための余白
+    const bool sphere = vr_.sphere();
+    const QSize inner = out;
+    const int padX = std::min(int(inner.width()  * kOverscan), (texSize.width()  - inner.width())  / 2);
+    const int padY = std::min(int(inner.height() * kOverscan), (texSize.height() - inner.height()) / 2);
+    if (sphere) {
+        out = QSize(inner.width() + 2 * padX, inner.height() + 2 * padY);
+    } else {
         const double px = out.width() / src.width(), py = out.height() / src.height();
         const int roomW = texSize.width() - out.width(), roomH = texSize.height() - out.height();
         const int l = overscanPx(out.width() * kOverscan, src.left(), px, roomW / 2);
@@ -173,36 +263,21 @@ bool VideoEngine::renderDisplay()
     waitDrawn(backFreeAfter_);
     backFreeAfter_ = 0;
 
-    dispgpu::ViewArgs a;
-    const FrameStore::Plane& shown = procPlane();   // HDR 素材はリニアの RGBA16F。カーネルが SDR に圧縮するか HDR 用の値にする
-    a.proc = shown.tex;
-    a.orig = frames_.in().tex;
-    a.procLinear = shown.texLinear;
-    a.origLinear = frames_.in().texLinear;
-    if (hdr_) { a.hdrPeak = hdrProcPeak(); a.hdrPeakOrig = hdrPeak(); }
-    // a.hdrPeaks（場面ごとの明るさ）は、計測の時間に入るように下で
-    if (hdr_ && grade()) { a.gradeOn = 1; a.grade = *grade(); }
+    dispgpu::ViewArgs a;   // a.hdrPeaks（場面ごとの明るさ）は、計測の時間に入るように下で
+    viewSource(a);
     if (renderedHdrOut_.on()) {
         a.hdrOutScale = hdr_ ? kHdrWhiteNit / renderedHdrOut_.whiteNit : 1.0f;
         a.hdrOutMax   = renderedHdrOut_.maxNit / kHdrWhiteNit;
     }
-    if (!hdr_) a.sdrPrim = VideoInfo.color.sdrPrim;   // 原色が BT.709 でない SDR 素材は、BT.709 に直すか、HDR の canvas に広いまま出す
-    a.look = hdrLook();
     renderedGamma_ = screenGamma();
     a.outGamma = renderedGamma_.power;
     a.outSrgb  = renderedGamma_.srgb ? 1 : 0;
-    a.srcW = width_;
-    a.srcH = height_;
-    a.turn  = turn_;
-    a.dispW = disp.width();
-    a.dispH = disp.height();
     a.sx = float(src.x()); a.sy = float(src.y()); a.sw = float(src.width()); a.sh = float(src.height());
     a.out  = back_.tex.surf;
     a.outW = out.width();
     a.outH = out.height();
-    a.nearest = out.width() / src.width() >= 1.5 ? 1 : 0;
-    static const int taps = viewTapsFromEnv();
-    a.maxTaps = taps;   // 元の 1 画素が画面の 1.5px 以上は最近傍（以前の Nearest と同じ）
+    a.nearest = out.width() / src.width() >= 1.5 ? 1 : 0;   // 元の 1 画素が画面の 1.5px 以上は最近傍（以前の Nearest と同じ）
+    if (sphere) viewSphere(a, inner, view_.look, padX, padY);
 
     a.checkerOn = alphaStored_ ? 1 : 0;
 
@@ -213,14 +288,15 @@ bool VideoEngine::renderDisplay()
     a.compareOn    = (partial ? areaCompareDir_ >= 0 : g.compareEnabled) ? 1 : 0;
     a.compareDir   = partial ? std::max(areaCompareDir_, 0) : std::clamp(g.compare_dir, 0, 1);
     a.comparePos   = partial ? areaComparePos_ : std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;
-    a.compareLineW = std::max(2.0f, height_ / 540.0f);          // 8K で 8px
+    const float toolH = sphere ? float(inner.height()) : float(height_);   // ツールの長さの単位（360° / 180° は出力の画素）
+    a.compareLineW = std::max(2.0f, toolH / 540.0f);            // 8K で 8px
     a.channel      = g.channelEnabled ? std::clamp(g.channel_mode, 0, 3) : -1;
     a.zebraOn      = (g.zebraEnabled && (g.zebra_high_on || g.zebra_low_on)) ? 1 : 0;
     a.zebraHighOn  = g.zebra_high_on ? 1 : 0;
     a.zebraHigh    = std::clamp(g.zebra_high_level, 0, 100) / 100.0f;
     a.zebraLowOn   = g.zebra_low_on ? 1 : 0;
     a.zebraLow     = std::clamp(g.zebra_low_level, 0, 100) / 100.0f;
-    a.zebraPeriod  = std::max(8.0f, height_ / 108.0f);          // 縞の幅は映像の高さに比例（8K で約 40px）
+    a.zebraPeriod  = std::max(8.0f, toolH / 108.0f);            // 縞の幅は映像の高さに比例（8K で約 40px）
     // タイル境界の段差（タイル分割された動画のときだけ）
     const int tileCols = std::max(1, VideoInfo.width_scale), tileRows = std::max(1, VideoInfo.height_scale);
     a.seamOn = ((!partial || area_.tileW > 0 || area_.tileH > 0) && g.seamEnabled && g.seam_highlight && tileCols * tileRows > 1
@@ -249,8 +325,13 @@ bool VideoEngine::renderDisplay()
     perf_.displayCudaEnd(interop_stream);
     if (ok) {
         back_.used = out;
-        back_.view = src;
+        back_.view = sphere ? whole : src;
         back_.turn = turn_;
+        back_.vrGen = vrGen_;
+        back_.disp  = disp;
+        back_.inner = sphere ? inner : QSize();
+        back_.look  = view_.look;
+        back_.warp  = !a.compareOn;
         back_.hdrWhite = renderedHdrOut_.whiteNit;
     }
     return ok;

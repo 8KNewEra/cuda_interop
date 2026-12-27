@@ -156,6 +156,8 @@ public:
     //   引数は dispgpu::ViewArgs（cuda_kernels/display_view.h）。rgba16 は入力の形式（10bit 経路）。hdr なら入力は RGBA16F（a.hdrPeak を使う）
     // ==========================================================
     bool display_view(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream);
+    //   display_view の出力（SDR）を RGBA8 / RGBA16 に（見えている画面の画像保存）
+    bool display_view_pack(cudaSurfaceObject_t src, uint8_t* dst, size_t pitch, int width, int height, bool is16, cudaStream_t stream);
     // 速さ重視のフィルタ（5.7）: a.proc（補正まで済んだもの）の映す範囲を小さい画像にして、フィルタ（ガウシアン・ソーベル・平均化）をかけ、
     //   a.small を埋める（この後の display_view がそこから読む）。係数は縮めた分に合わせて狭める
     bool proc_view(dispgpu::ViewArgs& a, const ProcParams& p, bool rgba16, bool hdr, cudaStream_t stream);

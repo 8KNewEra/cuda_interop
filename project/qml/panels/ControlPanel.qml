@@ -425,7 +425,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
 
-                TurnChip { visible: root.still; enabled: root.active; implicitHeight: 36 }
+                TurnChip { visible: root.still && !player.vrOn; enabled: root.active; implicitHeight: 36 }
                 AlphaChip { visible: player.hasAlpha && root.still; enabled: root.active; implicitHeight: 36 }
 
                 // 1 枚の画像: 同じ並びがほかにもあれば連番に戻せる

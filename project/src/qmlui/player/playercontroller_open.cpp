@@ -96,6 +96,7 @@ bool PlayerController::openPath(const QString& filePath, OpenAs as)
         g_AppSettings.log_stops10 = 0;
         emit hdrChanged();
     }
+    if (!sameFile) vrPick_ = VrChoice();
     openNs_ = mono_now_ns();
     g_AppSettings.decode_path = filePath;
     group_ = group.valid() ? group : ImageSequence();
@@ -476,6 +477,7 @@ PlayerController::SourceProbe PlayerController::probeSource(const QString& filen
     if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
         sd && sd->size >= 9 * sizeof(int32_t) && r.turn == 0)
         r.turn = turnFromMatrix(reinterpret_cast<const int*>(sd->data));
+    r.vr = vrFromFile(par);
 
     const AVPixelFormat pf = static_cast<AVPixelFormat>(par->format);
     const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(pf);
@@ -547,6 +549,10 @@ void PlayerController::start_decode_thread(const QString& filePath)
     fileTurn_   = pr.turn;
     if (engine_) engine_->setTurn(turnWanted_.value_or(pr.turn));   // 前のファイルの絵はもう片付いている
     turnWanted_.reset();
+    vrFile_ = pr.vr;
+    vrNow_ = VrResult();       // 大きさが分かってから決める（init_decodethread_complete の applyVr）
+    if (engine_) engine_->setVr(vrNow_.source);
+    emit vrChanged();
     openSeq_ = ImageSequence();
     switch (pr.route) {
     case DecodeRoute::Nvdec:      decodestream = new nvgpudecode(filePath); break;
@@ -630,6 +636,7 @@ void PlayerController::init_decodethread_complete()
 {
     range_start_ = 0;
     range_end_   = VideoInfo.max_framesNo;
+    applyVr();   // 最初のコマを描く前に
     emit rangeChanged();
     emit jumpChanged();   // 指定フレームの番号は、動画の長さに収めて出す
     emit stateChanged();

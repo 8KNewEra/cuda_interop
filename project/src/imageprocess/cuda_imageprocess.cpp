@@ -70,6 +70,10 @@ extern "C"{
     __global__ void display_view_rgba8_kernel (dispgpu::ViewArgs a);
     __global__ void display_view_rgba16_kernel(dispgpu::ViewArgs a);
     __global__ void display_view_rgba16f_kernel(dispgpu::ViewArgs a);   // HDR 素材
+    __global__ void display_view_vr_rgba8_kernel (dispgpu::ViewArgs a);   // VR・立体
+    __global__ void display_view_vr_rgba16_kernel(dispgpu::ViewArgs a);
+    __global__ void display_view_vr_rgba16f_kernel(dispgpu::ViewArgs a);
+    __global__ void display_view_pack_kernel(cudaSurfaceObject_t src, uint8_t* dst, size_t pitch, int width, int height, int is16);
     __global__ void display_shrink_rgba8_kernel(dispgpu::ViewArgs a, void* dst);
     __global__ void display_shrink_rgba16_kernel(dispgpu::ViewArgs a, void* dst);
     __global__ void display_shrink_rgba16f_kernel(dispgpu::ViewArgs a, void* dst);
@@ -680,8 +684,19 @@ bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, bo
     void* args[] = { &arg };
     const dim3 block(dispgpu::kViewBX, dispgpu::kViewBY);
     const dim3 grid((a.outW + block.x - 1) / block.x, (a.outH + block.y - 1) / block.y);
-    const void* k = hdr ? (const void*)display_view_rgba16f_kernel
+    const void* k = a.vr.on ? (hdr ? (const void*)display_view_vr_rgba16f_kernel
+                             : rgba16 ? (const void*)display_view_vr_rgba16_kernel : (const void*)display_view_vr_rgba8_kernel)
+                  : hdr ? (const void*)display_view_rgba16f_kernel
                   : rgba16 ? (const void*)display_view_rgba16_kernel : (const void*)display_view_rgba8_kernel;
     return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), "display_view");
+}
+
+bool CUDA_ImageProcess::display_view_pack(cudaSurfaceObject_t src, uint8_t* dst, size_t pitch, int width, int height, bool is16, cudaStream_t stream)
+{
+    int wide = is16 ? 1 : 0;
+    void* args[] = { &src, &dst, &pitch, &width, &height, &wide };
+    dim3 block(32, 8);
+    return launch_check(cudaLaunchKernel((const void*)display_view_pack_kernel, plane_grid(width, height, block), block, args, 0, stream),
+                        "display_view_pack_kernel");
 }
 

@@ -221,6 +221,8 @@ struct AppSettings
     QString screenshot_depth = "16";
     // 10bit 以上の動画を 8bit で保存するときのディザ: "on"（縞を抑える）/ "off"（値そのまま。解析向け）
     QString screenshot_dither = "on";
+    // VR・立体の素材: true = 見えている画面を保存、false = 元の画像（展開する前）を保存
+    bool screenshot_vr_view = true;
 };
 
 // エンコード設定の構造体

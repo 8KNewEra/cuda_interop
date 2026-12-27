@@ -133,6 +133,7 @@ void logfile_control::load_inifile()
     g_AppSettings.screenshot_jpeg_subsampling = settings.value("Screenshot/screenshot_jpeg_subsampling", g_AppSettings.screenshot_jpeg_subsampling).toString();
     g_AppSettings.screenshot_depth = settings.value("Screenshot/screenshot_depth", g_AppSettings.screenshot_depth).toString();
     g_AppSettings.screenshot_dither = settings.value("Screenshot/screenshot_dither", g_AppSettings.screenshot_dither).toString();
+    g_AppSettings.screenshot_vr_view = settings.value("Screenshot/screenshot_vr_view", g_AppSettings.screenshot_vr_view).toBool();
 
     encodeSettings.encode_path = settings.value("Encodesetting/encode_path", encodeSettings.encode_path).toString();
     encodeSettings.container = settings.value("Encodesetting/container", encodeSettings.container).toString();
@@ -300,6 +301,7 @@ void logfile_control::save_inifile(){
     settings.setValue("Screenshot/screenshot_jpeg_subsampling", g_AppSettings.screenshot_jpeg_subsampling);
     settings.setValue("Screenshot/screenshot_depth", g_AppSettings.screenshot_depth);
     settings.setValue("Screenshot/screenshot_dither", g_AppSettings.screenshot_dither);
+    settings.setValue("Screenshot/screenshot_vr_view", g_AppSettings.screenshot_vr_view);
 
     settings.setValue("Encodesetting/encode_path", encodeSettings.encode_path);
     settings.setValue("Encodesetting/container", encodeSettings.container);

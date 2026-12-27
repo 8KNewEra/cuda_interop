@@ -66,7 +66,7 @@ void VideoEngine::releaseScopes()
 void VideoEngine::scopesToBack()
 {
     const bool hist = g_AppSettings.histgram_flag, wave = waveWanted() >= 0;
-    const bool share = playing_ && hist && wave && waveSkipFor(displaySize().height()) > 1;
+    const bool share = playing_ && hist && wave && waveSkipFor(displaySizeFor(turn_).height()) > 1;
     // 交互にするのは両方の結果がそろってから（出した直後・ファイルを開いた直後の 1 コマは両方）
     scopeTurn_ = !share || !scopeBoth_ ? ScopeTurn::Both
                : scopeTurn_ == ScopeTurn::Hist ? ScopeTurn::Wave : ScopeTurn::Hist;
@@ -219,7 +219,7 @@ bool VideoEngine::waveformToBack()
     waveRendered_ = waveWanted();
     // 高さが 4320 を超える動画の再生中は、帯を飛ばして読む（1 コマごとに読む帯を替える）。止まっているときは全部。
     //   積めなくても先に決めておく（rerenderNeeded が、止まっている間ずっと描き直しを求めないように）
-    waveSkip_ = playing_ ? waveSkipFor(displaySize().height()) : 1;
+    waveSkip_ = playing_ ? waveSkipFor(displaySizeFor(turn_).height()) : 1;
     if (waveRendered_ < 0 || !frames_.valid()) return false;
     constexpr size_t kBytes = size_t(kWaveW) * kWaveH * sizeof(unsigned int);
     if (!d_wave_ && !CUDA_OK(cudaMalloc(&d_wave_, kBytes))) { d_wave_ = nullptr; return false; }

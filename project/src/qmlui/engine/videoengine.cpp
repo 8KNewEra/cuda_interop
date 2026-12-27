@@ -684,7 +684,8 @@ bool VideoEngine::gradesOnUpload()
 
 bool VideoEngine::fastFilters() const
 {
-    return g_AppSettings.filter_fast && playing_ && procParams_.filterPass() && encode_state == STATE_NOT_ENCODE && !screenshot_flag;
+    // VR・立体は、表示の大きさの絵が元画像の 1 つの範囲にならないので使わない
+    return g_AppSettings.filter_fast && playing_ && procParams_.filterPass() && encode_state == STATE_NOT_ENCODE && !screenshot_flag && !vr_.on();
 }
 
 bool VideoEngine::wantsInput() const
@@ -698,6 +699,7 @@ WriteArea VideoEngine::writeArea()
     WriteArea a;
     areaCompareDir_ = -1;
     a.inAll = std::exchange(keepAllInput_, false) ? 1 : 0;
+    if (vr_.on() && wantsInput()) a.inAll = 1;   // VR・立体: 画面と元画像の並びが違うので、補正前・補正後とも全部書く
     if (a.inAll || encode_state == STATE_ENCODING) return a;   // 書き出し: 画面には出さないので、補正後だけ
     const AppSettings& g = g_AppSettings;
     if (g.compareEnabled) {
@@ -1115,7 +1117,8 @@ void VideoEngine::reset()
     sourceDirty_ = false;
     frame_serial_++;
     resetScopes();                        // ヒストグラムと波形
-    view_ = renderedView_ = ViewRequest{QRectF(), QSize(), turn_};   // 次のファイルの最初のコマは全体を収める（VideoItem が次の sync で範囲を渡し直す）
+    resetView();                 // 次のファイルの最初のコマは全体を収める
+    renderedView_ = view_;
     // 表示の計測も次のファイルへ持ち越さない
     rendered_ = presented_ = ShownFrame{};
     readyLat_.clear();   // 別のファイル・解像度: GPU の処理の重さを測り直す
@@ -1225,10 +1228,8 @@ void VideoEngine::pickIssue(int frameNo)
 {
     pickCollect();
     const int x = pickX_, y = pickY_;
-    const QSize disp = displaySize();
-    if (pickPending_ || x < 0 || y < 0 || x >= disp.width() || y >= disp.height() || !frames_.valid()) return;
     int sx, sy;                              // 画面の位置 → デコードしたままの画像の画素
-    turnToSourcePixel(turn_, width_, height_, x, y, sx, sy);
+    if (pickPending_ || !frames_.valid() || !screenToSource(x, y, sx, sy)) return;
     if (!inValid_ && (area_.pickX != sx || area_.pickY != sy)) return;   // この画素の補正前を書いていない（次のコマから）
 
     if (!h_pick_) {
@@ -1261,8 +1262,8 @@ void VideoEngine::pickIssue(int frameNo)
     pickReqHdr_    = hdr_;
     if (hdr_) { pickReqPeak_[0] = hdrProcPeak(); pickReqPeak_[1] = hdrPeak(); pickReqGrade_ = gradeLazy_; }
     pickPending_  = ok;
-    pickReqX_     = x;
-    pickReqY_     = y;
+    pickReqX_     = vr_.on() ? sx : x;       // VR・立体は元画像の位置を出す
+    pickReqY_     = vr_.on() ? sy : y;
     pickReqFrame_ = frameNo;
 }
 

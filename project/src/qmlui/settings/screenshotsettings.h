@@ -20,12 +20,15 @@ class ScreenshotSettings : public QObject
     Q_PROPERTY(QString depth           READ depth           NOTIFY changed)   // PNG / TIFF のビット深度 "16"（10bit）/ "8"
     Q_PROPERTY(QString dither          READ dither          NOTIFY changed)   // 8bit 化のディザ "on" / "off"
 
+    Q_PROPERTY(QString vrRange         READ vrRange         NOTIFY changed)   // VR・立体の素材: "view" = 見えている画面 / "source" = 元の画像
+
     // 行の出し入れ
     Q_PROPERTY(bool showTiffCompression READ showTiffCompression NOTIFY changed)
     Q_PROPERTY(bool showJpeg            READ showJpeg            NOTIFY changed)
     Q_PROPERTY(bool showMode            READ showMode            NOTIFY changed)
     Q_PROPERTY(bool showDepth           READ showDepth           NOTIFY changed)
     Q_PROPERTY(bool showDither          READ showDither          NOTIFY changed)
+    Q_PROPERTY(bool showVrRange         READ showVrRange         NOTIFY changed)
 
     // 選択肢 [{text, value}]（Select.qml にそのまま渡す）
     Q_PROPERTY(QVariantList formatOptions          READ formatOptions          CONSTANT)
@@ -34,6 +37,7 @@ class ScreenshotSettings : public QObject
     Q_PROPERTY(QVariantList modeOptions            READ modeOptions            CONSTANT)
     Q_PROPERTY(QVariantList depthOptions           READ depthOptions           NOTIFY changed)
     Q_PROPERTY(QVariantList ditherOptions          READ ditherOptions          CONSTANT)
+    Q_PROPERTY(QVariantList vrRangeOptions         READ vrRangeOptions         CONSTANT)
 
 public:
     explicit ScreenshotSettings(QObject* parent = nullptr);
@@ -49,6 +53,10 @@ public:
     QString dither() const          { return dither_; }
     // 素材を 10bit 経路（RGBA16）で処理しているか（open の前に PlayerController が渡す）
     void setSourceHighBit(bool on)  { srcHighBit_ = on; }
+    // VR・立体の素材を映しているか（同上）
+    void setSourceVr(bool on)       { srcVr_ = on; }
+    QString vrRange() const         { return vrRange_; }
+    bool showVrRange() const        { return srcVr_; }
 
     bool showTiffCompression() const { return format_ == "tiff"; }
     bool showJpeg() const            { return format_ == "jpg"; }
@@ -63,6 +71,7 @@ public:
     QVariantList modeOptions() const;
     QVariantList depthOptions() const;
     QVariantList ditherOptions() const;
+    QVariantList vrRangeOptions() const;
 
     // 開くたびに現在の設定から作り直す（前回キャンセルした編集は残さない）
     void open();
@@ -88,6 +97,8 @@ private:
     QString depth_;
     QString dither_;
     bool    srcHighBit_ = false;
+    QString vrRange_;
+    bool    srcVr_ = false;
 
     void loadFromGlobal();     // g_AppSettings → 編集中の値（知らない値は既定値へ）
     void commitToGlobal();     // 編集中の値 → g_AppSettings

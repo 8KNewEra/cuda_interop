@@ -80,6 +80,31 @@ QVariantList PlayerController::waveTicks() const
     return l;
 }
 
+// ---- VR・立体（IMG_PROCESS_CORE.md 8.2）----
+void PlayerController::applyVr()
+{
+    if (!engine_) return;
+    QSize size(VideoInfo.width * VideoInfo.width_scale, VideoInfo.height * VideoInfo.height_scale);
+    if (engine_->turn() & kTurnSwap) size.transpose();
+    // 連番の番号は目印にしない
+    const VrInfo name = openSeq_.valid() ? VrInfo() : vrFromName(QFileInfo(g_AppSettings.decode_path).completeBaseName(), size);
+    vrNow_ = vrResolve(vrFile_, name, vrPick_, size);
+    engine_->setVr(vrNow_.source);
+    noteWorkChanged();
+    emit vrChanged();
+    emit infoChanged();
+}
+
+void PlayerController::pickVr(int& field, int value)
+{
+    if (field == value || !engine_ || !fileOpen() || encoding()) return;
+    field = value;
+    applyVr();
+}
+void PlayerController::setVrProj(int v)   { pickVr(vrPick_.proj,   std::clamp(v, int(VR_PICK_AUTO), int(VR_PICK_180))); }
+void PlayerController::setVrStereo(int v) { pickVr(vrPick_.stereo, std::clamp(v, int(VR_STEREO_AUTO), int(VR_STEREO_TB))); }
+void PlayerController::setVrEye(int v)    { pickVr(vrPick_.eye,    std::clamp(v, 0, 1)); }
+
 void PlayerController::setGaussian(bool on)
 {
     noteConvPass(ConvPass::Gaussian, on);
@@ -400,7 +425,7 @@ bool PlayerController::turnedByUser() const { return engine_ && fileOpen() && en
 
 void PlayerController::turnView(const QString& op)
 {
-    if (!engine_ || !fileOpen() || encode_state != STATE_NOT_ENCODE) return;
+    if (!engine_ || !fileOpen() || encode_state != STATE_NOT_ENCODE || vrOn()) return;   // VR・立体は元の並びのまま
     const int t = engine_->turn();
     if      (op == "right")   engine_->setTurn(turnRight(t));
     else if (op == "left")    engine_->setTurn(turnLeft(t));
@@ -720,5 +745,6 @@ void PlayerController::openScreenshotSettings()
     if (!shotSettings_) return;
     if (fileOpen() && !controls_enabled_) return;   // 保存中・高精度シーク中は開かない（QML もボタンを無効にしている）
     shotSettings_->setSourceHighBit(engine_ && engine_->highBitDepth());   // 10bit の動画のときだけ 10bit を選べる
+    shotSettings_->setSourceVr(vrOn());
     shotSettings_->open();   // QML 側は opened() で画面を出す
 }

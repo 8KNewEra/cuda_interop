@@ -126,6 +126,8 @@ Rectangle {
                 Key { text: "Resolution" }       Num { text: (root.info.width || 0) + "×" + (root.info.height || 0) }
                 Key { text: "Orientation"; visible: !!root.info.turn }
                 Val { text: root.info.turn || ""; visible: !!root.info.turn }
+                Key { text: "VR"; visible: !!root.info.vr }
+                Val { text: root.info.vr || ""; visible: !!root.info.vr }
                 Key { text: "Bit Depth" }        Val { text: root.info.pixel || "-" }
                 // HDR・色の範囲が広い SDR・手で選んだとき: どう読んで、どう出しているか
                 Key { text: "Color"; visible: !!root.info.color }

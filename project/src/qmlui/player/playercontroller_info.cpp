@@ -100,7 +100,8 @@ QVariantMap PlayerController::buildVideoInfo() const
         // 向き（"右へ 90°（ファイルの指定）"。そのままなら空）
         if (fileOpen() && t != 0) m["turn"] = turnText(t) + (t == fileTurn_ ? tr("（ファイルの指定）") : QString());
     }
-    const QSize s      = engine_ ? engine_->displaySize() : QSize();
+    const QSize s      = engine_ ? engine_->displaySizeFor(engine_->turn()) : QSize();
+    m["vr"]            = vrNow_.text;
     m["width"]         = s.width();
     m["height"]        = s.height();
     m["fps"]           = VideoInfo.fps;

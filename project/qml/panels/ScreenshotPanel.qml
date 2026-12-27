@@ -142,6 +142,19 @@ Item {
                 }
 
                 RowLayout {
+                    visible: shotSettings.showVrRange
+                    Layout.fillWidth: true
+                    spacing: 12
+                    KeyLabel { text: "VR の保存範囲" }
+                    Select {
+                        Layout.fillWidth: true
+                        options: shotSettings.vrRangeOptions
+                        value: shotSettings.vrRange
+                        onPicked: (v) => shotSettings.setValue("vrRange", v)
+                    }
+                }
+
+                RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
                     KeyLabel { text: "保存フォーマット" }

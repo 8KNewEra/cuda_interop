@@ -6,7 +6,7 @@ import ".."
 //   見た目と画像保存だけが変わる。動画の書き出しは絵をそのまま書き、再生するときに回す印を付ける（EncodePanel）
 ChipButton {
     id: root
-    visible: player.fileOpen || player.opening
+    visible: (player.fileOpen || player.opening) && !player.vrOn
     implicitWidth: 40
     paths: ["M20 12a8 8 0 1 1-2.6-5.9", "M20.5 3v4.5H16"]
     checkedLook: player.turnedByUser

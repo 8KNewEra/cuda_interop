@@ -161,6 +161,7 @@ flowchart LR
 | playercontroller_settings | 表示の切り替え・画像処理の設定・スクリーンショット・デコード設定 |
 | playercontroller_encode | 書き出しの段取り |
 | playercontroller_vram | VRAM 不足の扱い（`DECODE_CORE.md` 3.8） |
+| vrsource | VR・立体の形式を決める（`IMG_PROCESS_CORE.md` 8.2） |
 
 **`engine/`（変換と処理）**
 
@@ -195,7 +196,7 @@ flowchart LR
 |---|---|
 | encodecontroller | エンコード設定の値・制約・GPU 割り当て。`normalize()` で制約の連鎖を一括解決（`ENCODE_CORE.md`） |
 | decodesettings | デコード設定（GPU ごとの重み・転送の圧縮。`DECODE_CORE.md` 8.1） |
-| screenshotsettings | 画像保存設定（PNG / TIFF / JPEG / BMP、圧縮・品質・深さ・ディザ） |
+| screenshotsettings | 画像保存設定（PNG / TIFF / JPEG / BMP、圧縮・品質・深さ・ディザ、VR の保存範囲） |
 | filterkernel | 畳み込み係数（サイズ 3/5/7/9、σ、正規化、直接編集） |
 | tonecurve | トーンカーブの点 ⇔ 文字列 ⇔ 256 段の表（単調 3 次補間、Fritsch–Carlson） |
 
@@ -251,7 +252,7 @@ flowchart LR
 | KernelParams / KernelEditor | ガウシアン・平均化の設定と係数の表示・直接編集 |
 | PeakingParams | ソーベル（エッジのみ / ピーキング） |
 | CompareParams / ChannelParams / TileSeamParams / EyedropperParams / ZebraParams | 表示ツール |
-| MonitorParams | 「モニター」タブの中身（素材の種類・Log と LUT・HDR 素材の表示モード・明るさの基準。`RENDER_CORE.md` 1.5・1.6、`PLAN_HDR.md` 8） |
+| MonitorParams | 「モニター」タブの中身（素材の種類・Log と LUT・VR と立体・HDR 素材の表示モード・明るさの基準。`RENDER_CORE.md` 1.5・1.6、`PLAN_HDR.md` 8） |
 
 **`controls/`（汎用の部品）**
 

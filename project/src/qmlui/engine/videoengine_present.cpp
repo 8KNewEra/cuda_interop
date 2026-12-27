@@ -77,6 +77,7 @@ void VideoEngine::setHeartbeat(bool on)
 {
     if (heartbeat_ == on) return;
     heartbeat_ = on;
+    lookMoved_ = false;
     if (timeline_) timeline_->resetChain();   // 表示のペースの外と中で、予定の数え方が続かない
     if (!on && deferredUpdate_ && presentWindow_) {
         deferredUpdate_ = false;
@@ -91,6 +92,10 @@ void VideoEngine::setHeartbeat(bool on)
     }
 }
 
+// 見回しのための描画（onVblankTick）は、次のコマを描く vblank がこれ以上先のときだけ。Present は画面合成を通ると
+//   2 vblank 待ち行列をふさぐ
+static constexpr int kLookDrawVblanks = 3;
+
 // vblank の拍（VblankClock のスレッドから届く）。sync の回数を vblank の回数で数え、描くのは要る vblank だけ
 void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs)
 {
@@ -101,11 +106,14 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs)
     if (!heartbeat_) return;   // 表示のペースの外: 描くのは今までどおり（frameReady・UI の requestUpdate）
     // 前の拍の描画が Present まで行かなかった（待機ハンドルの合図を待っていた等）: 待たせたままにしない
     if (std::exchange(awaitingPresent_, false)) emit vblankDrawIssued();
-    ticksSinceDraw_ += std::max(1, vblanks);
+    ticksSinceDraw_  += std::max(1, vblanks);
+    ticksSinceFrame_ += std::max(1, vblanks);
     // UI だけの更新は、次にコマを出す vblank の描画にまとめる（RENDER_CORE.md 1.2）。
     // plannedEvery_ より長く描いていなければ UI だけでも描く。コマが控えているときは UI だけでは描かない
     const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load() && ready_.empty();
-    if (frameDue() || uiDue) {
+    // 360° / 180° を見回しているとき: 動画の fps より細かく動かす。この Present が画面に入ってから次のコマを描けるときだけ
+    const bool lookDue = lookMoved_ && !presentInFlight_ && vblanksToNextFrame() >= kLookDrawVblanks;
+    if (frameDue() || uiDue || lookDue) {
         awaitingPresent_ = true;
         drawKickNs_ = mono_now_ns();
         kickPresent();   // 書く組が空いていればその場で描いて Present する（notePresentIssued）
@@ -113,6 +121,14 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs)
         // この vblank は描かない: すぐ次のコマを積んでよい（1 コマに要る時間には最後に描いた拍の値を使う）
         emit vblankDrawIssued();
     }
+}
+
+// 処理済みのコマがあればその出す sync まで。まだ無ければ、予定の間隔の残り
+int VideoEngine::vblanksToNextFrame() const
+{
+    if (ready_.empty()) return std::max(0, plannedEvery_.load() - ticksSinceFrame_);
+    const quint64 at = ready_.front().releaseAtGen, gen = syncGen_.load();
+    return at > gen ? int(at - gen) : 0;
 }
 
 // 次の描画で表に入るコマがあるか（syncFront が選ぶ条件と同じ）。偽なら描かない
@@ -143,6 +159,7 @@ void VideoEngine::kickPresent()
     if (presentWindow_) {
         inKick_ = true;
         deferredUpdate_ = false;   // この sync で UI の変更もまとめて描く
+        lookMoved_ = false;
         const qint64 t0 = mono_now_ns();
         ++kicks_;
         ticksSinceDraw_ = 0;
@@ -160,6 +177,7 @@ void VideoEngine::kickPresent()
 //   順番は GPU が守る（次のコマの CUDA の仕事はこの描画の合図を待つ: upload）ので、積んだらすぐ次のコマを積んでよい
 void VideoEngine::notePresentIssued()
 {
+    presentInFlight_ = true;
     if (!awaitingPresent_) return;
     releaseAfterDraw();
 }
@@ -233,6 +251,7 @@ VideoEngine::ProcGpu VideoEngine::takeProcGpu(quint64 upSeq)
 // Present が画面に入った（待機ハンドルの合図。PresentHost）: 表にあったコマを控える
 void VideoEngine::onPresentShown(unsigned presentId, PresentTimeline* timeline)
 {
+    presentInFlight_ = false;
     timeline_ = timeline;
     shownPresentId_ = presentId;
     recordShownFrame();

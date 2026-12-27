@@ -106,12 +106,24 @@ public:
     bool    hasFrame()        const { return frame_valid_; }
     // 映像の大きさ。displaySize は向きを直した後（映す範囲・スポイトなど画面側の座標はすべてこちら）、sourceSize はデコードしたまま
     QSize   sourceSize()      const { return QSize(width_, height_); }
-    QSize   displaySize()     const { return displaySizeFor(turn_); }
+    QSize   displaySize()     const;   // 立体の片目だけを映しているときは、その目の絵の大きさ
     QSize   displaySizeFor(int turn) const { return (turn & kTurnSwap) ? QSize(height_, width_) : QSize(width_, height_); }
     // 向き（TurnBits。cuda_kernels/orientation.h）。全解像度の画像はそのままで、表示・画像保存・スポイトが読むときに直す。
     //   変えたら今のコマを描き直す（turnChanged で VideoItem が映す範囲を渡し直す）
     int     turn()            const { return turn_; }
     void    setTurn(int turn);
+    // VR・立体の素材の形式（vr_view.h）。変えたら今のコマを描き直す（vrChanged で VideoItem が範囲・向きを渡し直す）
+    const VrSource& vr()      const { return vr_; }
+    void    setVr(const VrSource& v);
+    int     vrGen()           const { return vrGen_; }      // setVr で変わるたびに増える
+    int     frontVrGen()      const { return front_.vrGen; }   // 表の絵を描いたときのもの（違えば古い絵）
+    QSize   frontDisp()       const { return front_.disp; }    // 表の絵を描いたときの displaySize
+    // 表の絵が 360° / 180° のとき: 真ん中の頼まれた範囲（外側は余白）と、描いたときの向き。空 = 平らな表示
+    QSize   frontInner()      const { return front_.inner; }
+    const VrLook& frontLook() const { return front_.look; }
+    bool    frontWarp()       const { return front_.warp; }    // 見る向きが変わった分をかけ直してよい
+    // 画面の位置（displaySize の画素。360° / 180° では画面全体をその大きさとみなす）→ 元画像の画素。映像の無い所なら false
+    bool    screenToSource(int x, int y, int& sx, int& sy) const;
     // 10bit 経路か（全解像度の画像が 1 画素 8 バイト）。10bit 以上か HDR の素材のとき upload が自動で切り替える
     bool    highBitDepth()    const { return rgba16_; }
     bool    canBeHdr()        const { return canBeHdr_; }   // 今の素材を PQ / HLG として読めるか（「素材の種類」を選べるか）
@@ -148,7 +160,8 @@ public:
     // VideoItem が映す範囲（元画像の画素。左上原点）と、それを出す画面の画素数。
     //   次に描くコマから、組のテクスチャをこの範囲・大きさで作る。新しいコマが来ない（一時停止など）ときは
     //   今のコマを描き直す（redisplay）。大きさは組のテクスチャ（displayCap）までに抑える
-    void    setView(const QRectF& srcRect, const QSize& outPx);
+    //   look: 360° / 180° で見ている向き（このとき srcRect は使わない）
+    void    setView(const QRectF& srcRect, const QSize& outPx, const VrLook& look = {});
     // 窓がある画面の大きさ（実画素。PresentHost が最初と、画面が変わったときに渡す）
     void    setScreenPx(const QSize& px);
 
@@ -259,6 +272,8 @@ public:
     bool   heartbeatOn() const { return heartbeat_; }
     // UI の変更で描きたい（PresentHost::requestFrame）。拍の最中は印だけ付けて次の拍でまとめる。true = 止めた
     bool   holdUiRender() { if (!heartbeat_) return false; deferredUpdate_ = true; return true; }
+    // 360° / 180° の見る向きを変えた（VideoItem）。拍の最中も、次のコマに障らない vblank で、かけ直した絵を描く（onVblankTick）
+    void   requestLookDraw() { if (heartbeat_ && front_.warp) lookMoved_ = true; }
     // 表示のペースの状態（CSV の target_fps / cap_fps / over。PlayerController が渡す）
     void   setPacingDiag(double targetFps, double capFps, bool over) { diagTargetFps_ = targetFps; diagCapFps_ = capFps; diagOver_ = over; }
     // ログ用の数（読んだら 0 に戻す）: 拍を打った回数、空回り止めで次の vblank まで待った回数
@@ -290,6 +305,7 @@ signals:
     void presentRequested();          // 出してよい時刻を待つコマがある。VideoItem / HistogramItem は update する
     void histogramChanged();
     void turnChanged(int from);       // 向きが変わった（from = 前の向き）
+    void vrChanged(bool keepLook);    // VR・立体の形式が変わった（keepLook = 目だけ。見ている向きと範囲はそのまま）
     void pickUpdated();               // スポイトの値が新しいフレームの分に更新された
     void encode_finished();
     void encode_error(QString error);
@@ -344,6 +360,8 @@ private:
     void doScreenshot(const VideoFrame& Frame, bool keepAlpha = false);
     // 透明のまま保存する要求か（背景が市松模様・PNG / TIFF・アルファのある画像）。変換からやり直すので upload の中で保存する
     bool shotKeepsAlpha(const VideoFrame& Frame) const;
+    bool shotAsView() const;
+    bool renderShotView(cudaSurfaceObject_t out, const QSize& size);
     void shotWithAlpha(const VideoFrame& Frame, const SplitSurf& surf);
     void updateProcParams();              // 処理パスの値を今の設定に合わせる
 
@@ -354,7 +372,9 @@ private:
     // ---- 表示（表示用の縮小と表示ツール → 裏の組のテクスチャ）----
     struct ViewRequest {
         QRectF src; QSize outPx; int turn = 0;
-        bool operator==(const ViewRequest& o) const { return src == o.src && outPx == o.outPx && turn == o.turn; }
+        VrLook look; int vrGen = 0;
+        bool operator==(const ViewRequest& o) const
+        { return src == o.src && outPx == o.outPx && turn == o.turn && look == o.look && vrGen == o.vrGen; }
     };
     ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
     ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
@@ -370,6 +390,13 @@ private:
     bool   sourceDirty_ = false;          // 素材の種類・色の範囲を変えて、まだ変換していない
     HdrOut renderedHdrOut_;               // 最後に描いたコマが使ったもの（描き直しが要るか）
     int    turn_ = 0;                     // 向き（setTurn。次のファイルを開くとき PlayerController が入れ直す）
+    VrSource vr_;                         // VR・立体の形式（setVr。同上）
+    int    vrGen_ = 0;
+    void   resetView();                   // 映す範囲は VideoItem が渡し直す（それまでは全体を収める）
+    void   redisplaySoon();               // 次の GUI の処理で描き直す（続けて呼ばれても 1 回）
+    void   viewSource(dispgpu::ViewArgs& a);   // 引数のうち、画像と色・向き・VR の分（ツールと範囲は別）
+    // 360° / 180° の範囲と向き。inner = 頼まれた範囲、padX・padY = その外側に余分に描く分（出力の画素）
+    void   viewSphere(dispgpu::ViewArgs& a, const QSize& inner, const VrLook& look, int padX = 0, int padY = 0) const;
     QSize  displayCap_;                   // 組のテクスチャの大きさ（窓がある画面 × 余白。頼まれた大きさが超えたら広げる）
     QSize  screenPx_;                     // setScreenPx の値（空 = まだ）
     void   updateDisplayCap(const QSize& atLeast = QSize());
@@ -610,6 +637,11 @@ private:
         QSize  used;                               // 書いた範囲（左上から）
         QRectF view;                               // そこに映した範囲（向きを直した画像の画素）
         int    turn = 0;                           // 描いたときの向き
+        int    vrGen = 0;                          // 描いたときの vrGen_
+        QSize  disp;                               // 描いたときの displaySize
+        QSize  inner;                              // 360° / 180°: used の真ん中の、頼まれた範囲（空 = 平らな表示）
+        VrLook look;                               //   と、見ていた向き
+        bool   warp = false;                       //   向きが変わった分をかけ直してよい（画面に固定の線 = 比較の境目が無い）
         float  hdrWhite = 0;                       // HDR 用の値で描いたときの UI の白（nit）。0 = SDR
         quint64 waveSeq = 0;                       // 同じく波形モニター（waveReads_）
         quint64 histSeq = 0;                       // このコマのヒストグラム（histReads_ の通し番号。0 = 無し）
@@ -672,6 +704,10 @@ private:
     bool   heartbeat_ = false;         // 拍の最中（setHeartbeat）
     bool   inKick_ = false;            // kickPresent が送った UpdateRequest（止めない）
     bool   deferredUpdate_ = false;    // 拍の間に止めた UI の更新がある（holdUiRender・eventFilter）
+    bool   lookMoved_ = false;         // 見る向きが変わり、まだ描いていない（requestLookDraw）
+    bool   presentInFlight_ = false;   // Present した絵がまだ画面に入っていない（待ち行列は 1 枚）
+    int    ticksSinceFrame_ = 0;       // 最後に新しいコマを表に入れてから何 vblank 経ったか
+    int    vblanksToNextFrame() const; // 次のコマを描く vblank まで（0 = 今か、分からない）
     int    kicks_ = 0;
     bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、まだ Present していない（vblankDrawIssued を待たせている）
     qint64 drawKickNs_ = 0;            // 拍で描画を頼んだ時刻（onVblankTick → kickPresent。frameCycleMs の起点）

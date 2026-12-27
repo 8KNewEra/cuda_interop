@@ -107,6 +107,9 @@ GL は使わない。CUDA と D3D11 の受け渡しはどちらも D3D11 のテ�
   以前は UI の更新のたびに次の vblank で描いて、240Hz・N = 2 で Present が 220 回/秒（映像のコマは 120。CSV の `swaps` がほぼ 2）になり、
   表示用 GPU の描画がコマの処理と取り合っていた（最初は見えない窓の UpdateRequest だけを止めていたが、`QQuickRenderControl` の
   Qt Quick は UpdateRequest を使わないので効いていなかった。2026-11-27）。
+- **360° / 180° を見回しているときだけは、コマの間でも描く**（`requestLookDraw`。描いてある絵を今の向きにかけ直す。`IMG_PROCESS_CORE.md` 8.2）。
+  前の Present が画面に入っていて、次のコマを描く vblank が 3 つ以上先（`kLookDrawVblanks`）の拍に限る。240Hz で 24fps の素材なら 1 コマに
+  3〜4 回（72〜96 回/秒）、リフレッシュが fps の 4 倍以下の画面ではほとんど増えない（動画の fps のまま）。
 - 次の描画で表に入るコマが無ければ描かない（`frameDue`）。表の変わらない Present は待ち行列（1 枚）をふさぎ、それが画面に入るまで
   （画面合成を通るので 2 vblank 後）次の描画ができない。240Hz・2 vblank ごとで遅れたコマの約 4 割がこれだった（保険のタイマーが
   出してよい sync の前に kickPresent していた）。

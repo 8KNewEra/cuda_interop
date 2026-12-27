@@ -90,6 +90,7 @@ SOURCES += \
     $$PWD/src/qmlui/player/playercontroller_settings.cpp \
     $$PWD/src/qmlui/player/playercontroller_encode.cpp \
     $$PWD/src/qmlui/player/playercontroller_vram.cpp \
+    $$PWD/src/qmlui/player/vrsource.cpp \
     $$PWD/src/qmlui/mediaprobe.cpp \
     $$PWD/src/qmlui/qmlapp.cpp \
     $$PWD/src/qmlui/engine/videoengine.cpp \
@@ -163,6 +164,7 @@ HEADERS += \
     $$PWD/src/main/startupfile.h \
     $$PWD/src/main/openrequest.h \
     $$PWD/src/qmlui/player/playercontroller.h \
+    $$PWD/src/qmlui/player/vrsource.h \
     $$PWD/src/qmlui/mediaprobe.h \
     $$PWD/src/qmlui/qmlapp.h \
     $$PWD/src/qmlui/engine/videoengine.h \
@@ -250,6 +252,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #                            src/imageprocess/cuda_imageprocess_filters.cpp）
 #       display_view.cu    : 表示用の縮小（面積平均）と表示ツール（比較・チャンネル・ゼブラ・タイル境界）。
 #                            全解像度 → 表示の大きさの組のテクスチャ（RGBA16F）。引数の構造体は display_view.h
+#       vr_view.h          : VR（360° / 180°）・立体の素材の、画面の位置 → 元画像の位置（display_view.cu・スポイト・画面の大きさで共用）
 #       hdr_color.h        : HDR 素材（PQ / HLG）の色の計算（リニア化・SDR への圧縮。カーネルとホストで共用。docs/PLAN_HDR.md）
 #       log_color.h        : Log 素材（S-Log3 など）の色の計算と .cube の表の引き方（カーネルとホストで共用。docs/PLAN_HDR.md 8）
 #       half4.cuh          : RGBA16F の 1 画素の詰め方・開き方（HDR の全解像度の画像・表示の組）

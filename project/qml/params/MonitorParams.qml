@@ -144,6 +144,33 @@ ColumnLayout {
         value: player.sourcePrim
         onPicked: (v) => player.sourcePrim = v
     }
+    Choice {
+        title: "VR"
+        status: player.vrProjFrom
+        warn: player.vrProj !== 0
+        tip: "360° / 180° 映像の展開表示\nドラッグで向き、ホイールで画角、ダブルクリックで正面"
+        options: [{ text: "自動", value: 0, tip: "ファイルの記載とファイル名から判定" }, { text: "オフ", value: 1, tip: "展開せず元の画像を表示" },
+                  { text: "360°", value: 2, tip: "360° の正距円筒として展開" }, { text: "180°", value: 3, tip: "180° の正距円筒として展開" }]
+        value: player.vrProj
+        onPicked: (v) => player.vrProj = v
+    }
+    Choice {
+        title: "立体"
+        status: player.vrStereoFrom
+        warn: player.vrStereo !== 0
+        tip: "左目用と右目用の絵の並び。片目だけを表示"
+        options: [{ text: "自動", value: 0, tip: "ファイルの記載・ファイル名・縦横比から判定" }, { text: "なし", value: 1, tip: "立体ではない映像" },
+                  { text: "左右", value: 2, tip: "左右に並んだ映像（サイドバイサイド）" }, { text: "上下", value: 3, tip: "上下に並んだ映像（トップアンドボトム）" }]
+        value: player.vrStereo
+        onPicked: (v) => player.vrStereo = v
+    }
+    Choice {
+        visible: player.vrTwoEyes
+        title: "表示する目"
+        options: [{ text: "左目", value: 0 }, { text: "右目", value: 1 }]
+        value: player.vrEye
+        onPicked: (v) => player.vrEye = v
+    }
 
     Rectangle { Layout.fillWidth: true; Layout.topMargin: 2; Layout.bottomMargin: 2; height: 1; color: Theme.border }
 
