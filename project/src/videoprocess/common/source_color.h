@@ -9,6 +9,7 @@
 // ==============================================================
 
 #include "cuda_kernels/hdr_color.h"
+#include "cuda_kernels/log_color.h"
 #include "cuda_kernels/yuv_matrix.h"
 #include "src/videoprocess/common/hdr_light.h"
 
@@ -16,10 +17,17 @@ extern "C" {
 #include <libavutil/pixfmt.h>
 }
 
-// 素材の種類（AppSettings::source_kind）。素材に書いてある印を使わず、選んだものとして読む
-enum SourceKind { SOURCE_AUTO = 0, SOURCE_SDR = 1, SOURCE_PQ = 2, SOURCE_HLG = 3 };
+// 素材の種類（AppSettings::source_kind）。素材に書いてある印を使わず、選んだものとして読む。LOG はカメラの Log 撮影（log_color.h）
+enum SourceKind { SOURCE_AUTO = 0, SOURCE_SDR = 1, SOURCE_PQ = 2, SOURCE_HLG = 3, SOURCE_LOG = 4 };
 // 素材の色の範囲（原色。AppSettings::source_prim）。同じく、印を使わず選んだものとして読む
 enum SourcePrim { SOURCE_PRIM_AUTO = 0, SOURCE_PRIM_709 = 1, SOURCE_PRIM_P3 = 2, SOURCE_PRIM_2020 = 3 };
+
+// Log として読むとき（SOURCE_LOG）の選択。AppSettings の log_* から作る
+struct LogChoice {
+    int   format = 0;                // kLogFormats の番号
+    int   out    = LOG_OUT_LINEAR;   // LogOut（LUT を使わなければ LINEAR）
+    float gain   = 1.0f;             // 露出（2 の段数乗）
+};
 
 struct SourceTag {
     int   matrix        = YUVMAT_BT709;          // YuvMatrixId
@@ -42,6 +50,9 @@ struct SourceColor {
     // HDR（trc が HDR_TRC_NONE なら SDR）
     int   trc           = HDR_TRC_NONE;
     bool  dovi          = false;                 // Dolby Vision の専用の色形式として読む（cuda_kernels/dovi_color.h。行列・原色の印は使わない）
+    int   log           = LOG_CURVE_NONE;        // LogCurve。Log として読む（log_color.h）。LUT なしなら、読んだ後は PQ・BT.2020 の素材と同じ
+    int   logGamut      = 0;                     //   LogGamut
+    int   logOut        = LOG_OUT_LINEAR;        //   LogOut
     int   hdrPrim       = HDR_PRIM_BT2020;       // HdrPrim。読み込むときに BT.2020 へ直す
     float peakNit       = kHdrDefaultPeakNit;    // 最大の明るさ。PQ でなければ常に 1000
     hdrlight::Light light;                       // HDR のまま書き出すときに引き継ぐ（PQ だけ）
@@ -54,9 +65,26 @@ struct SourceColor {
 
     // 印が HDR でないものを PQ / HLG として読むときは、印そのものが当てにならないので、行列は BT.2020、原色は（選んでいなければ）P3 と書いてなければ BT.2020 とみなす。
     // 行列の印が無くて BT.2020 の範囲を選んだときも、行列は BT.2020 とみなす（範囲だけ BT.2020 の動画は普通無い）
-    static SourceColor resolve(const SourceTag& t, int kind, int prim)
+    //   log: kind が SOURCE_LOG のときだけ使う
+    static SourceColor resolve(const SourceTag& t, int kind, int prim, const LogChoice& log = {})
     {
         SourceColor c;
+        if (kind == SOURCE_LOG) {   // 行列とレンジは素材の印のまま（カメラは普通 BT.709 と書く）
+            const LogFormat& f = kLogFormats[log.format >= 0 && log.format < kLogFormatCount ? log.format : 0];
+            const bool sdr = log.out == LOG_OUT_LUT_SDR;
+            c.log = f.curve;
+            c.logGamut = f.gamut;
+            c.logOut = log.out;
+            c.matrix = t.matrix;
+            c.matrixGuessed = t.matrixGuessed;
+            c.fullRange = t.fullRange;
+            c.trc = sdr ? HDR_TRC_NONE : log.out == LOG_OUT_LUT_HLG ? HDR_TRC_HLG : HDR_TRC_PQ;
+            c.primaries = sdr ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
+            c.sdrPrim = sdr ? HDR_PRIM_BT709 : HDR_PRIM_BT2020;
+            if (log.out == LOG_OUT_LINEAR)
+                c.peakNit = fminf(fmaxf(kLogPeakNit * powf(log.gain, 1.2f), kHdrWhiteNit), kHdrPqMaxNit);
+            return c;
+        }
         if (t.dvReadable && (kind == SOURCE_AUTO || kind == SOURCE_PQ)) {   // 読んだ後は BT.2020 のリニア。書き出しなどは PQ・BT.2020 の素材と同じ
             c.dovi = true;
             c.trc = HDR_TRC_PQ;

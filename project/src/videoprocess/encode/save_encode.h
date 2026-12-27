@@ -139,6 +139,8 @@ public:
     bool out10 = false;
     // HDR のまま（BT.2020 の PQ / HLG）書き出すか（encode_keep_hdr）。true なら encode の srcTex は RGBA16F。コンストラクタで決まる
     bool hdrOut = false;
+    // hdrOut のうち、元の Log に戻して書き出す（encode_keep_log）
+    bool logOut = false;
 
     // 途中の失敗（ディスクの空き不足・書き込みエラー・エンコーダのエラー・転送の失敗）。どのスレッドからでも立つ。
     //   呼び出し側は encode の後に failed() を見て、立っていたら close() → delete して failMessage() を画面に出す

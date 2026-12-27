@@ -5,6 +5,7 @@
 //                                   : エンコード入力の NV12（8bit 出力）/ P010（10bit 出力。HEVC Main10 / AV1 10bit）へ。
 //                                     行ごと（encode_rows.cuh）、タイル分割共通。圧縮転送のタイルは詰めた並びへ直接書く
 //   encode_rows_rgba16f_to_p010_kernel : HDR 素材の入力（RGBA16F）→ BT.2020 の PQ / HLG の P010（HDR のまま書き出すとき）
+//   encode_rows_rgba16f_to_log_p010_kernel : Log 素材の入力（RGBA16F）→ 元の Log・原色の P010（Log のまま書き出すとき）
 //   rgba16_to_rgba8_tex_kernel      : 画像保存用の RGBA8 へ（JPEG / BMP、8bit を選んだ PNG / TIFF）
 //
 //   8bit に落とす 2 本（NV12 / RGBA8）は dither != 0 のとき、四捨五入の前に ±0.5 段階のノイズを足す
@@ -22,6 +23,7 @@
 #include "tiles_10bit.h"   // NV12Tiles
 #include "encode_rows.cuh"
 #include "hdr_color.h"     // hdrFromLinear
+#include "log_color.h"     // logFromLinear
 #include "split_image.h"   // SplitTex（全解像度の画像。1 辺 16384 を超えると面に分かれる）
 
 // テクスチャから 1 画素読み、0..255 の float にする（unnormalized / point sampling）
@@ -119,6 +121,27 @@ struct ConvRgba16fToP010 {
         v = round10(512.0f + 896.0f * (a.x - ya) / 1.4746f);   // Cr
     }
 };
+// Log: リニア → Log の信号にしてから、素材と同じ行列の limited の YUV へ
+struct ConvRgba16fToLogP010 {
+    using T = uint16_t;
+    static constexpr int BITS = 10, SHIFT = 6;
+    SplitTex in;
+    LogEncodeArgs e;
+    __device__ float3 fetch(int x, int fy) const
+    {
+        const float4 p = splitFetch<float4>(in, x, fy);
+        const HdrRgb s = logFromLinear({ p.x, p.y, p.z }, e);
+        return make_float3(s.r, s.g, s.b);
+    }
+    __device__ float lumaOf(float3 c) const { return e.kr * c.x + (1.0f - e.kr - e.kb) * c.y + e.kb * c.z; }
+    __device__ int luma(float3 c, int, int) const { return round10(64.0f + 876.0f * lumaOf(c)); }
+    __device__ void chroma(float3 a, int, int, int& u, int& v) const
+    {
+        const float ya = lumaOf(a);
+        u = round10(512.0f + 896.0f * (a.z - ya) / (2.0f - 2.0f * e.kb));
+        v = round10(512.0f + 896.0f * (a.x - ya) / (2.0f - 2.0f * e.kr));
+    }
+};
 }
 
 extern "C"
@@ -140,6 +163,13 @@ __global__ void encode_rows_rgba16f_to_p010_kernel(
     SplitTex In, NV12Tiles t, int srcW, int srcH, int trc)
 {
     encode_rows::convert(t, srcW, srcH, ConvRgba16fToP010{ In, trc });
+}
+
+extern "C"
+__global__ void encode_rows_rgba16f_to_log_p010_kernel(
+    SplitTex In, NV12Tiles t, int srcW, int srcH, LogEncodeArgs e)
+{
+    encode_rows::convert(t, srcW, srcH, ConvRgba16fToLogP010{ In, e });
 }
 
 // RGBA16 → RGBA8（画像保存用。上下はそのまま。保存側で反転する）

@@ -46,7 +46,30 @@ def hlg_enc(nit):                             # 画面の明るさ（nit、BT.20
     return np.where(s <= 1 / 12, np.sqrt(3 * s), 0.17883277 * np.log(np.maximum(12 * s - 0.28466892, 1e-9)) + 0.55991073)
 
 
+# S-Log3 / S-Gamut3.Cine（log_color.h と同じ）。信号 1.0 = 10bit の 940
+CINE2020 = np.array([[0.960046, 0.119533, -0.079579], [-0.052239, 1.264306, -0.212066], [-0.028840, -0.059521, 1.088362]])
+LUMA = np.array([0.2627, 0.6780, 0.0593])
+
+
+def slog3_dec(v):                             # 信号 → 反射率（1.0 = 100%）
+    c = 64 + 876 * np.asarray(v, float)
+    return np.where(c >= 171.2102946929, 10 ** ((c - 420) / 261.5) * 0.19 - 0.01, (c - 95) * 0.01125 / 76.2102946929)
+
+
+def slog3_enc(nit):                           # 画面の明るさ（nit、BT.2020）→ 信号
+    d = np.asarray(nit, float) / WHITE
+    s = np.linalg.inv(CINE2020) @ (d * max(float(d @ LUMA), 1e-6) ** (-0.2 / 1.2))
+    c = np.where(s >= 0.01125, 420 + 261.5 * np.log10(np.maximum(s + 0.01, 1e-9) / 0.19), s * 76.2102946929 / 0.01125 + 95)
+    return (np.clip(c, 4, 1019) - 64) / 876       # 書ける値に収める（S-Gamut3.Cine の外の色は少し変わる）
+
+
+def slog3_linear(sig):                        # 信号（…×3）→ リニア（1.0 = 203 nit）
+    s = slog3_dec(sig) @ CINE2020.T
+    return s * np.maximum(s @ LUMA, 1e-5)[..., None] ** 0.2
+
+
 def to_linear(sig, trc):                      # 信号 → リニア（1.0 = 203 nit）
+    if trc == 'slog3': return slog3_linear(np.asarray(sig, float))
     if trc == 'hlg':
         e = np.clip(sig, 0, 1)
         s = np.where(e <= 0.5, e * e / 3, (np.exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12)
@@ -107,7 +130,8 @@ def planes(sig, mat, bits, sub):              # 画像全体 → 動画の 1 コ
     return b''.join(p.astype(dt).tobytes() for p in (y, down(u), down(v)))
 
 
-TAGS = {'pq': ('bt2020', 'smpte2084', 'bt2020nc'), 'hlg': ('bt2020', 'arib-std-b67', 'bt2020nc'), 'sdr': ('bt709', 'bt709', 'bt709')}
+TAGS = {'pq': ('bt2020', 'smpte2084', 'bt2020nc'), 'hlg': ('bt2020', 'arib-std-b67', 'bt2020nc'), 'sdr': ('bt709', 'bt709', 'bt709'),
+        'slog3': ('bt709', 'bt709', 'bt709')}   # カメラは、Log であることをファイルに書かない
 
 
 def setparams(trc):
@@ -345,7 +369,7 @@ WIDE = [('P3 R 203', (203, 0, 0), 'p3'), ('P3 G 203', (0, 203, 0), 'p3'), ('2020
 
 def chart(name, trc, peak, bits=10, sub='420', w=3840, h=2160, title=''):
     """色見本。戻り値 = (1 コマのバイト列, 期待値の一覧)"""
-    mat = '709' if trc == 'sdr' else '2020'
+    mat = '709' if trc in ('sdr', 'slog3') else '2020'
     if trc == 'sdr':
         cells = [(f'{p}%', np.full(3, p / 100)) for p in (0, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100)]
         cells += [(n, np.array(c, float)) for n, c in (('R', (1, 0, 0)), ('G', (0, 1, 0)), ('B', (0, 0, 1)), ('C', (0, 1, 1)), ('M', (1, 0, 1)), ('Y', (1, 1, 0)), ('skin', (.8, .6, .5)))]
@@ -355,7 +379,7 @@ def chart(name, trc, peak, bits=10, sub='420', w=3840, h=2160, title=''):
     else:
         cells = [(f'{n} nit', np.full(3, float(n))) for n in GRAY] + [(n, TO2020 @ np.array(c, float)) for n, c in C709]
         cells += [(n, {'p3': P3TO2020, '709': TO2020}.get(k, np.eye(3)) @ np.array(c, float)) for n, c, k in WIDE]
-        enc = (lambda v: hlg_enc(np.maximum(v, 0)[None])[0]) if trc == 'hlg' else (lambda v: pq_enc(np.maximum(v, 0) / PQMAX))
+        enc = slog3_enc if trc == 'slog3' else (lambda v: hlg_enc(np.maximum(v, 0)[None])[0]) if trc == 'hlg' else (lambda v: pq_enc(np.maximum(v, 0) / PQMAX))
         dark, light = np.full(3, 2.0), np.full(3, 100.0)
         if trc == 'hlg': cells = [c for c in cells if c[1].max() <= 1000.01]      # HLG の画面の最大は 1000 nit
     sig = np.empty((h, w, 3), np.float32)
@@ -375,7 +399,7 @@ def chart(name, trc, peak, bits=10, sub='420', w=3840, h=2160, title=''):
         dr.text((x, y + ph + 12 * k), label, font=font(int(48 * k)), fill=255)
         yuv = [int(c) for c in rgb_to_codes(np.asarray(s, float), mat, bits)]
         back = codes_to_rgb(yuv, mat, bits)
-        exp = np.clip(back, 0, 1) if trc == 'sdr' else expected_sdr(np.clip(back, 0, 1), trc, peak)
+        exp = np.clip(back, 0, 1) if trc == 'sdr' else expected_sdr(back if trc == 'slog3' else np.clip(back, 0, 1), trc, peak)
         m = int(40 * k)                       # 縁は圧縮のにじみがあるので見ない
         patches.append(dict(label=label, rect=[x + m, y + m, pw - 2*m, ph - 2*m], yuv=yuv, sdr=[round(float(e) * 255, 2) for e in exp]))
     a = np.asarray(text, np.float32)[..., None] / 255
@@ -393,6 +417,30 @@ def chart_video(name, trc, peak, box=None, sei=None, bits=10, sub='420', w=3840,
         with open(os.path.join(OUT, name + '.json'), 'w', encoding='utf-8') as f:
             json.dump(info, f, ensure_ascii=False, indent=1)
     return make
+
+
+def slog3_luts():
+    """アプリの標準の変換と同じ結果になる LUT。使うと、LUT なしの「SDR で表示」（PQ のものは「そのまま」）とほぼ同じ絵になる"""
+    def table(n, full, out):
+        t = np.linspace(0, 1, n)
+        b, g, r = np.meshgrid(t, t, t, indexing='ij')                       # R が一番速く変わる
+        sig = np.stack([r, g, b], -1).reshape(-1, 3)
+        if full: sig = (sig * 1023 - 64) / 876
+        c = slog3_linear(sig)
+        if out == 'pq':
+            v = pq_enc(np.maximum(c, 0) * (WHITE / PQMAX))
+        else:
+            grid = np.linspace(0, 1, 4096)                                  # 圧縮の曲線は表引き（PQ の目盛り）
+            curve = np.array([compress(float(pq_dec(e)) * PQMAX / WHITE, 4000 / WHITE) for e in grid])
+            m = np.maximum(c.max(-1), 1e-6)
+            v = np.clip((c * (np.interp(pq_enc(m * (WHITE / PQMAX)), grid, curve) / m)[:, None]) @ TO709.T, 0, 1)
+            v = np.where(v <= 0.0031308, 12.92 * v, 1.055 * v ** (1 / 2.4) - 0.055)
+        return (64 + 876 * v) / 1023 if full else v
+    for name, full, out in (('slog3_to_709_video', False, 'sdr'), ('slog3_to_709_full', True, 'sdr'), ('slog3_to_pq_video', False, 'pq')):
+        n = 65
+        with open(os.path.join(OUT, name + '.cube'), 'w', encoding='ascii', newline='\n') as f:
+            f.write(f'TITLE "{name}"\nLUT_3D_SIZE {n}\n')
+            f.writelines('%.6f %.6f %.6f\n' % tuple(v) for v in table(n, full, out))
 
 
 def ramp():
@@ -483,6 +531,10 @@ ITEMS = [
     ('pq_chart_8bit',   'PQ の 8bit。pq_chart_1000 とほぼ同じ絵になること', chart_video('pq_chart_8bit', 'pq', 1000, box=1000, bits=8, title='PQ  8bit')),
     ('pq_chart_422_12bit', '4:2:2 12bit（タイルと別の変換を通る）',      chart_video('pq_chart_422_12bit', 'pq', 1000, box=1000, bits=12, sub='422', title='PQ  4:2:2 12bit')),
     ('pq_chart_8k_tiles2x2', '8K をタイル 2×2 で。継ぎ目が出ないこと',    chart_video('pq_chart_8k_tiles2x2', 'pq', 1000, box=1000, w=7680, h=4320, tiles=2, title='PQ  2x2 tiles', frames=24)),
+    ('slog3_chart',     'S-Log3 / S-Gamut3.Cine 10bit。「素材の種類」を Log にすると、pq_chart_4000 とほぼ同じ絵になること', chart_video('slog3_chart', 'slog3', 4000, title='S-Log3 / S-Gamut3.Cine  10bit')),
+    ('slog3_chart_8bit', '同 8bit（一部のカメラ）',                     chart_video('slog3_chart_8bit', 'slog3', 4000, bits=8, title='S-Log3 / S-Gamut3.Cine  8bit')),
+    ('slog3_chart_422', '同 4:2:2 10bit（CPU デコードなど、別の変換を通る）', chart_video('slog3_chart_422', 'slog3', 4000, sub='422', title='S-Log3 / S-Gamut3.Cine  4:2:2 10bit')),
+    ('slog3_to_709_video.cube', 'S-Log3 用の LUT（slog3_to_709_full・slog3_to_pq_video も一緒に作る）', slog3_luts),
     ('sdr_chart_10bit', 'SDR 10bit。今までと同じ値で出ること',           chart_video('sdr_chart_10bit', 'sdr', 0, title='SDR BT.709 10bit')),
     ('sdr_chart_8bit',  'SDR 8bit。今までと同じ値で出ること',            chart_video('sdr_chart_8bit', 'sdr', 0, bits=8, title='SDR BT.709 8bit')),
     ('dv5_chart',       'Dolby Vision プロファイル 5 で、コマごとの補正（RPU）が無いもの。pq_chart_1000 とほぼ同じ絵になること', dv5_video('dv5_chart')),
@@ -511,7 +563,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     failed = []
     for n, note, make in items:
-        path = os.path.join(OUT, n + '.mp4')
+        path = os.path.join(OUT, n if n.endswith('.cube') else n + '.mp4')
         if os.path.exists(path) and not a.force:
             print(f'  あるので飛ばす: {n}'); continue
         t = time.time()

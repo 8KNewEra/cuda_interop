@@ -71,6 +71,7 @@ SOURCES += \
     $$PWD/src/imageprocess/cuda_imageprocess.cpp \
     $$PWD/src/imageprocess/procparams.cpp \
     $$PWD/src/imageprocess/cuda_imageprocess_filters.cpp \
+    $$PWD/src/imageprocess/cube_lut.cpp \
     $$PWD/src/imageprocess/framestore.cpp \
     $$PWD/src/imageprocess/d3d11planes.cpp \
     $$PWD/src/main/fps_thread.cpp \
@@ -146,6 +147,7 @@ HEADERS += \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \
     $$PWD/src/imageprocess/procparams.h \
+    $$PWD/src/imageprocess/cube_lut.h \
     $$PWD/src/imageprocess/framestore.h \
     $$PWD/src/imageprocess/d3d11planes.h \
     $$PWD/src/main/__global__.h \
@@ -245,6 +247,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       display_view.cu    : 表示用の縮小（面積平均）と表示ツール（比較・チャンネル・ゼブラ・タイル境界）。
 #                            全解像度 → 表示の大きさの組のテクスチャ（RGBA16F）。引数の構造体は display_view.h
 #       hdr_color.h        : HDR 素材（PQ / HLG）の色の計算（リニア化・SDR への圧縮。カーネルとホストで共用。docs/PLAN_HDR.md）
+#       log_color.h        : Log 素材（S-Log3 など）の色の計算と .cube の表の引き方（カーネルとホストで共用。docs/PLAN_HDR.md 8）
 #       half4.cuh          : RGBA16F の 1 画素の詰め方・開き方（HDR の全解像度の画像・表示の組）
 #       dovi_color.h       : Dolby Vision プロファイル 5 の色の計算（コマごとの補正 → BT.2020 のリニア。カーネルとホストで共用）
 #       proc_color.cuh     : SDR 素材の補正の 1 画素の式（proc_filters と、変換しながら補正する decode_* で共用）

@@ -14,6 +14,7 @@
 #include "split_image.h"
 #include "plane_layout.h"
 #include "hdr_color.h"
+#include "log_color.h"
 #include "half4.cuh"
 
 extern "C"
@@ -47,6 +48,20 @@ __global__ void cpu_to_rgba16f_kernel(SplitSurf out, PlanePtrs src, PlaneLayout 
     const float k = 1.0f / 65535.0f;
     const HdrRgb v = hdrToLinear(p.r * k, p.g * k, p.b * k, hs);
     out.write(half4(v.r, v.g, v.b), x, y);
+}
+
+// Log 素材（log_color.h）。100% を超える信号も使うので、0..1 に切らずに読む。LUT の結果が SDR なら RGBA16、ほかは RGBA16F へ
+extern "C"
+__global__ void cpu_log_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, LogArgs a)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height) return;
+    HdrRgb v;
+    pl_signal(src, L, x, y, c, v.r, v.g, v.b);
+    v = logConvert(v, a);
+    if (a.out == LOG_OUT_LUT_SDR) out.write(make_ushort4(pl_to_u16(v.r), pl_to_u16(v.g), pl_to_u16(v.b), 65535), x, y);
+    else                          out.write(half4(v.r, v.g, v.b), x, y);
 }
 
 // src の A を dst の A へ（透明のまま保存するとき。処理パスは A を持ち越さないので、処理後に入力の A を戻す）

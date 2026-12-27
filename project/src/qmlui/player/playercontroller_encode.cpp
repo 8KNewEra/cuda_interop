@@ -31,6 +31,7 @@ void PlayerController::openEncodeSettings()
 
     encoder_->setSourceHighBit(engine_->highBitDepth());   // 10bit 経路なら 10bit 出力を選べる
     encoder_->setSourceHdr(engine_->hdrSource() ? VideoInfo.color.trc : 0);   // HDR 素材なら HDR のまま書き出せる
+    encoder_->setSourceLog(engine_->logSource() && VideoInfo.color.logOut == LOG_OUT_LINEAR ? QString::fromLatin1(logFormatInfo().name) : QString());
     // 書き出すコマ数は範囲の両端を含む（開始〜終了）。以前は 1 少なく、完了時に「599 / 599」と出ていた（実際は 600）
     encoder_->prepare(VideoInfo.end_range_framesNo - VideoInfo.start_range_framesNo + 1);
     emit encodeSettingsOpened();

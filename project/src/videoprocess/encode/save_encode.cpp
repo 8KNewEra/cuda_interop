@@ -36,7 +36,8 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
     srcRgba16 = srcRgba16_;
     out10     = encode_out_10bit(encodeSettings, srcRgba16, srcHdr);
     hdrOut    = encode_keep_hdr(encodeSettings, srcHdr);
-    qDebug() << "[save_encode] 入力" << (hdrOut ? "RGBA16F（HDR のまま）" : srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
+    logOut    = encode_keep_log(encodeSettings, srcHdr, VideoInfo.color.log && VideoInfo.color.logOut == LOG_OUT_LINEAR);
+    qDebug() << "[save_encode] 入力" << (logOut ? "RGBA16F（Log に戻す）" : hdrOut ? "RGBA16F（HDR のまま）" : srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
              << " 出力" << (out10 ? "10bit（P010）" : "8bit（NV12）");
 
     // ★ 画像処理インスタンスの生成
@@ -523,6 +524,18 @@ void save_encode::release_all(bool finalize)
 //   HDR のまま: BT.2020（非定輝度）limited、伝達特性は素材と同じ PQ / HLG（encode_rows_rgba16f_to_p010_kernel の出力）
 //   SDR       : BT.709 limited（encode_8bit.cu / encode_10bit.cu の出力）。原色は、SDR 素材なら画素の値を変えていないので素材の印のまま（色の範囲を選んでいれば、その印）
 // ==============================================================
+//   Log のまま : 素材と同じ行列（BT.2020 か BT.709）の limited、曲線と原色も素材と同じ（encode_rows_rgba16f_to_log_p010_kernel の出力）
+static LogEncodeArgs logEncodeArgs(const SourceColor& c)
+{
+    LogEncodeArgs e = {};
+    e.curve = c.log;
+    logGamutMatrix(c.logGamut, true, e.fromBt2020);
+    const bool wide = c.matrix == YUVMAT_BT2020;
+    e.kr = wide ? 0.2627f : 0.2126f;
+    e.kb = wide ? 0.0593f : 0.0722f;
+    return e;
+}
+
 void save_encode::set_color_tags(AVCodecContext* c) const
 {
     c->color_range = AVCOL_RANGE_MPEG;
@@ -533,6 +546,13 @@ void save_encode::set_color_tags(AVCodecContext* c) const
         const auto pri = static_cast<AVColorPrimaries>(VideoInfo.color.primaries);
         if (VideoInfo.color.trc == HDR_TRC_NONE && pri != AVCOL_PRI_UNSPECIFIED && pri != AVCOL_PRI_RESERVED && av_color_primaries_name(pri))
             c->color_primaries = pri;
+        return;
+    }
+    if (logOut) {   // カメラのファイルと同じく、Log であることは書かない（決まった番号が無い）。行列は logEncodeArgs と同じもの
+        c->colorspace      = VideoInfo.color.matrix == YUVMAT_BT2020 ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709;
+        const auto pri = static_cast<AVColorPrimaries>(VideoInfo.tag.primaries);
+        c->color_primaries = pri != AVCOL_PRI_RESERVED && av_color_primaries_name(pri) ? pri : AVCOL_PRI_UNSPECIFIED;
+        c->color_trc       = AVCOL_TRC_UNSPECIFIED;
         return;
     }
     c->colorspace      = AVCOL_SPC_BT2020_NCL;
@@ -845,7 +865,9 @@ void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, c
     {
         const NV12Tiles t = encodeRowsTiles(slot);
         bool ok;
-        if (hdrOut)
+        if (logOut)
+            ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_log_p010(srcTex, t, texW_, texH_, logEncodeArgs(VideoInfo.color), st);
+        else if (hdrOut)
             ok = CUDA_IMG_Proc->encode_rows_rgba16f_to_p010(srcTex, t, texW_, texH_, VideoInfo.color.trc, st);
         else if (!srcRgba16)
             ok = CUDA_IMG_Proc->encode_rows_rgba8_to_nv12(srcTex, t, texW_, texH_, st);

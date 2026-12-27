@@ -53,20 +53,87 @@ ColumnLayout {
         lineHeight: 1.2
     }
 
+    readonly property bool log: player.sourceKind === 4 && player.sourceCanBeHdr   // Log として読んでいる
+
     // ---- 素材の読み方 ----
     Warn { visible: player.dolbyOnly > 0; text: "Dolby Vision " + player.dolbyOnly + " は未対応のため、正しい色で表示できません" }
     Choice {
         title: "素材の種類"
         status: player.sourceTag === "" ? "" : player.sourceCanBeHdr ? "ファイルの記載: " + player.sourceTag : "SDR のみ"
         warn: player.sourceKind !== 0
-        tip: "伝達特性（SDR / PQ / HLG）の指定\n保存・エンコードにも適用。ファイルごとに自動へリセット"
+        tip: "伝達特性（SDR / PQ / HLG / Log）の指定\n保存・エンコードにも適用。ファイルごとに自動へリセット"
         pickable: player.sourceCanBeHdr
         options: [{ text: "自動", value: 0, tip: "ファイルのメタデータに従う" }, { text: "SDR", value: 1, tip: "SDR として再生" },
-                  { text: "PQ", value: 2, tip: "PQ（HDR10）として再生" }, { text: "HLG", value: 3, tip: "HLG として再生" }]
+                  { text: "PQ", value: 2, tip: "PQ（HDR10）として再生" }, { text: "HLG", value: 3, tip: "HLG として再生" },
+                  { text: "Log", value: 4, tip: "カメラの Log 素材として再生" }]
         value: player.sourceKind
         onPicked: (v) => player.sourceKind = v
     }
+    ColumnLayout {
+        visible: root.log
+        Layout.fillWidth: true
+        spacing: 5
+        Text { text: "Log の形式"; color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+        Select {
+            Layout.fillWidth: true
+            implicitHeight: 30
+            options: player.logFormats
+            value: player.logFormat
+            onPicked: (v) => player.logFormat = v
+        }
+    }
+    MiniSlider {
+        visible: root.log
+        Layout.fillWidth: true
+        labelWidth: 40
+        fieldWidth: 78
+        label: "露出"
+        unit: "段"
+        decimals: 1
+        from: -40; to: 40; defaultValue: 0
+        value: player.logStops10
+        onMoved: (v) => player.logStops10 = v
+        tip: "撮影時の露出の補正。ダブルクリックで 0"
+    }
+    RowLayout {
+        visible: root.log
+        Layout.fillWidth: true
+        spacing: 8
+        Choice {
+            title: "LUT"
+            status: player.logLutName
+            tip: "カメラの Log 用の 3D LUT（.cube）"
+            options: [{ text: "オフ", value: false, tip: "LUT を使わず、標準の変換で表示" }, { text: "オン", value: true, tip: "LUT で変換" }]
+            value: player.logLut
+            onPicked: (v) => player.logLut = v
+        }
+        ChipButton { Layout.alignment: Qt.AlignBottom; implicitHeight: 30; text: "開く…"; onClicked: player.pickLogLut() }
+    }
     Choice {
+        visible: root.log && player.logLut
+        title: "LUT の出力"
+        tip: "LUT が出力する信号の種類"
+        options: [{ text: "SDR", value: 1, tip: "Rec.709 向けの LUT" }, { text: "PQ", value: 2, tip: "Rec.2100 PQ 向けの LUT" },
+                  { text: "HLG", value: 3, tip: "Rec.2100 HLG 向けの LUT" }]
+        value: player.logLutOut
+        onPicked: (v) => player.logLutOut = v
+    }
+    Choice {
+        visible: root.log && player.logLut
+        title: "LUT のレンジ"
+        tip: "LUT の入出力 0〜1 に対応する 10bit の範囲\n黒が浮く・つぶれるときに切り替え"
+        options: [{ text: "ビデオ", value: false, tip: "64〜940（一般的な LUT）" }, { text: "フル", value: true, tip: "0〜1023" }]
+        value: player.logLutFull
+        onPicked: (v) => player.logLutFull = v
+    }
+    RowLayout {
+        visible: root.log
+        Layout.fillWidth: true
+        Text { Layout.fillWidth: true; text: "次のファイルにも使う"; color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+        ToggleSwitch { checked: player.logKeep; onToggled: player.logKeep = checked }
+    }
+    Choice {
+        visible: !root.log
         title: "色域"
         status: player.sourcePrimTag !== "" ? "ファイルの記載: " + (player.sourcePrimTag === "記載なし" ? "なし" : player.sourcePrimTag) : ""
         warn: player.sourcePrim !== 0

@@ -33,6 +33,14 @@ void logfile_control::load_inifile()
     g_AppSettings.gamut_soft = settings.value("Info/gamut_soft", g_AppSettings.gamut_soft).toBool();
     if (g_AppSettings.screen_gamma10 != 22 && g_AppSettings.screen_gamma10 != 24) g_AppSettings.screen_gamma10 = 0;
     g_AppSettings.hdr_peak_down10 = std::clamp(settings.value("Info/hdr_peak_down10", g_AppSettings.hdr_peak_down10).toInt(), 1, 50);
+    {   // Log 素材（LUT は、Log として読むときに開く）
+        const QString key = settings.value("Info/log_format").toString();
+        for (int i = 0; i < kLogFormatCount; i++) if (key == QLatin1String(kLogFormats[i].key)) g_AppSettings.log_format = i;
+        g_AppSettings.log_lut = settings.value("Info/log_lut", g_AppSettings.log_lut).toBool();
+        g_AppSettings.log_lut_path = settings.value("Info/log_lut_path", g_AppSettings.log_lut_path).toString();
+        g_AppSettings.log_lut_out = std::clamp(settings.value("Info/log_lut_out", g_AppSettings.log_lut_out).toInt(), int(LOG_OUT_LUT_SDR), int(LOG_OUT_LUT_HLG));
+        g_AppSettings.log_lut_full = settings.value("Info/log_lut_full", g_AppSettings.log_lut_full).toBool();
+    }
     g_AppSettings.decode_xfer_codec = settings.value("Decode/xfer_codec", g_AppSettings.decode_xfer_codec).toString();
     g_AppSettings.decode_xfer_delta = settings.value("Decode/xfer_delta", g_AppSettings.decode_xfer_delta).toBool();
     g_AppSettings.seq_fps = settings.value("Decode/seq_fps", g_AppSettings.seq_fps).toString();
@@ -202,6 +210,11 @@ void logfile_control::save_inifile(){
     settings.setValue("Info/screen_gamma10", g_AppSettings.screen_gamma10);
     settings.setValue("Info/hdr_curve", g_AppSettings.hdr_curve);
     settings.setValue("Info/gamut_soft", g_AppSettings.gamut_soft);
+    settings.setValue("Info/log_format", kLogFormats[std::clamp(g_AppSettings.log_format, 0, kLogFormatCount - 1)].key);
+    settings.setValue("Info/log_lut", g_AppSettings.log_lut);
+    settings.setValue("Info/log_lut_path", g_AppSettings.log_lut_path);
+    settings.setValue("Info/log_lut_out", g_AppSettings.log_lut_out);
+    settings.setValue("Info/log_lut_full", g_AppSettings.log_lut_full);
     settings.setValue("Decode/xfer_codec", g_AppSettings.decode_xfer_codec);
     settings.setValue("Decode/xfer_delta", g_AppSettings.decode_xfer_delta);
     settings.setValue("Decode/seq_fps", g_AppSettings.seq_fps);

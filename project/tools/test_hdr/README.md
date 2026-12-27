@@ -45,6 +45,11 @@ HDR のままの書き出しを確かめるとき:
 | `dv81_chart` / `dv84_chart` | 互換のある Dolby Vision（8.1 = HDR10、8.4 = HLG）。知らせが**出ない**こと。値は `pq_chart_1000` / `hlg_chart` と同じ |
 | `hlg_chart_sei147` | 放送の HLG。映像の印は SDR（BT.2020）で、SEI 147 にだけ HLG と書いてある。`hlg_chart` と同じ値になること |
 | `dv81_notag` | Dolby Vision 8.1 で、映像に色の印が無い（変換し直して落ちたもの）。`pq_chart_noinfo` と同じ値になること |
+| `slog3_chart` | S-Log3 / S-Gamut3.Cine の 10bit。開いただけだと眠い絵。「素材の種類」を Log にすると、`pq_chart_4000` とほぼ同じ絵になること（灰色は 0.3 / 255 以内） |
+| `slog3_chart_8bit` / `slog3_chart_422` | 同じ絵の 8bit / 4:2:2 10bit（別の変換を通る）。`slog3_chart` とほぼ同じ絵になること |
+| `slog3_to_709_video.cube` | LUT。出力 SDR・レンジ「ビデオ」で、LUT なしの「SDR で表示」とほぼ同じ絵になること（濃い色は表の粗さの分だけずれる） |
+| `slog3_to_709_full.cube` | 同じ LUT をフルの範囲で書いたもの。レンジ「フル」で同じ絵、「ビデオ」だと暗い所がつぶれる |
+| `slog3_to_pq_video.cube` | 出力 PQ・レンジ「ビデオ」で、LUT なしの HDR 表示とほぼ同じ絵になること |
 | `sdr_chart_10bit` / `sdr_chart_8bit` | SDR が今までと同じ値で出ること。動画情報に Color の行が**出ない**こと |
 | `pq_ramp` | なだらかな階調。目で見る（判定は無い） |
 | `pq_motion_1080p60` | 夜景風。光が動いても背景の明るさがちらつかないこと、白い棒がなめらかに動くこと |

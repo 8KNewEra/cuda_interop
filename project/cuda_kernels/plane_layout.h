@@ -305,4 +305,24 @@ PL_HD PlRgba16 pl_pixel_rgba16(const PlanePtrs& s, const PlaneLayout& L, int x, 
     return o;
 }
 
+// ---------------------------------------------------------------
+// 1 画素の信号（R'G'B'）を 0..1 に切らずに返す（整数の素材。Log 用）。式は pl_pixel_rgba16 と同じ。c は値のビット数で作った係数
+// ---------------------------------------------------------------
+PL_HD void pl_signal(const PlanePtrs& s, const PlaneLayout& L, int x, int y, const YuvCoef& c, float& r, float& g, float& b)
+{
+    if (L.kind == PLK_RGB) {
+        r = pl_int(s, L, 0, x, y) / (float)((1 << pl_comp(L, 0).depth) - 1);
+        g = pl_int(s, L, 1, x, y) / (float)((1 << pl_comp(L, 1).depth) - 1);
+        b = pl_int(s, L, 2, x, y) / (float)((1 << pl_comp(L, 2).depth) - 1);
+        return;
+    }
+    const bool gray = L.kind == PLK_GRAY;
+    const float Yf = (pl_int(s, L, 0, x, y) - c.yOff) / c.yDiv;
+    const float Uf = gray ? 0.0f : (pl_int(s, L, 1, x, y) - c.cOff) / c.cDiv;
+    const float Vf = gray ? 0.0f : (pl_int(s, L, 2, x, y) - c.cOff) / c.cDiv;
+    r = Yf + c.rv * Vf;
+    g = Yf - c.gu * Uf - c.gv * Vf;
+    b = Yf + c.bu * Uf;
+}
+
 #endif // PLANE_LAYOUT_H

@@ -134,6 +134,8 @@ public:
     void setSourceHighBit(bool on) { src_high_bit_ = on; }
     // HDR 素材の伝達特性（HdrTrc。0 = SDR 素材）。同じく prepare の前に
     void setSourceHdr(int trc) { src_hdr_trc_ = trc; }
+    // 元の Log に戻せる素材（LUT を使わない Log）なら、Log の名前。違えば空
+    void setSourceLog(const QString& name) { src_log_ = name; }
     void setProgress(int value);
     // 最後まで終わった
     void encodeEnded(const QString& elapsed, int framesWritten);   // framesWritten: 実際に書いたコマ数
@@ -183,12 +185,13 @@ public:
     QVariantList depthOptions() const;
     QVariant depth() const { return out10() ? 10 : 8; }
     bool out10() const { return encode_out_10bit(es(), src_high_bit_, src_hdr_trc_ != 0); }
+    bool keepLog() const { return encode_keep_log(es(), src_hdr_trc_ != 0, !src_log_.isEmpty()); }
     bool keepHdr() const { return encode_keep_hdr(es(), src_hdr_trc_ != 0); }
     QVariantList ditherOptions() const;
     QVariant dither() const { return es().dither ? "1" : "0"; }
     bool showDither() const { return src_high_bit_ && !out10(); }
     QVariantList colorModeOptions() const;
-    QVariant colorMode() const { return es().color_mode; }
+    QVariant colorMode() const { return es().color_mode == "log" && src_log_.isEmpty() ? QStringLiteral("source") : es().color_mode; }
     bool showColorMode() const { return src_hdr_trc_ != 0; }
     QVariantList xferCodecOptions() const;
     QVariantList xferDeltaOptions() const;
@@ -302,6 +305,7 @@ private:
     bool bframe_capable_ = true;    // B フレームを使える GPU（CC 7.5 以上 = Turing 以降）
     bool src_high_bit_ = false;     // 素材が 10bit 経路（10bit 出力を選べる条件の 1 つ）
     int  src_hdr_trc_ = 0;          // HDR 素材の伝達特性（HdrTrc）
+    QString src_log_;               // 元の Log に戻せる素材の Log の名前
     QString codecBeforeHdr_;        // HDR のために HEVC へ替える前のコーデック（SDR に戻ったら戻す）
     bool encoding_ = false;
     bool canceled_ = false;

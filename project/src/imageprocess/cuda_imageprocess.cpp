@@ -78,6 +78,10 @@ extern "C"{
     __global__ void decode_rows_nv12_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map);
     __global__ void nv12_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
+    __global__ void decode_rows_p010_log_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map);   // Log 素材
+    __global__ void decode_rows_nv12_log_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map);
+    __global__ void cpu_log_kernel(SplitSurf out, PlanePtrs src, PlaneLayout L, int width, int height, YuvCoef c, LogArgs a);
+    __global__ void encode_rows_rgba16f_to_log_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, LogEncodeArgs e);
     __global__ void encode_rows_rgba16f_to_p010_kernel(SplitTex In, NV12Tiles t, int srcW, int srcH, int trc);   // encode_10bit.cu
     __global__ void proc_color_rgba16f_kernel(SplitTex in, SplitSurf out, int width, int height, HdrGradeArgs a);   // proc_hdr.cu
     __global__ void calc_histogram_rgba16f_kernel(HistData10* Histdata, SplitTex texObj, int width, int height, float peak, const float* scenePeak, int gradeOn, HdrGradeArgs grade, HdrLook look);   // histogram_10bit.cu
@@ -109,6 +113,7 @@ CUDA_ImageProcess::~CUDA_ImageProcess(){
     if (peakBins_)  cudaFree(peakBins_);
     if (peakState_) cudaFree(peakState_);
     if (peakHost_)  cudaFreeHost(peakHost_);
+    if (logLut_)    cudaFree(logLut_);
     proc_release();        // 処理パスのバッファ（cudaFree は GPU の仕事が終わるのを待ってから放す）
     qDebug() << "CUDA_ImageProces: Destructor called";
 }
@@ -180,6 +185,55 @@ bool CUDA_ImageProcess::decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Til
     DoviParams p = params;
     void* args[] = { &out, &t, &outW, &outH, &p, &m };
     return launch_decode_rows((const void*)decode_rows_p010_dovi_to_rgba16f_kernel, "decode_rows_p010_dovi_to_rgba16f_kernel", args, t, stream);
+}
+
+// ---- Log 素材（log_color.h）----
+bool CUDA_ImageProcess::decode_tiles_log(SplitSurf out, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
+                                         const LogArgs& a, const HdrPeakMap& map, cudaStream_t stream)
+{
+    P010Tiles t = tiles;
+    YuvCoef cc = c;
+    LogArgs aa = a;
+    HdrPeakMap m = map;
+    void* args[] = { &out, &t, &outW, &outH, &cc, &aa, &m };
+    const void* k = nv12 ? (const void*)decode_rows_nv12_log_kernel : (const void*)decode_rows_p010_log_kernel;
+    return launch_decode_rows(k, nv12 ? "decode_rows_nv12_log_kernel" : "decode_rows_p010_log_kernel", args, t, stream);
+}
+
+bool CUDA_ImageProcess::cpu_frame_log(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L, int width, int height,
+                                      const YuvCoef& c, const LogArgs& a, cudaStream_t stream)
+{
+    PlanePtrs   ss = src;
+    PlaneLayout ll = L;
+    YuvCoef     cc = c;
+    LogArgs     aa = a;
+    void* args[] = { &out, &ss, &ll, &width, &height, &cc, &aa };
+    dim3 block(32, 8);
+    return launch_check(cudaLaunchKernel((const void*)cpu_log_kernel, plane_grid(width, height, block), block, args, 0, stream), "cpu_log_kernel");
+}
+
+bool CUDA_ImageProcess::log_lut_table(const CubeLut& lut, LogArgs& a, cudaStream_t stream)
+{
+    const size_t bytes = lut.px.size() * sizeof(LogLutPx);
+    if (logLutSerial_ != lut.serial) {
+        logLutSerial_ = 0;
+        if (logLutN_ != lut.size) {   // cudaFree は、前のコマのカーネルが読み終わるのを待つ
+            if (logLut_) CUDA_OK(cudaFree(logLut_));
+            logLut_ = nullptr;
+            logLutN_ = 0;
+            if (!CUDA_OK(cudaMalloc(&logLut_, bytes))) { logLut_ = nullptr; return false; }
+            logLutN_ = lut.size;
+        }
+        if (!CUDA_OK(cudaMemcpyAsync(logLut_, lut.px.data(), bytes, cudaMemcpyHostToDevice, stream))) return false;   // 写し方は proc_upload_curve と同じ
+        logLutSerial_ = lut.serial;
+    }
+    a.lut  = logLut_;
+    a.lutN = lut.size;
+    for (int i = 0; i < 3; i++) {
+        a.lutMin[i]   = lut.min[i];
+        a.lutScale[i] = float(lut.size - 1) / (lut.max[i] - lut.min[i]);
+    }
+    return true;
 }
 
 bool CUDA_ImageProcess::decode_tiles_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
@@ -383,6 +437,14 @@ bool CUDA_ImageProcess::encode_rows_rgba16f_to_p010(SplitTex in, const NV12Tiles
     NV12Tiles t = tiles;
     void* args[] = { &in, &t, &srcW, &srcH, &trc };
     return launch_encode_rows((const void*)encode_rows_rgba16f_to_p010_kernel, "encode_rows_rgba16f_to_p010_kernel", args, t, stream);
+}
+
+bool CUDA_ImageProcess::encode_rows_rgba16f_to_log_p010(SplitTex in, const NV12Tiles& tiles, int srcW, int srcH, const LogEncodeArgs& e, cudaStream_t stream)
+{
+    NV12Tiles t = tiles;
+    LogEncodeArgs ee = e;
+    void* args[] = { &in, &t, &srcW, &srcH, &ee };
+    return launch_encode_rows((const void*)encode_rows_rgba16f_to_log_p010_kernel, "encode_rows_rgba16f_to_log_p010_kernel", args, t, stream);
 }
 
 // RGBA16 の画像 → RGBA8（画像保存用）

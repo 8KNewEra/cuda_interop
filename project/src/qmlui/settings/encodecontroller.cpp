@@ -52,7 +52,7 @@ void EncodeController::loadFromSettings()
     };
     s.codec     = oneOf(s.codec, {"h264_nvenc", "hevc_nvenc", "av1_nvenc"}, "h264_nvenc");
     if (s.codec == "av1_nvenc" && !primaryAv1()) s.codec = "hevc_nvenc";
-    s.color_mode = oneOf(s.color_mode, {"source", "sdr"}, "source");
+    s.color_mode = oneOf(s.color_mode, {"source", "sdr", "log"}, "source");
     s.split_encode_mode = oneOf(s.split_encode_mode, {"0", "1"}, "0");
     s.preset    = oneOf(s.preset, {"p1","p2","p3","p4","p5","p6","p7"}, "p1");
     s.tune      = oneOf(s.tune, {"default","hq","ll","ull","lossless"}, "default");
@@ -282,6 +282,8 @@ QVariantList EncodeController::ditherOptions() const
 // HDR 素材の書き出しの色
 QVariantList EncodeController::colorModeOptions() const
 {
+    if (!src_log_.isEmpty())
+        return { opt("HDR（PQ）", "source"), opt("SDR（BT.709）", "sdr"), opt(src_log_ + " のまま", "log") };
     return { opt(src_hdr_trc_ == HDR_TRC_HLG ? "元の動画に合わせる（HDR・HLG）" : "元の動画に合わせる（HDR・PQ）", "source"),
              opt("SDR にする（BT.709）", "sdr") };
 }
@@ -436,7 +438,8 @@ void EncodeController::setValue(const QString& key, const QVariant& value)
     } else if (key == "depth") {
         s.output_depth = (value.toInt() >= 10) ? 10 : 8;
     } else if (key == "colorMode") {
-        s.color_mode = value.toString() == "sdr" ? "sdr" : "source";
+        const QString m = value.toString();
+        s.color_mode = m == "sdr" || m == "log" ? m : QStringLiteral("source");
     } else if (key == "dither") {
         s.dither = (value.toString() != "0");
     } else if (key == "xferCodec") {
@@ -625,7 +628,7 @@ QString EncodeController::summary() const
     return QString("%1×%2 · %3fps  →  %4 · %5bit%9 · %6 タイル · %7×%8/本")
         .arg(canvasW()).arg(canvasH()).arg(VideoInfo.fps)
         .arg(s.codec).arg(out10() ? 10 : 8).arg(s.encode_tile).arg(tileW()).arg(tileH())
-        .arg(keepHdr() ? (src_hdr_trc_ == HDR_TRC_HLG ? " HDR（HLG）" : " HDR（PQ）") : "");
+        .arg(keepLog() ? " " + src_log_ : keepHdr() ? (src_hdr_trc_ == HDR_TRC_HLG ? " HDR（HLG）" : " HDR（PQ）") : "");
 }
 
 // ==============================================================

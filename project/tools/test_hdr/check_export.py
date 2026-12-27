@@ -53,7 +53,7 @@ def planes(path, info):                       # 最初のコマの Y・U・V（1
 
 
 def ask_name(path):
-    names = sorted(f[:-5] for f in os.listdir(os.path.join(HERE, 'video')) if f.endswith('.json') and not f.startswith('sdr'))
+    names = sorted(f[:-5] for f in os.listdir(os.path.join(HERE, 'video')) if f.endswith('.json') and not f.startswith(('sdr', 'slog3')))
     hit = [n for n in sorted(names, key=len, reverse=True) if n in os.path.basename(path)]
     if hit: return hit[0]
     print(f'\n{os.path.basename(path)} の元の素材は？')

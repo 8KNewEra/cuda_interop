@@ -9,6 +9,10 @@
 #include "src/qmlui/settings/tonecurve.h"
 #include "src/imageprocess/procparams.h"   // hdrGradeScale
 
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -188,11 +192,13 @@ void PlayerController::setGamutSoft(bool on)
     emit hdrChanged();
 }
 
-// 素材の種類: 変換のカーネルが毎コマ見る値を作り直すだけなので、開き直さない
+// 素材の種類（Log は下）: 変換のカーネルが毎コマ見る値を作り直すだけなので、開き直さない
 void PlayerController::setSourceKind(int kind)
 {
-    kind = std::clamp(kind, int(SOURCE_AUTO), int(SOURCE_HLG));
-    if (g_AppSettings.source_kind == kind || !sourceReady() || !controls_enabled_ || encoding()) return;
+    kind = std::clamp(kind, int(SOURCE_AUTO), int(SOURCE_LOG));
+    if (g_AppSettings.source_kind == kind || !canChangeSource()) return;
+    if (kind == SOURCE_LOG && g_AppSettings.log_lut && !engine_->hasLogLut() && !loadLogLut(g_AppSettings.log_lut_path))
+        g_AppSettings.log_lut = false;   // 前に使った LUT が無くなっている（理由は loadLogLut が出す）
     g_AppSettings.source_kind = kind;
     applySource();
 }
@@ -200,9 +206,118 @@ void PlayerController::setSourceKind(int kind)
 void PlayerController::setSourcePrim(int prim)
 {
     prim = std::clamp(prim, int(SOURCE_PRIM_AUTO), int(SOURCE_PRIM_2020));
-    if (g_AppSettings.source_prim == prim || !sourceReady() || !controls_enabled_ || encoding()) return;
+    if (g_AppSettings.source_prim == prim || !canChangeSource()) return;
     g_AppSettings.source_prim = prim;
     applySource();
+}
+
+bool PlayerController::canChangeSource() const { return sourceReady() && engine_ && controls_enabled_ && !encoding(); }
+
+// ---- Log 素材（docs/PLAN_HDR.md 8）----
+QVariantList PlayerController::logFormats() const
+{
+    QVariantList l;
+    for (int i = 0; i < kLogFormatCount; i++)
+        l << QVariantMap{ { "text", QString("%1 / %2").arg(QLatin1String(kLogFormats[i].name), QLatin1String(kLogFormats[i].gamutName)) }, { "value", i } };
+    return l;
+}
+
+void PlayerController::setLogFormat(int v)
+{
+    v = std::clamp(v, 0, kLogFormatCount - 1);
+    if (g_AppSettings.log_format == v || !canChangeSource()) return;
+    g_AppSettings.log_format = v;
+    applySource();
+}
+
+void PlayerController::setLogStops10(int v)
+{
+    v = std::clamp(v, -40, 40);
+    if (g_AppSettings.log_stops10 == v || !canChangeSource()) return;
+    g_AppSettings.log_stops10 = v;
+    applySource();
+}
+
+void PlayerController::setLogLut(bool on)
+{
+    if (g_AppSettings.log_lut == on || !canChangeSource()) return;
+    if (on && !engine_->hasLogLut()) {
+        const QString& path = g_AppSettings.log_lut_path;
+        if (path.isEmpty() || !QFileInfo::exists(path)) {
+            pickLogLut();
+            return;
+        }
+        if (!loadLogLut(path)) return;
+    }
+    g_AppSettings.log_lut = on;
+    applySource();
+}
+
+QString PlayerController::logLutName() const { return QFileInfo(g_AppSettings.log_lut_path).fileName(); }
+
+void PlayerController::setLogLutOut(int out)
+{
+    out = std::clamp(out, int(LOG_OUT_LUT_SDR), int(LOG_OUT_LUT_HLG));
+    if (g_AppSettings.log_lut_out == out || !canChangeSource()) return;
+    g_AppSettings.log_lut_out = out;
+    applySource();
+}
+
+void PlayerController::setLogLutFull(bool on)
+{
+    if (g_AppSettings.log_lut_full == on || !canChangeSource()) return;
+    g_AppSettings.log_lut_full = on;
+    applySource();
+}
+
+void PlayerController::setLogKeep(bool on)
+{
+    if (g_AppSettings.log_keep == on) return;
+    g_AppSettings.log_keep = on;
+    emit hdrChanged();
+}
+
+void PlayerController::pickLogLut()
+{
+    if (!canChangeSource()) return;
+    const QFileInfo cur(g_AppSettings.log_lut_path.isEmpty() ? g_AppSettings.decode_path : g_AppSettings.log_lut_path);
+    auto* dlg = new QFileDialog(nullptr);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(tr("LUT を開く"));
+    dlg->setDirectory(cur.absoluteDir().exists() ? cur.absolutePath() : QDir::homePath());
+    dlg->setFileMode(QFileDialog::ExistingFile);
+    dlg->setNameFilters({ tr("3D LUT (*.cube)"), tr("すべてのファイル (*)") });
+    connect(dlg, &QFileDialog::fileSelected, this, [this](const QString& path) {
+        if (!canChangeSource() || !loadLogLut(path)) return;   // 窓を出している間に閉じた・書き出しを始めた
+        g_AppSettings.log_lut_path = path;
+        g_AppSettings.log_lut = true;
+        applySource();
+    });
+    dlg->open();
+}
+
+bool PlayerController::loadLogLut(const QString& path)
+{
+    QString why;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        why = f.errorString();
+    } else if (f.size() > 256 * 1048576) {
+        why = tr("ファイルが大きすぎます");
+    } else {
+        const QByteArray data = f.readAll();
+        auto lut = std::make_shared<CubeLut>();
+        std::string err;
+        if (CubeLut::parse({ data.constData(), size_t(data.size()) }, *lut, err)) {
+            qInfo().noquote() << QString("[lut] %1（%2³）").arg(path).arg(lut->size);
+            engine_->setLogLut(std::move(lut));
+            return true;
+        }
+        why = QString::fromUtf8(err.c_str());
+    }
+    qWarning().noquote() << "[lut] 開けない:" << path << why;
+    emit alertRequested(QStringLiteral("warning"), tr("LUT を開けません"), QFileInfo(path).fileName() + "\n" + why);
+    return false;
 }
 
 void PlayerController::applySource()

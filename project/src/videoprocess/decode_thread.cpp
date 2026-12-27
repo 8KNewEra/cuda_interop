@@ -597,8 +597,22 @@ void decode_thread::set_hdr_info(const AVCodecParameters* par)
 void decode_thread::apply_source_kind(int kind, int prim)
 {
     DecodeInfo& v = DecodeInfoManager::getInstance().getSettingsNonConst();
-    v.color = SourceColor::resolve(v.tag, kind, prim);
+    const AppSettings& g = g_AppSettings;
+    LogChoice log;
+    log.format = g.log_format;
+    log.out    = g.log_lut ? g.log_lut_out : int(LOG_OUT_LINEAR);
+    log.gain   = std::exp2(g.log_stops10 / 10.0f);
+    v.color = SourceColor::resolve(v.tag, kind, prim, log);
     const SourceColor& c = v.color;
+    if (c.log) {
+        static const char* const kOut[] = { "BT.2020 のリニア", "LUT（SDR）", "LUT（PQ）", "LUT（HLG）" };   // LogOut の順
+        const LogFormat& f = kLogFormats[std::clamp(g.log_format, 0, kLogFormatCount - 1)];
+        const QString text = QString("[decode] Log 素材: %1 / %2 → %3").arg(QLatin1String(f.name), QLatin1String(f.gamutName), QLatin1String(kOut[c.logOut]));
+        static QString last;   // 露出を動かしている間、同じ行を並べない（GUI スレッドだけ）
+        if (text != last) qInfo().noquote() << text;
+        last = text;
+        return;
+    }
     if (c.dovi) {
         qInfo().noquote() << QString("[decode] HDR 素材: Dolby Vision（IPT-PQ-c2）、最大 %1 nit").arg(c.peakNit, 0, 'f', 0);
         return;

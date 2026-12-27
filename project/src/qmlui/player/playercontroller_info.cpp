@@ -204,12 +204,18 @@ QString PlayerController::colorText() const
         src << QString("Dolby Vision %1%2").arg(VideoInfo.tag.dvProfile).arg(VideoInfo.tag.dvOnly && !VideoInfo.tag.dvReadable ? " (unsupported)" : "");
     const bool kindSet = g_AppSettings.source_kind != SOURCE_AUTO;
     if (hdr || kindSet) {
-        QString kind = !hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ";
-        if (hdr)     kind += QString(" %1 nit").arg(qRound(VideoInfo.color.peakNit));
+        const bool log = engine_ && engine_->logSource();
+        QString kind = log ? logFormatInfo().name : !hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ";
+        if (log) {
+            if (const int s = g_AppSettings.log_stops10) kind += QString(" %1%2 EV").arg(s > 0 ? "+" : "").arg(s / 10.0, 0, 'f', 1);
+            if (VideoInfo.color.logOut != LOG_OUT_LINEAR) kind += QString(" · LUT (%1)").arg(!hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ");
+        } else if (hdr) {
+            kind += QString(" %1 nit").arg(qRound(VideoInfo.color.peakNit));
+        }
         if (kindSet) kind += " (manual)";
         src << kind;
     }
-    if (g_AppSettings.source_prim != SOURCE_PRIM_AUTO && !VideoInfo.color.dovi) {
+    if (g_AppSettings.source_prim != SOURCE_PRIM_AUTO && !VideoInfo.color.dovi && !VideoInfo.color.log) {
         static const char* const kPrim[] = { "", "BT.709", "P3", "BT.2020" };
         src << QString("%1 (manual)").arg(QLatin1String(kPrim[std::clamp(g_AppSettings.source_prim, 0, 3)]));
     } else if (!wide.isEmpty()) {

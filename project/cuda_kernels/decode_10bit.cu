@@ -13,7 +13,7 @@
 //   色の行列とレンジは引数の YuvCoef（yuv_matrix.h。10bit で作ったもの。素材ごとに決める。docs/DECODE_CORE.md 5.4）。
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
-//   HDR 素材（PQ / HLG）は RGBA16F（BT.2020 のリニア。hdr_color.h）へ書く別のカーネル（*_rgba16f_*。docs/PLAN_HDR.md）
+//   HDR 素材（PQ / HLG）は RGBA16F（BT.2020 のリニア。hdr_color.h）へ書く別のカーネル（*_rgba16f_*。docs/PLAN_HDR.md）、Log 素材は *_log_kernel（同 8）
 //
 //   書き込みは SplitSurf::write（画素の座標で渡す。1 辺 16384 を超える画像は面に分かれる: split_image.h）。
 // ==============================================================
@@ -28,6 +28,7 @@
 #include "dovi_color.h"
 #include "proc_color.cuh"
 #include "write_area.h"
+#include "log_color.h"
 #include "hdr_peak.h"        // HdrPeakMap（場面ごとの明るさの、測る点の値）
 #include "half4.cuh"
 
@@ -193,6 +194,36 @@ extern "C"
 __global__ void decode_rows_p010_dovi_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, const __grid_constant__ DoviParams p, HdrPeakMap map)
 {
     decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteDovi{ out, p, map });
+}
+
+// Log 素材（log_color.h）。LUT の結果が SDR なら RGBA16、ほかは RGBA16F へ（どちらも 1 画素 8 バイト）
+namespace {
+struct WriteLog {
+    SplitSurf  out;
+    YuvCoef    c;
+    LogArgs    a;
+    HdrPeakMap map;
+    __device__ void operator()(int Y, int U, int V, int x, int y) const
+    {
+        HdrRgb v;
+        yuv10_to_rgb(Y, U, V, c, v.r, v.g, v.b);
+        v = logConvert(v, a);
+        if (a.out == LOG_OUT_LUT_SDR) write_rgba16(out, x, y, v.r, v.g, v.b);
+        else                          write_linear16f(out, x, y, v, map);
+    }
+};
+}
+
+extern "C"
+__global__ void decode_rows_p010_log_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map)
+{
+    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteLog{ out, c, a, map });
+}
+
+extern "C"
+__global__ void decode_rows_nv12_log_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map)
+{
+    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteLog{ out, c, a, map });
 }
 
 // 変換しながら補正（hdr_grade.h）をかけて out へ。補正前が要る所は in にも書く（どこを書くかは WriteArea）。

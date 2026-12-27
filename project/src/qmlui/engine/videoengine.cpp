@@ -334,6 +334,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     const int want_h = VideoInfo.height * VideoInfo.height_scale;
     const bool want16 = wantsRgba16(Frame);
     const bool wantHdr = wantsHdr(Frame);
+    log_ = wantsLog(Frame);
     if (want_w != width_ || want_h != height_ || want16 != rgba16_ || wantHdr != hdr_ || forceInputReinit_) {
         forceInputReinit_ = false;   // ファイルの後始末の後は同じ大きさでも作り直す（どのファイルも同じ手順で始める）
         if (want16 != rgba16_)
@@ -556,6 +557,18 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
     const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
     const YuvCoef c = yuvCoef();
     const bool nv12 = VideoInfo.bitdepth <= 8;
+    if (log_) {   // Log（画像補正は、後の処理でかける）
+        if (!aligned) {
+            qWarning() << "[VideoEngine] Log のコマの先頭・pitch が 16 の倍数ではありません";
+            return false;
+        }
+        LogArgs a;
+        if (!logArgs(a)) return false;
+        peakMap_ = hdr_ && g_AppSettings.hdr_peak_scene ? CUDA_IMG_Proc->hdr_peak_map(width_, height_) : HdrPeakMap{};
+        const bool ok = CUDA_IMG_Proc->decode_tiles_log(surf, t, nv12, width_, height_, c, a, peakMap_, interop_stream);
+        peakMapped_ = ok && peakMap_.px;
+        return ok;
+    }
     if (hdr_) {
         peakMap_ = g_AppSettings.hdr_peak_scene ? CUDA_IMG_Proc->hdr_peak_map(width_, height_) : HdrPeakMap{};
         if (!aligned && packed) {
@@ -614,7 +627,7 @@ YuvCoef VideoEngine::yuvCoef() const
 // この素材を 10bit 経路（1 画素 8 バイト）で処理するか（HDR の素材。NVDEC: bitdepth が 9 以上。CPU デコード: 9bit 以上の成分・浮動小数のプレーン）
 bool VideoEngine::wantsRgba16(const VideoFrame& Frame) const
 {
-    if (wantsHdr(Frame)) return true;
+    if (wantsHdr(Frame) || wantsLog(Frame)) return true;
     if (Frame.src_mode == SRC_NV12_TILE) return VideoInfo.bitdepth > 8;
     if (Frame.src_mode == SRC_CPU_PLANES) return Frame.plane_layout.wants16();
     return false;
@@ -629,10 +642,33 @@ bool VideoEngine::canBeHdr(const VideoFrame& Frame) const
 
 // この素材を HDR（入力 RGBA16F）で処理するか。印か手の指定が PQ / HLG のものだけ。
 //   CUDA_VIEWER_HDR=0 なら使わない（以前と同じ = PQ / HLG の値を SDR として出す）
-bool VideoEngine::wantsHdr(const VideoFrame& Frame) const
+static bool hdrEnabled()
 {
     static const bool enabled = qEnvironmentVariable("CUDA_VIEWER_HDR").trimmed() != "0";
-    return enabled && VideoInfo.color.trc != HDR_TRC_NONE && canBeHdr(Frame);
+    return enabled;
+}
+
+bool VideoEngine::wantsHdr(const VideoFrame& Frame) const
+{
+    return hdrEnabled() && VideoInfo.color.trc != HDR_TRC_NONE && canBeHdr(Frame);
+}
+
+bool VideoEngine::wantsLog(const VideoFrame& Frame) const
+{
+    const SourceColor& c = VideoInfo.color;
+    return c.log != LOG_CURVE_NONE && canBeHdr(Frame) && (c.logOut == LOG_OUT_LINEAR || logLut_) && (c.logOut == LOG_OUT_LUT_SDR || hdrEnabled());
+}
+
+bool VideoEngine::logArgs(LogArgs& a)
+{
+    const SourceColor& c = VideoInfo.color;
+    a = {};
+    a.curve = c.log;
+    a.out   = c.logOut;
+    a.gain  = g_AppSettings.log_stops10 == 0 ? 1.0f : std::exp2(g_AppSettings.log_stops10 / 10.0f);
+    a.lutFull = g_AppSettings.log_lut_full ? 1 : 0;
+    logGamutMatrix(c.logGamut, false, a.toBt2020);
+    return a.out == LOG_OUT_LINEAR || (logLut_ && CUDA_IMG_Proc->log_lut_table(*logLut_, a, interop_stream));
 }
 
 static bool procFast()
@@ -812,6 +848,10 @@ bool VideoEngine::cpuFrameToSurface(const VideoFrame& Frame, const SplitSurf& su
     for (int i = 0; i < 3; i++) {
         src.p[i]     = Frame.d_plane[i];
         src.pitch[i] = Frame.plane_pitch[i];
+    }
+    if (log_) {
+        LogArgs a;
+        return logArgs(a) && CUDA_IMG_Proc->cpu_frame_log(surf, src, L, width_, height_, c, a, interop_stream);
     }
     if (hdr_) return CUDA_IMG_Proc->cpu_frame_to_surf_hdr(surf, src, L, width_, height_, c, VideoInfo.color.hdrSource(), interop_stream);
     return CUDA_IMG_Proc->cpu_frame_to_surf(surf, src, L, width_, height_, c, rgba16_, interop_stream);

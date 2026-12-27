@@ -121,6 +121,15 @@ class PlayerController : public QObject
     Q_PROPERTY(QString sourceTag READ sourceTag    NOTIFY stateChanged)                       // 素材に書いてある種類（"SDR"・"PQ"・"HLG"）
     Q_PROPERTY(int  sourcePrim   READ sourcePrim   WRITE setSourcePrim   NOTIFY hdrChanged)   // 素材の色の範囲（SourcePrim。今のファイルだけ）
     Q_PROPERTY(QString sourcePrimTag READ sourcePrimTag NOTIFY stateChanged)                  // 素材に書いてある色の範囲（"記載なし" もある。開いていなければ空）
+    // Log 素材（sourceKind が 4 のとき。docs/PLAN_HDR.md 8）
+    Q_PROPERTY(QVariantList logFormats READ logFormats CONSTANT)                              // 選べる形式 [{text, value}]
+    Q_PROPERTY(int  logFormat    READ logFormat    WRITE setLogFormat    NOTIFY hdrChanged)   // kLogFormats の番号
+    Q_PROPERTY(int  logStops10   READ logStops10   WRITE setLogStops10   NOTIFY hdrChanged)   // 露出（0.1 段単位。-40..40）
+    Q_PROPERTY(bool logLut       READ logLut       WRITE setLogLut       NOTIFY hdrChanged)   // LUT を使う（まだ選んでいなければファイルを選ぶ窓を出す）
+    Q_PROPERTY(QString logLutName READ logLutName  NOTIFY hdrChanged)                         //   選んだ .cube の名前（無ければ空）
+    Q_PROPERTY(int  logLutOut    READ logLutOut    WRITE setLogLutOut    NOTIFY hdrChanged)   //   LUT の結果（LogOut の 1..3）
+    Q_PROPERTY(bool logLutFull   READ logLutFull   WRITE setLogLutFull   NOTIFY hdrChanged)   //   LUT のレンジがフル
+    Q_PROPERTY(bool logKeep      READ logKeep      WRITE setLogKeep      NOTIFY hdrChanged)   // 次のファイルにも使う
     Q_PROPERTY(int  hdrCurve     READ hdrCurve     WRITE setHdrCurve     NOTIFY hdrChanged)   // 明るい所の縮め方（HdrCurve）
     Q_PROPERTY(bool gamutSoft    READ gamutSoft    WRITE setGamutSoft    NOTIFY hdrChanged)   // BT.709 からはみ出す色を、色合いを保って収める
     Q_PROPERTY(int  dolbyOnly    READ dolbyOnly    NOTIFY stateChanged)   // 正しく出せない Dolby Vision なら、そのプロファイル（違えば 0）
@@ -242,6 +251,21 @@ public:
     int  sourceKind() const { return g_AppSettings.source_kind; }
     void setSourceKind(int kind);
     QString sourceTag() const;
+    QVariantList logFormats() const;
+    int  logFormat() const { return g_AppSettings.log_format; }
+    void setLogFormat(int v);
+    int  logStops10() const { return g_AppSettings.log_stops10; }
+    void setLogStops10(int v);
+    bool logLut() const { return g_AppSettings.log_lut; }
+    void setLogLut(bool on);
+    QString logLutName() const;
+    int  logLutOut() const { return g_AppSettings.log_lut_out; }
+    void setLogLutOut(int out);
+    bool logLutFull() const { return g_AppSettings.log_lut_full; }
+    void setLogLutFull(bool on);
+    bool logKeep() const { return g_AppSettings.log_keep; }
+    void setLogKeep(bool on);
+    Q_INVOKABLE void pickLogLut();          // .cube を選ぶ窓を出す
     int  hdrCurve() const { return g_AppSettings.hdr_curve; }
     void setHdrCurve(int curve);
     bool gamutSoft() const { return g_AppSettings.gamut_soft; }
@@ -597,6 +621,9 @@ private:
     // デコード設定を反映するために開き直したとき、開き終わったらこのフレームへ戻す（-1 = なし）
     int reopen_frame_ = -1;
     bool keepSourceKind_ = false;   // 次の openPath は同じファイルの開き直し（素材の種類・色の範囲を自動に戻さない）
+    static const LogFormat& logFormatInfo() { return kLogFormats[std::clamp(g_AppSettings.log_format, 0, kLogFormatCount - 1)]; }
+    bool canChangeSource() const;           // 素材の読み方を変えてよいか
+    bool loadLogLut(const QString& path);   // .cube を読んで VideoEngine へ渡す。読めなければ知らせて false
     void applySource();             // 選んだ素材の種類・色の範囲を、開いているファイルに当てる
     void reopenForDecodeSettings();
 

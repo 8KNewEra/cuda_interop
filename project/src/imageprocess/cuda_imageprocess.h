@@ -18,6 +18,8 @@
 #include "cuda_kernels/proc_filters.h"     // 処理パスのカーネルの引数（procgpu::Image など）
 #include "cuda_kernels/display_view.h"     // 表示用の縮小と表示ツールの引数（dispgpu::ViewArgs）
 #include "src/imageprocess/procparams.h"   // 処理パスの値
+#include "src/imageprocess/cube_lut.h"     // CubeLut
+#include "cuda_kernels/log_color.h"        // LogArgs
 #include <QElapsedTimer>
 #include <QString>
 
@@ -45,6 +47,11 @@ public:
                                 HdrSource hs, bool perPixel, const HdrPeakMap& map, cudaStream_t stream);
     //   Dolby Vision プロファイル 5（dovi_color.h）。行ごとのカーネルだけ
     bool decode_p010_dovi_to_rgba16f(SplitSurf out, const P010Tiles& tiles, int outW, int outH, const DoviParams& params, const HdrPeakMap& map, cudaStream_t stream);
+    //   Log 素材（log_color.h）。a.out が LOG_OUT_LUT_SDR なら RGBA16、ほかは RGBA16F を書く。行ごとのカーネルだけ
+    bool decode_tiles_log(SplitSurf out, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c, const LogArgs& a, const HdrPeakMap& map, cudaStream_t stream);
+    bool cpu_frame_log(SplitSurf out, const PlanePtrs& src, const PlaneLayout& L, int width, int height, const YuvCoef& c, const LogArgs& a, cudaStream_t stream);
+    //   LUT をデバイスに置いて a に入れる（前と同じ LUT なら送り直さない）。置けなければ false
+    bool log_lut_table(const CubeLut& lut, LogArgs& a, cudaStream_t stream);
     //   変換しながら補正をかけて out（処理後）へ。補正前が要る所は in へも（area）。行ごとのカーネルだけ
     bool decode_tiles_to_rgba16f_graded(SplitSurf in, SplitSurf out, const WriteArea& area, const P010Tiles& tiles, bool nv12, int outW, int outH, const YuvCoef& c,
                                        HdrSource hs, const HdrGradeArgs& grade, const HdrPeakMap& map, cudaStream_t stream);
@@ -104,6 +111,8 @@ public:
     //   HDR 素材の入力（RGBA16F）→ PQ / HLG の P010。trc: HdrTrc
     bool encode_rows_rgba16f_to_p010(SplitTex in, const NV12Tiles& tiles,
                                      int srcW, int srcH, int trc, cudaStream_t stream);
+    //   Log 素材（RGBA16F）→ 元の Log・原色の P010（素材と同じ行列の limited）
+    bool encode_rows_rgba16f_to_log_p010(SplitTex in, const NV12Tiles& tiles, int srcW, int srcH, const LogEncodeArgs& e, cudaStream_t stream);
     // RGBA16 の画像 からヒストグラム（1024 段 = 10bit の値ごと）。統計の値は 0..1023
     bool calc_histgram_rgba16(HistData10* Histdata, SplitTex texObj, int width, int height, cudaStream_t stream = 0);
     //   HDR 素材（RGBA16F）。SDR に圧縮した値で数える。grade があれば、補正をかけてから（texObj は補正前）
@@ -184,6 +193,9 @@ private:
     int     procFitBufs_ = kProcBufs;     // 今の空きで持てるバッファの数（proc_vram_fit_bufs）
     bool proc_check_vram(int bufs, int missing, int w, int h, bool rgba16);
     quint64 procCurveSerial_ = ~0ull;
+    LogLutPx* logLut_ = nullptr;          // .cube の表（デバイス。log_lut_table）
+    int       logLutN_ = 0;               //   その 1 辺
+    uint64_t  logLutSerial_ = 0;          //   入っている LUT（CubeLut::serial。0 = 無い）
     float*  procGain_ = nullptr;          // HDR の掛け算の表（デバイス。hdrGainTable）
     float   procGainKey_[3] = {};         // それを作った gain（全部 0 = まだ）
     ushort4*      peakMap_   = nullptr;   // 場面ごとの明るさ: 測る点の値（デバイス）

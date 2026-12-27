@@ -112,6 +112,14 @@ struct AppSettings
     bool gamut_soft = true;             // BT.709 からはみ出す色: true = 色合いを保って収める、false = 切る（同上）
     int  source_kind = SOURCE_AUTO;     // SourceKind。今のファイルだけ（ini に入れない。次のファイルで自動に戻す）
     int  source_prim = SOURCE_PRIM_AUTO;   // SourcePrim。同上
+    // Log 素材（source_kind が SOURCE_LOG のとき。docs/PLAN_HDR.md 8）
+    int  log_format = 0;                // kLogFormats の番号。ini には key で書く
+    int  log_stops10 = 0;               // 露出（0.1 段単位。-40..40）。今のファイルだけ（log_keep なら次のファイルにも）
+    bool log_keep = false;              // 次のファイルも Log として読む（ini に入れない）
+    bool log_lut = false;               // LUT を使う
+    QString log_lut_path = "";          //   .cube のファイル
+    int  log_lut_out = LOG_OUT_LUT_SDR; //   LUT の結果（LogOut の LUT_SDR / LUT_PQ / LUT_HLG）
+    bool log_lut_full = false;          //   LUT の 0..1 の意味: false = 64..940（ビデオ）、true = 0..1023（フル）
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";
@@ -266,7 +274,8 @@ struct EncodeSettings {
     int output_depth = 10;
     // 10bit 経路の素材を 8bit（NV12）で書き出すときのディザ（true = 縞を抑える / false = 値そのまま）
     bool dither = true;
-    // HDR 素材（PQ / HLG）の書き出し: "source" = 元の動画に合わせる（HDR のまま）/ "sdr" = SDR に圧縮する。SDR 素材では使わない
+    // HDR 素材（PQ / HLG / Log）の書き出し: "source" = 元の動画に合わせる（HDR のまま。Log は PQ）/ "sdr" = SDR に圧縮する。SDR 素材では使わない
+    //   "log" = 元の Log に戻す（LUT を使わない Log 素材だけ。ほかの素材では "source" と同じ）
     QString color_mode = "source";
 
     // マルチ GPU エンコードで別 GPU へ送るタイルの圧縮（XferCodec。デコードの decode_xfer_codec と同じ値）
@@ -282,6 +291,12 @@ struct EncodeSettings {
 inline bool encode_keep_hdr(const EncodeSettings& s, bool srcHdr)
 {
     return srcHdr && s.color_mode != "sdr" && !s.codec.contains("h264");
+}
+
+// 元の Log に戻して書き出すか。srcLog: 素材を Log として読んでいる（LUT なし）
+inline bool encode_keep_log(const EncodeSettings& s, bool srcHdr, bool srcLog)
+{
+    return srcLog && s.color_mode == "log" && encode_keep_hdr(s, srcHdr);
 }
 
 // 実際に 10bit（P010）で書き出すか。save_encode と設定画面で同じ判定を使う

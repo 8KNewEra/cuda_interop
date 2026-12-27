@@ -129,6 +129,10 @@ public:
     void    updateScreenGamma(bool monitorHdr);
     // 素材の種類・色の範囲を変えた（decode_thread::apply_source_kind の後）: 次のコマから。止まっていれば今のコマを変換からやり直す（rerender）
     void    sourceKindChanged() { sourceDirty_ = true; }
+    // Log 素材に使う LUT（AppSettings::log_lut がオンのとき）。変えたら sourceKindChanged も呼ぶ
+    void    setLogLut(std::shared_ptr<const CubeLut> lut) { logLut_ = std::move(lut); }
+    bool    hasLogLut()       const { return logLut_ != nullptr; }
+    bool    logSource()       const { return log_; }   // 今の素材を Log として読んでいる
     HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : wideSdr() ? wideOut_ : HdrOut(); }   // 今の素材の出し方（普通の SDR 素材なら off）
     bool    wideSdr()         const { return !hdr_ && VideoInfo.color.sdrPrim != HDR_PRIM_BT709; }   // 原色が BT.709 でない SDR 素材
     static HdrLook hdrLook() { return { g_AppSettings.hdr_curve, g_AppSettings.gamut_soft ? 1 : 0 }; }
@@ -519,6 +523,10 @@ private:
     float peakSrc_ = 0, peakProc_ = 1;
     bool wantsHdr(const VideoFrame& Frame) const;
     bool canBeHdr(const VideoFrame& Frame) const;
+    bool wantsLog(const VideoFrame& Frame) const;       // Log として読むか（LUT の結果が SDR なら RGBA16、ほかは hdr_ の経路）
+    bool logArgs(LogArgs& a);                           // カーネルへ渡す値（LUT も送る）。使えなければ false
+    bool log_ = false;
+    std::shared_ptr<const CubeLut> logLut_;
     bool canBeHdr_ = false;
     float hdrPeak() const;                              // 素材の最大の明るさ ÷ 203 nit
     // 場面ごとの明るさ（AppSettings::hdr_peak_scene。hdr_peak.h）: 圧縮の基準を毎コマ測る。false なら上の 2 つ（動画全体の最大）

@@ -247,7 +247,7 @@ flowchart LR
 | KernelParams / KernelEditor | ガウシアン・平均化の設定と係数の表示・直接編集 |
 | PeakingParams | ソーベル（エッジのみ / ピーキング） |
 | CompareParams / ChannelParams / TileSeamParams / EyedropperParams / ZebraParams | 表示ツール |
-| MonitorParams | 「モニター」タブの中身（HDR 素材の表示モード・明るさの基準。`RENDER_CORE.md` 1.5・1.6） |
+| MonitorParams | 「モニター」タブの中身（素材の種類・Log と LUT・HDR 素材の表示モード・明るさの基準。`RENDER_CORE.md` 1.5・1.6、`PLAN_HDR.md` 8） |
 
 **`controls/`（汎用の部品）**
 

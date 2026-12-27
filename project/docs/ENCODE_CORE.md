@@ -179,11 +179,12 @@ sequenceDiagram
 
 #### 4.1.1 HDR 素材の書き出し（2026-12-26）
 
-HDR 素材（PQ / HLG。`PLAN_HDR.md`）のときだけ、設定に「色」が出る（`EncodeSettings::color_mode`）。
+HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色」が出る（`EncodeSettings::color_mode`）。
 
 | 色 | 出力 | 入力にする画像 |
 |---|---|---|
 | 元の動画に合わせる（既定） | PQ は PQ、HLG は HLG のまま。BT.2020・limited・10bit。圧縮しない | 処理後（`procPlane()`、RGBA16F） |
+| S-Log3 のまま（LUT を使わない Log 素材だけ。`PLAN_HDR.md` 8） | 元の曲線・色域・行列。limited・10bit | 処理後（同じ） |
 | SDR にする | BT.709。8bit / 10bit を選べる | SDR の画像（`frames_.sdr()`。`ensureSdr` が処理後を圧縮した RGBA16） |
 
 - 判定は `encode_keep_hdr()`（設定画面と `save_encode` で共用。結果は `save_encode::hdrOut`）。表示モード（モニターに合わせる・そのまま・SDR で表示）には左右されない。
