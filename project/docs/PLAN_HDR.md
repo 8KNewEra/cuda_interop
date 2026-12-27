@@ -183,4 +183,5 @@ LUT あり: Log の信号（露出があれば反射率に戻して掛ける）�
   - 速さ: 16K 60fps（AV1 10bit、2 × 2）で Log ＋ LUT が 60fps。Decompress 1.12 ＋ Convert 5.59 ＋ Display 3.43 = 約 10.1ms で、余裕は小さい。
     測り始めは、「自動」でも Log でも 30fps になる区間があった。そのときメモリのクロックは 5001 MHz（公称は約 9000 MHz）で、原因は決めきれていない
     （60fps に戻った後は Compress が 2.45 → 1.43ms、デコードの上限が 76 → 95fps になり、Convert は変わらなかった）。
+- 見直し（2026-12-28）: 入力の範囲が極端に狭い `.cube` は断る（表の位置の計算があふれる）。露出の値は `SourceColor::logGain`、元の Log に戻せるかは `logRestorable()` の 1 か所で決める。
 - まだ: 市販の LUT、LUT の PQ / HLG 出力とフルのレンジの実機、16K での LUT なしの Log。

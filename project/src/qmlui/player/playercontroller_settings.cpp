@@ -205,10 +205,7 @@ void PlayerController::setSourceKind(int kind)
 
 void PlayerController::setSourcePrim(int prim)
 {
-    prim = std::clamp(prim, int(SOURCE_PRIM_AUTO), int(SOURCE_PRIM_2020));
-    if (g_AppSettings.source_prim == prim || !canChangeSource()) return;
-    g_AppSettings.source_prim = prim;
-    applySource();
+    changeSource(g_AppSettings.source_prim, std::clamp(prim, int(SOURCE_PRIM_AUTO), int(SOURCE_PRIM_2020)));
 }
 
 bool PlayerController::canChangeSource() const { return sourceReady() && engine_ && controls_enabled_ && !encoding(); }
@@ -222,21 +219,10 @@ QVariantList PlayerController::logFormats() const
     return l;
 }
 
-void PlayerController::setLogFormat(int v)
-{
-    v = std::clamp(v, 0, kLogFormatCount - 1);
-    if (g_AppSettings.log_format == v || !canChangeSource()) return;
-    g_AppSettings.log_format = v;
-    applySource();
-}
-
-void PlayerController::setLogStops10(int v)
-{
-    v = std::clamp(v, -40, 40);
-    if (g_AppSettings.log_stops10 == v || !canChangeSource()) return;
-    g_AppSettings.log_stops10 = v;
-    applySource();
-}
+void PlayerController::setLogFormat(int v)  { changeSource(g_AppSettings.log_format, std::clamp(v, 0, kLogFormatCount - 1)); }
+void PlayerController::setLogStops10(int v) { changeSource(g_AppSettings.log_stops10, std::clamp(v, -40, 40)); }
+void PlayerController::setLogLutOut(int out) { changeSource(g_AppSettings.log_lut_out, std::clamp(out, int(LOG_OUT_LUT_SDR), int(LOG_OUT_LUT_HLG))); }
+void PlayerController::setLogLutFull(bool on) { changeSource(g_AppSettings.log_lut_full, on); }
 
 void PlayerController::setLogLut(bool on)
 {
@@ -254,21 +240,6 @@ void PlayerController::setLogLut(bool on)
 }
 
 QString PlayerController::logLutName() const { return QFileInfo(g_AppSettings.log_lut_path).fileName(); }
-
-void PlayerController::setLogLutOut(int out)
-{
-    out = std::clamp(out, int(LOG_OUT_LUT_SDR), int(LOG_OUT_LUT_HLG));
-    if (g_AppSettings.log_lut_out == out || !canChangeSource()) return;
-    g_AppSettings.log_lut_out = out;
-    applySource();
-}
-
-void PlayerController::setLogLutFull(bool on)
-{
-    if (g_AppSettings.log_lut_full == on || !canChangeSource()) return;
-    g_AppSettings.log_lut_full = on;
-    applySource();
-}
 
 void PlayerController::setLogKeep(bool on)
 {
@@ -322,7 +293,7 @@ bool PlayerController::loadLogLut(const QString& path)
 
 void PlayerController::applySource()
 {
-    decode_thread::apply_source_kind(g_AppSettings.source_kind, g_AppSettings.source_prim);
+    decode_thread::apply_source_kind();
     if (engine_) engine_->sourceKindChanged();
     emit hdrChanged();
     emit stateChanged();

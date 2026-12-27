@@ -73,8 +73,10 @@ bool CubeLut::parse(std::string_view text, CubeLut& out, std::string& why)
     }
     if (want == 0) { why = "3D LUT（.cube）ではありません"; return false; }
     if (l.px.size() != want) { why = "データが途中で終わっています"; return false; }
-    for (int i = 0; i < 3; i++)
-        if (!(l.max[i] > l.min[i])) { why = "入力の範囲が正しくありません"; return false; }
+    for (int i = 0; i < 3; i++) {
+        const float w = l.max[i] - l.min[i];   // 狭すぎると、表の位置の計算があふれる
+        if (!(w > 1e-4f) || !std::isfinite(w)) { why = "入力の範囲が正しくありません"; return false; }
+    }
     static std::atomic<uint64_t> serial{ 0 };
     l.serial = ++serial;
     out = std::move(l);

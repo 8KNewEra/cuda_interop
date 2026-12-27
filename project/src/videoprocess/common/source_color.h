@@ -53,6 +53,7 @@ struct SourceColor {
     int   log           = LOG_CURVE_NONE;        // LogCurve。Log として読む（log_color.h）。LUT なしなら、読んだ後は PQ・BT.2020 の素材と同じ
     int   logGamut      = 0;                     //   LogGamut
     int   logOut        = LOG_OUT_LINEAR;        //   LogOut
+    float logGain       = 1.0f;                  //   露出（2 の段数乗）
     int   hdrPrim       = HDR_PRIM_BT2020;       // HdrPrim。読み込むときに BT.2020 へ直す
     float peakNit       = kHdrDefaultPeakNit;    // 最大の明るさ。PQ でなければ常に 1000
     hdrlight::Light light;                       // HDR のまま書き出すときに引き継ぐ（PQ だけ）
@@ -60,6 +61,7 @@ struct SourceColor {
     int   primaries     = AVCOL_PRI_UNSPECIFIED; // AVColorPrimaries
     int   sdrPrim       = HDR_PRIM_BT709;        // SDR として出すときの原色（HdrPrim）。BT.709 でなければ、画面に出すときに直す（docs/RENDER_CORE.md 1.8）
 
+    bool      logRestorable() const { return log != LOG_CURVE_NONE && logOut == LOG_OUT_LINEAR; }   // 元の Log に戻して書き出せる（LUT を通していない）
     HdrSource hdrSource() const { return { trc, hdrPrim }; }
     YuvCoef   yuv(int bits) const { return makeYuvCoef(matrix, fullRange, bits); }   // bits: 入力の値のビット数
 
@@ -70,11 +72,12 @@ struct SourceColor {
     {
         SourceColor c;
         if (kind == SOURCE_LOG) {   // 行列とレンジは素材の印のまま（カメラは普通 BT.709 と書く）
-            const LogFormat& f = kLogFormats[log.format >= 0 && log.format < kLogFormatCount ? log.format : 0];
+            const LogFormat& f = logFormatAt(log.format);
             const bool sdr = log.out == LOG_OUT_LUT_SDR;
             c.log = f.curve;
             c.logGamut = f.gamut;
             c.logOut = log.out;
+            c.logGain = log.gain;
             c.matrix = t.matrix;
             c.matrixGuessed = t.matrixGuessed;
             c.fullRange = t.fullRange;

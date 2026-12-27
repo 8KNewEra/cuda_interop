@@ -665,7 +665,7 @@ bool VideoEngine::logArgs(LogArgs& a)
     a = {};
     a.curve = c.log;
     a.out   = c.logOut;
-    a.gain  = g_AppSettings.log_stops10 == 0 ? 1.0f : std::exp2(g_AppSettings.log_stops10 / 10.0f);
+    a.gain  = c.logGain;
     a.lutFull = g_AppSettings.log_lut_full ? 1 : 0;
     logGamutMatrix(c.logGamut, false, a.toBt2020);
     return a.out == LOG_OUT_LINEAR || (logLut_ && CUDA_IMG_Proc->log_lut_table(*logLut_, a, interop_stream));

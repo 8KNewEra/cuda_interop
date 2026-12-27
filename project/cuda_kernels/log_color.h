@@ -24,6 +24,7 @@ constexpr LogFormat kLogFormats[] = {
     { "slog3",      "S-Log3", "S-Gamut3",      LOG_CURVE_SLOG3, LOG_GAMUT_SGAMUT3 },
 };
 constexpr int kLogFormatCount = int(sizeof(kLogFormats) / sizeof(kLogFormats[0]));
+inline const LogFormat& logFormatAt(int i) { return kLogFormats[i >= 0 && i < kLogFormatCount ? i : 0]; }   // 範囲の外なら先頭
 
 constexpr float kLogPeakNit = 4000.0f;    // 露出 0 のときの素材の最大（カメラが飽和するあたり。18% グレーの約 6 段上）
 

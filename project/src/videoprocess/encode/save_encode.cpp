@@ -36,7 +36,7 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
     srcRgba16 = srcRgba16_;
     out10     = encode_out_10bit(encodeSettings, srcRgba16, srcHdr);
     hdrOut    = encode_keep_hdr(encodeSettings, srcHdr);
-    logOut    = encode_keep_log(encodeSettings, srcHdr, VideoInfo.color.log && VideoInfo.color.logOut == LOG_OUT_LINEAR);
+    logOut    = encode_keep_log(encodeSettings, srcHdr, VideoInfo.color.logRestorable());
     qDebug() << "[save_encode] 入力" << (logOut ? "RGBA16F（Log に戻す）" : hdrOut ? "RGBA16F（HDR のまま）" : srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
              << " 出力" << (out10 ? "10bit（P010）" : "8bit（NV12）");
 

@@ -589,28 +589,30 @@ void decode_thread::set_hdr_info(const AVCodecParameters* par)
     VideoInfo.tag.peakNit = nit > 0 ? float(std::clamp(nit, double(kHdrWhiteNit), double(kHdrPqMaxNit))) : kHdrDefaultPeakNit;
     if (VideoInfo.tag.trc == HDR_TRC_PQ || VideoInfo.tag.dvReadable)
         qInfo().noquote() << QString("[decode] 素材の最大の明るさ: %1 nit（%2）").arg(VideoInfo.tag.peakNit, 0, 'f', 0).arg(from);
-    apply_source_kind(g_AppSettings.source_kind, g_AppSettings.source_prim);
+    apply_source_kind();
 }
 
 // 素材の種類（SourceKind）と色の範囲（SourcePrim）を当てて、変換・表示・書き出しが使う値を作る（決め方は SourceColor::resolve）。
 //   開くときと、再生中に選び直したとき（GUI スレッド）
-void decode_thread::apply_source_kind(int kind, int prim)
+void decode_thread::apply_source_kind()
 {
     DecodeInfo& v = DecodeInfoManager::getInstance().getSettingsNonConst();
     const AppSettings& g = g_AppSettings;
+    const int kind = g.source_kind, prim = g.source_prim;
     LogChoice log;
     log.format = g.log_format;
     log.out    = g.log_lut ? g.log_lut_out : int(LOG_OUT_LINEAR);
     log.gain   = std::exp2(g.log_stops10 / 10.0f);
     v.color = SourceColor::resolve(v.tag, kind, prim, log);
     const SourceColor& c = v.color;
+    static QString lastLog;   // 露出を動かしている間、同じ行を並べない（GUI スレッドだけ）
+    if (!c.log) lastLog.clear();
     if (c.log) {
         static const char* const kOut[] = { "BT.2020 のリニア", "LUT（SDR）", "LUT（PQ）", "LUT（HLG）" };   // LogOut の順
-        const LogFormat& f = kLogFormats[std::clamp(g.log_format, 0, kLogFormatCount - 1)];
+        const LogFormat& f = logFormatAt(g.log_format);
         const QString text = QString("[decode] Log 素材: %1 / %2 → %3").arg(QLatin1String(f.name), QLatin1String(f.gamutName), QLatin1String(kOut[c.logOut]));
-        static QString last;   // 露出を動かしている間、同じ行を並べない（GUI スレッドだけ）
-        if (text != last) qInfo().noquote() << text;
-        last = text;
+        if (text != lastLog) qInfo().noquote() << text;
+        lastLog = text;
         return;
     }
     if (c.dovi) {

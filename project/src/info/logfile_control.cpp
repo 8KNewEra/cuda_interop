@@ -210,7 +210,7 @@ void logfile_control::save_inifile(){
     settings.setValue("Info/screen_gamma10", g_AppSettings.screen_gamma10);
     settings.setValue("Info/hdr_curve", g_AppSettings.hdr_curve);
     settings.setValue("Info/gamut_soft", g_AppSettings.gamut_soft);
-    settings.setValue("Info/log_format", kLogFormats[std::clamp(g_AppSettings.log_format, 0, kLogFormatCount - 1)].key);
+    settings.setValue("Info/log_format", logFormatAt(g_AppSettings.log_format).key);
     settings.setValue("Info/log_lut", g_AppSettings.log_lut);
     settings.setValue("Info/log_lut_path", g_AppSettings.log_lut_path);
     settings.setValue("Info/log_lut_out", g_AppSettings.log_lut_out);

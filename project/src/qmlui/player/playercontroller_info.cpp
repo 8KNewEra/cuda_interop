@@ -205,10 +205,11 @@ QString PlayerController::colorText() const
     const bool kindSet = g_AppSettings.source_kind != SOURCE_AUTO;
     if (hdr || kindSet) {
         const bool log = engine_ && engine_->logSource();
-        QString kind = log ? logFormatInfo().name : !hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ";
+        const char* const trc = !hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ";
+        QString kind = log ? logFormatAt(g_AppSettings.log_format).name : trc;
         if (log) {
             if (const int s = g_AppSettings.log_stops10) kind += QString(" %1%2 EV").arg(s > 0 ? "+" : "").arg(s / 10.0, 0, 'f', 1);
-            if (VideoInfo.color.logOut != LOG_OUT_LINEAR) kind += QString(" · LUT (%1)").arg(!hdr ? "SDR" : VideoInfo.color.trc == HDR_TRC_HLG ? "HLG" : "PQ");
+            if (VideoInfo.color.logOut != LOG_OUT_LINEAR) kind += QString(" · LUT (%1)").arg(trc);
         } else if (hdr) {
             kind += QString(" %1 nit").arg(qRound(VideoInfo.color.peakNit));
         }

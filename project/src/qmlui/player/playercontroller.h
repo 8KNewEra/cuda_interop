@@ -621,9 +621,14 @@ private:
     // デコード設定を反映するために開き直したとき、開き終わったらこのフレームへ戻す（-1 = なし）
     int reopen_frame_ = -1;
     bool keepSourceKind_ = false;   // 次の openPath は同じファイルの開き直し（素材の種類・色の範囲を自動に戻さない）
-    static const LogFormat& logFormatInfo() { return kLogFormats[std::clamp(g_AppSettings.log_format, 0, kLogFormatCount - 1)]; }
     bool canChangeSource() const;           // 素材の読み方を変えてよいか
     bool loadLogLut(const QString& path);   // .cube を読んで VideoEngine へ渡す。読めなければ知らせて false
+    template <class T> void changeSource(T& setting, T v)   // 素材の読み方の設定を 1 つ変えて当てる（変わらない・変えられないなら何もしない）
+    {
+        if (setting == v || !canChangeSource()) return;
+        setting = v;
+        applySource();
+    }
     void applySource();             // 選んだ素材の種類・色の範囲を、開いているファイルに当てる
     void reopenForDecodeSettings();
 
