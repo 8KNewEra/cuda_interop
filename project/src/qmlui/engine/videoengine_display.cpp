@@ -283,9 +283,7 @@ void VideoEngine::redisplay()
     if (!acquireBack()) { retryLater(2); return; }
 
     // 処理後は変わっていない（最後に処理したコマ）。ヒストグラムと波形は組ごとに持つので積み直す
-    back_.histSeq = 0;
-    if (g_AppSettings.histgram_flag) histogramToBack();
-    waveformToBack();
+    scopesToBack();
     renderDisplay();
 
     // 同じコマの描き直し: 通し番号は変えない（表示の計測は新しいコマとして数えない。onFrameShown）

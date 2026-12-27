@@ -913,15 +913,13 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
 
     // ---- 表示モード ----
     // ヒストグラム（全解像度の処理後から。結果は裏の組のピン留めメモリへ。統計は表に入ってから: frontHistogram）
-    back_.histSeq = 0;
+    // と波形モニター（videoengine_scope.cpp）
     histRendered_ = g_AppSettings.histgram_flag;
-    if (g_AppSettings.histgram_flag) {
-        histogramToBack();
-    } else if (hist_valid_) {
+    if (!histRendered_ && hist_valid_) {
         hist_valid_ = false;
         emit histogramChanged();
     }
-    waveformToBack();   // 波形モニター（videoengine_scope.cpp）
+    scopesToBack();
 
     // 表示用の縮小と表示ツール（比較・チャンネル・ゼブラ・タイル境界）: 処理後 → 裏の組のテクスチャ。
     //   全解像度の処理後は変えないので、ヒストグラム・画像保存・エンコードには入らない
@@ -1111,7 +1109,7 @@ bool VideoEngine::rerenderNeeded(const VideoFrame& Frame) const
         || ((hdr_ || wideSdr()) && !(renderedLook_ == hdrLook()))
         || (viewFiltered_ && !playing_)   // 速さ重視で描いたコマで止まった: 全画素で描き直す
         || g_AppSettings.histgram_flag != histRendered_
-        || waveWanted() != waveRendered_ || (waveRendered_ >= 0 && waveSkip_ > 1 && !playing_);   // 後ろ: 飛ばして読んだ波形を、止まったら全部読み直す
+        || waveWanted() != waveRendered_ || (waveRendered_ >= 0 && waveSkip_ > 1 && !playing_);   // 後ろ: 飛ばして読んだ波形を、止まったら全部読み直す（交互に集計していたヒストグラムも、ここで同じコマに揃う）
 }
 
 void VideoEngine::reset()
@@ -1129,6 +1127,7 @@ void VideoEngine::reset()
     shownHistBins_ = 0;
     shownHistKey_ = 0;
     shownWaveKey_ = 0;
+    scopeBoth_ = false;
     view_ = renderedView_ = ViewRequest{QRectF(), QSize(), turn_};   // 次のファイルの最初のコマは全体を収める（VideoItem が次の sync で範囲を渡し直す）
     // 表示の計測も次のファイルへ持ち越さない
     rendered_ = presented_ = ShownFrame{};

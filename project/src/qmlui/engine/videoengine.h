@@ -409,6 +409,11 @@ private:
     int      waveRendered_ = -1;          // 最後に積んだときの種類（WaveMode。-1 = OFF）
     int      waveSkip_ = 1;               //   と、読んだ帯の間隔（WaveArgs::skip。2 以上なら止まったときに全部読み直す）
     static int waveWanted() { return g_AppSettings.wave_flag ? g_AppSettings.wave_mode : -1; }
+    // 大きい動画の再生中に両方を出しているとき、1 コマごとに片方ずつ集計する（1 コマに乗る重さを片方ぶんにする）
+    enum class ScopeTurn { Both, Hist, Wave };
+    ScopeTurn scopeTurn_ = ScopeTurn::Both;   // 最後に積んだもの
+    bool      scopeBoth_ = false;             // 前のコマも両方を出していたか
+    void     scopesToBack();              // ヒストグラムと波形を積む（出しているものだけ）
     bool     waveformToBack();            // OFF なら裏の組の通し番号を 0 にするだけ
     void     releaseWaveform();
 

@@ -229,7 +229,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 
 | 日付 | したこと | 詳しくは |
 |---|---|---|
-| 12-28 | 波形モニター（CUDA。輝度・RGB・パレード、SDR は %、HDR は nit）。実機の確認はこれから | `IMG_PROCESS_CORE.md` 9.2 |
+| 12-28 | 波形モニター（CUDA。輝度・RGB・パレード、SDR は %、HDR は nit）。16K60 の SDR・Log ＋ LUT で 60fps（Log ＋ LUT でヒストグラムも出すとぎりぎり） | `IMG_PROCESS_CORE.md` 9.2 |
 | 12-27 | Log 素材（S-Log3）: 露出、`.cube` の LUT、Log のままの書き出し。16K 60fps まで実機で確認（12-28） | `PLAN_HDR.md` 8 |
 | 12-27 | HDR 対応の仕上げ: Dolby Vision プロファイル 5、8bit の PQ / HLG（どちらも作ったサンプルを実機で確認）、重複した処理の整理、説明書の HDR の章 | `PLAN_HDR.md` 3・5・6 |
 | 12-27 | 「モニター」タブ: 場面ごとの明るさ、縮め方（BT.2390 / Spline）、はみ出す色、モニターの最大の手動、画面のガンマ、素材の種類・色の範囲、広い色の SDR、Dolby Vision の知らせ。実機で確認 | `RENDER_CORE.md` 1.5〜1.9、`PLAN_HDR.md` 2 |
@@ -257,7 +257,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 
 ## 8. 今後の予定
 
-順番に進めるもの（2026-12-27 に決めた）: Log ＋ LUT（済み）→ 波形モニター（CUDA。実機の確認中）→ VR 素材の 2D 表示 → RTX Video SDK（超解像・AI HDR。まず小さく試す）→ HMD（PICO 4 Ultra）。
+順番に進めるもの（2026-12-27 に決めた）: Log ＋ LUT（済み）→ 波形モニター（CUDA。済み）→ VR 素材の 2D 表示 → RTX Video SDK（超解像・AI HDR。まず小さく試す）→ HMD（PICO 4 Ultra）。
 Log は、S-Log3 を確かめた後に V-Log・C-Log3・Apple Log を足す。ほかの候補:
 
 | 候補 | 要る場面 | 手間の見込み |

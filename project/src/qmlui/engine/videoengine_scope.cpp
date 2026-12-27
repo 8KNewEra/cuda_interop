@@ -6,6 +6,22 @@
 #include <algorithm>
 #include <cstring>
 
+// ヒストグラムと波形。片方を休むコマの組には、その最後の通し番号を付ける（パネルは前のコマのものを出したまま）
+void VideoEngine::scopesToBack()
+{
+    const bool hist = g_AppSettings.histgram_flag, wave = waveWanted() >= 0;
+    const bool share = playing_ && hist && wave && waveSkipFor(displaySize().height()) > 1;
+    // 交互にするのは両方の結果がそろってから（出した直後・ファイルを開いた直後の 1 コマは両方）
+    scopeTurn_ = !share || !scopeBoth_ ? ScopeTurn::Both : scopeTurn_ == ScopeTurn::Hist ? ScopeTurn::Wave : ScopeTurn::Hist;
+    scopeBoth_ = hist && wave;
+
+    back_.histSeq = 0;
+    if (scopeTurn_ == ScopeTurn::Wave) back_.histSeq = histSeq_;
+    else if (hist) histogramToBack();
+    if (scopeTurn_ == ScopeTurn::Hist) back_.waveSeq = waveSeq_;
+    else waveformToBack();
+}
+
 // 全解像度の処理後 → 線の画像 → 読み出しの輪の次の枠へ。裏の組には通し番号だけ付ける（読み出しは待たない）
 bool VideoEngine::waveformToBack()
 {
