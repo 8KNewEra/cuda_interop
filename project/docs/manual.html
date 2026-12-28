@@ -164,6 +164,8 @@ figure.shot figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; 
   <tr><th>1 枚の画像</th><td>
     番号の無い画像や、同じ名前の並びがほかに無い画像は、1 枚の画像として開きます（再生はできません）。画像処理・拡大・保存は動画と同じように使えます。<br>
     下のパネルの <b>＜ ＞</b>（<kbd>←</kbd> <kbd>→</kbd>）で、同じフォルダの前後の画像へ移れます。</td></tr>
+  <tr><th>前後の動画</th><td>
+    同じフォルダに動画がほかにもあると、再生ボタンの両端に <b>＜ ＞</b> が出ます（<kbd>PageUp</kbd> <kbd>PageDown</kbd>）。ファイル名の順に、前 / 次の動画へ移ります。再生中なら続けて再生し、止めていれば最初のコマで止まります。</td></tr>
   <tr><th>透明な画像</th><td>
     透明度のある画像（PNG など）では、下のパネルに「背景」が出ます。市松模様・黒・白・透明度を無視、から選べます。市松模様のときは、画像を PNG / TIFF で保存すると透明のまま残ります（JPEG / BMP と動画の書き出しでは黒になります）。黒・白を選ぶと、保存する画像もその背景になります。</td></tr>
   <tr><th>EXR のレイヤー</th><td>
@@ -694,6 +696,7 @@ AV1 に対応していない GPU は、AV1 を選ぶと自動的に外れます�
   <tr><th>キー</th><th>動作</th></tr>
   <tr><td><kbd>Space</kbd></td><td>再生 / 一時停止</td></tr>
   <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>1 枚の画像を開いているとき: 前 / 次の画像</td></tr>
+  <tr><td><kbd>PageUp</kbd> <kbd>PageDown</kbd></td><td>同じフォルダの前 / 次の動画・画像</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>ファイルを開く</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>I</kbd></td><td>プロパティ</td></tr>
   <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>性能 HUD の表示 / 非表示</td></tr>

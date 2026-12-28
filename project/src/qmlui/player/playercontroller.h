@@ -61,6 +61,8 @@ class PlayerController : public QObject
     Q_PROPERTY(int  imageIndex      READ imageIndex      NOTIFY stateChanged)   // 1 枚の画像: フォルダの中で何枚目か（1 起点。0 = 分からない）
     Q_PROPERTY(int  imageCount      READ imageCount      NOTIFY stateChanged)
     Q_PROPERTY(QString imageName    READ imageName       NOTIFY stateChanged)   // imageIndex の画像のファイル名
+    Q_PROPERTY(QString prevVideo    READ prevVideo       NOTIFY stateChanged)   // 動画: 同じフォルダの前・次の動画のファイル名（空 = 無い）
+    Q_PROPERTY(QString nextVideo    READ nextVideo       NOTIFY stateChanged)
     // 連続して再生している間だけ true（コマ送り 1 枚では立たない）
     //   描画フレームレートの表示はこれを見る
     Q_PROPERTY(bool renderActive    READ renderActive    NOTIFY stateChanged)
@@ -216,6 +218,8 @@ public:
     int  imageIndex() const      { return stillImage() ? siblingIndex_ + neighborQueue_ + 1 : 0; }   // 連打中は行き先の番号
     QString imageName() const    { const int i = imageIndex() - 1; return i >= 0 && i < siblings_.size() ? siblings_[i] : QString(); }
     int  imageCount() const      { return stillImage() ? int(siblings_.size()) : 0; }
+    QString prevVideo() const    { return neighborVideo(-1); }
+    QString nextVideo() const    { return neighborVideo(+1); }
     bool controlsEnabled() const { return controls_enabled_; }
     bool playing() const         { return run_decode_thread && !pause_flag; }
     bool reversing() const       { return reverse_flag; }
@@ -380,7 +384,7 @@ public:
     Q_INVOKABLE void openAsStill(bool selected);
     // この 1 枚 → 連番（今の画像の位置から）。この並びは次からまた連番で開く
     Q_INVOKABLE void openAsSequence();
-    // 1 枚の画像: 同じフォルダの前（-1）・次（+1）の画像へ。端では何もしない
+    // 1 枚の画像・動画: 同じフォルダの前（-1）・次（+1）の画像・動画へ。端では何もしない（連番にはない）
     Q_INVOKABLE void openNeighbor(int step);
     Q_INVOKABLE bool isSupportedFile(const QUrl& url) const;
     Q_INVOKABLE void closeFile();
@@ -503,7 +507,9 @@ private:
     bool        opening_ = false;     // 開き始めてから最初のコマが出るまで
     bool        openingStill_ = false;
     bool        noticeSequence_ = false;   // 開き終わったら sequenceNotice を出す
-    QString     siblingDir_;          // 前後の画像: フォルダと、その中の画像の名前順の一覧
+    QString     neighborVideo(int step) const;
+    bool        startPaused_ = false; // 止めたまま前後の動画へ移った: 最初のコマで止めておく
+    QString     siblingDir_;          // 前後の画像・動画: フォルダと、その中の画像か動画の名前順の一覧
     QStringList siblings_;
     int         siblingIndex_ = -1;
     int         neighborQueue_ = 0;   // 開いている途中に押された前後の移動（開き終わってからまとめて動く）

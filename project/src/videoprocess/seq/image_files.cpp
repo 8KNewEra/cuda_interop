@@ -135,11 +135,16 @@ QStringList ImageSequence::imagesIn(const QString& dir)
     const QStringList all = QDir(dir).entryList(QDir::Files, QDir::Unsorted);
     for (const QString& name : all)
         if (isImageFile(name)) list << name;
-    std::sort(list.begin(), list.end(), [](const QString& a, const QString& b) {
+    sortByName(list);
+    return list;
+}
+
+void ImageSequence::sortByName(QStringList& names)
+{
+    std::sort(names.begin(), names.end(), [](const QString& a, const QString& b) {
         const int c = compareNatural(a, b);
         return c != 0 ? c < 0 : a < b;   // 図2 と 図02 などの順も決まるように
     });
-    return list;
 }
 
 // n 以下で最も大きい番号の位置（抜けていれば手前の画像）

@@ -39,6 +39,22 @@ bool PlayerController::isSupportedFile(const QUrl& url) const
     return url.isLocalFile() && fi.isFile();
 }
 
+// 動画とみなす拡張子（ファイル選択の絞り込みと、前後の動画の一覧）
+static const QStringList& videoPatterns()
+{
+    static const QStringList list = QStringLiteral("*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.mxf *.ts *.m2ts *.mts *.mpg *.mpeg *.wmv *.flv *.nut *.y4m *.ivf").split(' ');
+    return list;
+}
+
+// フォルダの中の動画のファイル名を名前順で。current（今のファイル）は拡張子によらず入れる
+static QStringList videosIn(const QString& dir, const QString& current)
+{
+    QStringList list = QDir(dir).entryList(videoPatterns(), QDir::Files, QDir::Unsorted);
+    if (!list.contains(current, Qt::CaseInsensitive)) list << current;
+    ImageSequence::sortByName(list);
+    return list;
+}
+
 void PlayerController::openFileDialog()
 {
     QString startDir = QFileInfo(g_AppSettings.decode_path).absolutePath();
@@ -51,7 +67,7 @@ void PlayerController::openFileDialog()
     dlg->setDirectory(startDir);
     dlg->setFileMode(QFileDialog::ExistingFile);
     // 画像は番号が付いていて同じ並びが 2 枚以上あれば連番（1 枚選べばよい）、そうでなければ 1 枚の画像として開く
-    const QString videos = QStringLiteral("*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.mxf *.ts *.m2ts *.mts *.mpg *.mpeg *.wmv *.flv *.nut *.y4m *.ivf");
+    const QString videos = videoPatterns().join(' ');
     const QString images = QStringLiteral("*.png *.jpg *.jpeg *.tif *.tiff *.exr *.dpx *.cin *.bmp *.tga *.webp *.hdr *.jp2 *.j2k *.jxl");
     dlg->setNameFilters({ tr("動画・画像ファイル (%1 %2)").arg(videos, images),
                           tr("動画ファイル (%1)").arg(videos),
@@ -67,7 +83,7 @@ void PlayerController::openFile(const QUrl& url)
 {
     GuiActivity::Scope gui("openFile");
     if (refuseOnGpuFault()) return;
-    siblingDir_.clear();   // 前後の画像の一覧はここで取り直す（移動の間は使い回す）
+    siblingDir_.clear();   // 前後の画像・動画の一覧はここで取り直す（移動の間は使い回す）
     layerWanted_.reset();
     turnWanted_.reset();
     openPath(url.isLocalFile() ? url.toLocalFile() : url.toString(), OpenAs::Auto);
@@ -102,11 +118,11 @@ bool PlayerController::openPath(const QString& filePath, OpenAs as)
     group_ = group.valid() ? group : ImageSequence();
     noticeSequence_ = asSequence && as == OpenAs::Auto;
     openingStill_ = probe_.seq.still();
+    startPaused_ = false;
     siblingIndex_ = -1;
-    if (openingStill_) {
-        const QFileInfo fi(filePath);
+    if (const QFileInfo fi(filePath); openingStill_ || (!probe_.seq.valid() && fi.isFile())) {
         const QString dir = fi.absolutePath();
-        if (siblingDir_ != dir) { siblingDir_ = dir; siblings_ = ImageSequence::imagesIn(dir); }
+        if (siblingDir_ != dir) { siblingDir_ = dir; siblings_ = openingStill_ ? ImageSequence::imagesIn(dir) : videosIn(dir, fi.fileName()); }
         for (int i = 0; i < int(siblings_.size()); i++)
             if (siblings_[i].compare(fi.fileName(), Qt::CaseInsensitive) == 0) { siblingIndex_ = i; break; }
     }
@@ -193,20 +209,28 @@ void PlayerController::openAsSequence()
 
 void PlayerController::openNeighbor(int step)
 {
-    if (!stillImage() || encoding() || step == 0) return;
+    if (siblingIndex_ < 0 || encoding() || step == 0) return;
     if (opening_) {   // 開いている途中: 行き先の番号だけ進めて、開き終わってから 1 回で動く（連打しても開くのは重ならない）
         const int to = std::clamp(siblingIndex_ + neighborQueue_ + step, 0, std::max(0, int(siblings_.size()) - 1));
-        if (siblingIndex_ >= 0 && to - siblingIndex_ != neighborQueue_) { neighborQueue_ = to - siblingIndex_; emit stateChanged(); }
+        if (to - siblingIndex_ != neighborQueue_) { neighborQueue_ = to - siblingIndex_; emit stateChanged(); }
         return;
     }
-    if (!controls_enabled_ || siblingIndex_ < 0 || refuseOnGpuFault()) return;
+    if (!run_decode_thread || !controls_enabled_ || refuseOnGpuFault()) return;
     const int to = std::clamp(siblingIndex_ + step, 0, int(siblings_.size()) - 1);
     if (to == siblingIndex_) return;
-    if (openPath(siblingDir_ + '/' + siblings_[to], OpenAs::Still)) return;
-    // 開けない画像（壊れている・消された）は一覧から外す（もう一度押すとその先へ進める）
+    const bool still = openSeq_.still(), paused = !still && !play_intent_;
+    if (openPath(siblingDir_ + '/' + siblings_[to], still ? OpenAs::Still : OpenAs::Auto)) { startPaused_ = paused; return; }
+    // 開けないもの（壊れている・消された）は一覧から外す（もう一度押すとその先へ進める）
     siblings_.removeAt(to);
     if (to < siblingIndex_) --siblingIndex_;
     emit stateChanged();
+}
+
+QString PlayerController::neighborVideo(int step) const
+{
+    if (stillImage() || siblingIndex_ < 0 || (!run_decode_thread && !opening_)) return QString();
+    const int i = siblingIndex_ + neighborQueue_ + step;
+    return i >= 0 && i < siblings_.size() ? siblings_[i] : QString();
 }
 
 void PlayerController::flushNeighborQueue()
@@ -697,7 +721,7 @@ void PlayerController::tryFinishPreparing()
     if (engine_) engine_->restartWorkMeasure();
     expandMs_.clear();
     setControlsEnabled(true);
-    if (!openSeq_.still()) {   // 1 枚の画像は最初のコマを出したまま止めておく（回すと同じ画像を毎コマ処理し続ける）
+    if (!openSeq_.still() && !std::exchange(startPaused_, false)) {   // 1 枚の画像は最初のコマを出したまま止めておく（回すと同じ画像を毎コマ処理し続ける）
         setPlayIntent(true);
         emit send_manual_resumeplayback();
     }

@@ -524,7 +524,7 @@ flowchart LR
 ## 6. 操作・状態
 
 - 全画面（F11）でも、重ね表示（動画情報・ヒストグラム・波形・性能 HUD）は表示トグルの状態どおりに出す（タイトルバーと操作パネルは隠す）。
-- ショートカット: Space（再生 / 一時停止）、← →（1 枚の画像: 前後の画像）、R / Shift+R（右 / 左へ 90° 回転）、H / V（左右 / 上下反転）、D（HDR 素材の表示の切り替え。選んだものを少しの間だけ映像の下に出す）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
+- ショートカット: Space（再生 / 一時停止）、← →（1 枚の画像: 前後の画像）、PageUp / PageDown（同じフォルダの前後の動画・画像）、R / Shift+R（右 / 左へ 90° 回転）、H / V（左右 / 上下反転）、D（HDR 素材の表示の切り替え。選んだものを少しの間だけ映像の下に出す）、F11（映像だけ全画面）、Esc（全画面解除）、Ctrl+O（開く）、Ctrl+I（プロパティ）、Ctrl+Shift+P（性能 HUD）。
   context は既定の `Qt.WindowShortcut` にする（`Qt.ApplicationShortcut` は使わない）。QML の窓は見えない QQuickWindow（`QQuickRenderControl` で
   PresentHost に描く）で、Qt Quick Controls の判定は ApplicationShortcut を「その item の窓が見えているか」で決め、見える窓（`renderWindow`）に
   置き換えないので一度も効かない。WindowShortcut は見える窓に置き換えて、その窓がアクティブかで決める（2026-11-29）。

@@ -121,6 +121,9 @@ Page {
     // 1 枚の画像: 前後の画像へ（開いている途中の分は player がためておく）
     Shortcut { sequence: "Left";  enabled: !win.modalOpen && player.stillImage && !player.encoding; onActivated: player.openNeighbor(-1) }
     Shortcut { sequence: "Right"; enabled: !win.modalOpen && player.stillImage && !player.encoding; onActivated: player.openNeighbor(1) }
+    // 前後の動画・画像へ（同上）
+    Shortcut { sequence: "PgUp";   enabled: !win.modalOpen && !player.encoding; onActivated: player.openNeighbor(-1) }
+    Shortcut { sequence: "PgDown"; enabled: !win.modalOpen && !player.encoding; onActivated: player.openNeighbor(1) }
     // 向き（TurnChip）
     Shortcut { sequence: "R";       enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("right") }
     Shortcut { sequence: "Shift+R"; enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("left") }

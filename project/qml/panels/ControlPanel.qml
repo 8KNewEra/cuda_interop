@@ -364,58 +364,86 @@ Rectangle {
                 color: Theme.panel2
                 border.color: Theme.border
 
+                // 両端: 前後の動画（同じフォルダに動画がほかにもあるときだけ）。開いている途中に押した分は、開き終わってから動く
                 Row {
                     id: transport
                     anchors.centerIn: parent
-                    spacing: 4
-                    enabled: root.active
+                    spacing: btnGap
+                    readonly property bool canMove: player.prevVideo !== "" || player.nextVideo !== ""
+                    // 前後の動画のボタンが増えて、狭い窓で右のグループに重なるときは詰める
+                    readonly property bool tight: canMove && transportBox.parent.width < 1240
+                    readonly property int  btnW: tight ? 38 : 44
+                    readonly property int  btnGap: tight ? 2 : 4
 
-                    IconButton { paths: root.icCutStart; iconColor: Theme.marker; strokeWidth: 2.2; tip: "開始位置を設定  ["; onClicked: player.cutStart() }
-                    IconButton { paths: root.icToStart; tip: "範囲の先頭へ  |◀"; onClicked: player.toRangeStart() }
                     IconButton {
-                        paths: root.icBack
-                        caption: (player.jumpMode, player.jumpValue, player.jumpLabel(false))
-                        tip: "ジャンプ量だけ戻る  ◀|"
-                        onClicked: player.stepBack()
+                        implicitWidth: transport.btnW
+                        visible: transport.canMove
+                        paths: ["M15 5l-7 7 7 7"]; strokeWidth: 2.2
+                        enabled: player.prevVideo !== "" && !player.encoding
+                        tip: "前の動画（PageUp）\n" + player.prevVideo
+                        onClicked: player.openNeighbor(-1)
                     }
-                    IconButton { paths: root.icReverse; tip: "逆再生  ◀"; onClicked: player.reverse() }
+                    Row {
+                        spacing: transport.btnGap
+                        enabled: root.active
 
-                    // 再生 / 一時停止
-                    AbstractButton {
-                        id: playBtn
-                        implicitWidth: 56; implicitHeight: 48
-                        anchors.verticalCenter: parent.verticalCenter
-                        focusPolicy: Qt.NoFocus
-                        hoverEnabled: true
-                        opacity: enabled ? 1 : 0.4
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 500
-                        ToolTip.text: "再生 / 一時停止（Space）"
-                        onClicked: player.togglePlay()
-                        background: Rectangle {
-                            radius: 12
-                            color: playBtn.down ? Qt.darker(Theme.accent, 1.1) : (playBtn.hovered ? Qt.lighter(Theme.accent, 1.08) : Theme.accent)
+                        IconButton { implicitWidth: transport.btnW; paths: root.icCutStart; iconColor: Theme.marker; strokeWidth: 2.2; tip: "開始位置を設定  ["; onClicked: player.cutStart() }
+                        IconButton { implicitWidth: transport.btnW; paths: root.icToStart; tip: "範囲の先頭へ  |◀"; onClicked: player.toRangeStart() }
+                        IconButton {
+                            implicitWidth: transport.btnW
+                            paths: root.icBack
+                            caption: (player.jumpMode, player.jumpValue, player.jumpLabel(false))
+                            tip: "ジャンプ量だけ戻る  ◀|"
+                            onClicked: player.stepBack()
                         }
-                        contentItem: Item {
-                            Icon {
-                                anchors.centerIn: parent
-                                size: 22
-                                filled: true
-                                color: Theme.accentInk
-                                paths: player.playing && !player.reversing ? root.icPause : root.icPlay
+                        IconButton { implicitWidth: transport.btnW; paths: root.icReverse; tip: "逆再生  ◀"; onClicked: player.reverse() }
+
+                        // 再生 / 一時停止
+                        AbstractButton {
+                            id: playBtn
+                            implicitWidth: 56; implicitHeight: 48
+                            anchors.verticalCenter: parent.verticalCenter
+                            focusPolicy: Qt.NoFocus
+                            hoverEnabled: true
+                            opacity: enabled ? 1 : 0.4
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 500
+                            ToolTip.text: "再生 / 一時停止（Space）"
+                            onClicked: player.togglePlay()
+                            background: Rectangle {
+                                radius: 12
+                                color: playBtn.down ? Qt.darker(Theme.accent, 1.1) : (playBtn.hovered ? Qt.lighter(Theme.accent, 1.08) : Theme.accent)
+                            }
+                            contentItem: Item {
+                                Icon {
+                                    anchors.centerIn: parent
+                                    size: 22
+                                    filled: true
+                                    color: Theme.accentInk
+                                    paths: player.playing && !player.reversing ? root.icPause : root.icPlay
+                                }
                             }
                         }
-                    }
 
-                    IconButton { paths: root.icStop; iconSize: 16; strokeWidth: 2.2; tip: "停止  ■"; onClicked: player.stop() }
-                    IconButton {
-                        paths: root.icFwd
-                        caption: (player.jumpMode, player.jumpValue, player.jumpLabel(true))
-                        tip: "ジャンプ量だけ進む  |▶"
-                        onClicked: player.stepForward()
+                        IconButton { implicitWidth: transport.btnW; paths: root.icStop; iconSize: 16; strokeWidth: 2.2; tip: "停止  ■"; onClicked: player.stop() }
+                        IconButton {
+                            implicitWidth: transport.btnW
+                            paths: root.icFwd
+                            caption: (player.jumpMode, player.jumpValue, player.jumpLabel(true))
+                            tip: "ジャンプ量だけ進む  |▶"
+                            onClicked: player.stepForward()
+                        }
+                        IconButton { implicitWidth: transport.btnW; paths: root.icToEnd; tip: "範囲の末尾へ  ▶|"; onClicked: player.toRangeEnd() }
+                        IconButton { implicitWidth: transport.btnW; paths: root.icCutEnd; iconColor: Theme.marker; strokeWidth: 2.2; tip: "終了位置を設定  ]"; onClicked: player.cutEnd() }
                     }
-                    IconButton { paths: root.icToEnd; tip: "範囲の末尾へ  ▶|"; onClicked: player.toRangeEnd() }
-                    IconButton { paths: root.icCutEnd; iconColor: Theme.marker; strokeWidth: 2.2; tip: "終了位置を設定  ]"; onClicked: player.cutEnd() }
+                    IconButton {
+                        implicitWidth: transport.btnW
+                        visible: transport.canMove
+                        paths: ["M9 5l7 7-7 7"]; strokeWidth: 2.2
+                        enabled: player.nextVideo !== "" && !player.encoding
+                        tip: "次の動画（PageDown）\n" + player.nextVideo
+                        onClicked: player.openNeighbor(1)
+                    }
                 }
             }
 

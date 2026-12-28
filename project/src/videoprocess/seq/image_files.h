@@ -62,6 +62,7 @@ struct ImageSequence
     static bool isScreenshotName(const QString& path);
     // フォルダの中の画像のファイル名を、数字の大きさを見た名前順で（図2 → 図10）
     static QStringList imagesIn(const QString& dir);
+    static void sortByName(QStringList& names);
 
 private:
     QString path(int i) const { return dir + '/' + names[size_t(i)]; }
