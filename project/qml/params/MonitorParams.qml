@@ -301,4 +301,17 @@ ColumnLayout {
         value: player.screenGamma
         onPicked: (v) => player.screenGamma = v
     }
+
+    Rectangle { Layout.fillWidth: true; Layout.topMargin: 2; Layout.bottomMargin: 2; height: 1; color: Theme.border }
+
+    // ---- HMD ----
+    Choice {
+        title: "HMD に表示"
+        status: hmd.status
+        tip: "SteamVR でつないだ HMD に表示（Ctrl + H）\nトリガー・A / X: 再生 / 一時停止、B / Y: 正面を合わせる\nスティック 左右: 10 秒移動、上下: スクリーンの大きさ"
+        pickable: !hmd.busy
+        options: [{ text: "オフ", value: false }, { text: "オン", value: true, tip: "VR 映像は頭の向きに合わせて、普通の映像は正面のスクリーンに表示" }]
+        value: hmd.on
+        onPicked: (v) => hmd.on = v
+    }
 }

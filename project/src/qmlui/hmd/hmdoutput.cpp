@@ -1,0 +1,258 @@
+#include "src/qmlui/hmd/hmdoutput.h"
+#include "src/qmlui/engine/videoengine.h"
+#include "src/qmlui/present/d3d11framesync.h"
+#include "src/main/apicheck.h"
+#include "src/qmlui/hmd/hmdsession.h"   // windows.h を読む。small などの名前がマクロになるので、engine のヘッダーより後に
+
+#include <QDebug>
+#include <cuda_d3d11_interop.h>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+constexpr float  kScreenDist = 2.0f;                          // スクリーンまで（m）
+constexpr float  kScreenMin = 1.0f, kScreenMax = 5.5f;        // 幅（m）。2 m 先で約 28°〜108°
+constexpr double kSeekSeconds = 10.0;
+constexpr qint64 kReportNs = 10'000'000'000;                  // ログに出す間隔
+
+// 描画の GPU の時間（待たずに読む）
+class GpuTimer
+{
+public:
+    struct Marks { cudaEvent_t start = nullptr, begin = nullptr, end = nullptr; bool busy = false; };
+    ~GpuTimer() { for (Marks& m : ring_) for (cudaEvent_t e : { m.start, m.begin, m.end }) if (e) cudaEventDestroy(e); }
+    bool create()
+    {
+        for (Marks& m : ring_) for (cudaEvent_t* e : { &m.start, &m.begin, &m.end }) if (!CUDA_OK(cudaEventCreate(e))) return false;
+        return true;
+    }
+    Marks* next() { return ring_[put_].busy ? nullptr : &ring_[put_]; }   // 前の計測がまだ終わっていなければ、このコマは測らない
+    void   posted() { ring_[put_].busy = true; put_ = (put_ + 1) % kRing; }
+    // 終わったもの 1 つ: waitMs = 動画のコマの書き込みを待った時間、drawMs = 描いた時間
+    bool take(float& waitMs, float& drawMs)
+    {
+        Marks& m = ring_[take_];
+        if (!m.busy || cudaEventQuery(m.end) != cudaSuccess) return false;
+        const bool good = cudaEventElapsedTime(&waitMs, m.start, m.begin) == cudaSuccess && cudaEventElapsedTime(&drawMs, m.begin, m.end) == cudaSuccess;
+        if (!good) { cudaGetLastError(); waitMs = drawMs = 0; }
+        m.busy = false;
+        take_ = (take_ + 1) % kRing;
+        return true;
+    }
+private:
+    static constexpr int kRing = 8;
+    Marks ring_[kRing];
+    int put_ = 0, take_ = 0;
+};
+
+// 10 秒ごとのまとめ
+struct Stats
+{
+    int    frames = 0, late = 0, kept = 0, video = 0, timed = 0;
+    float  wait = 0, waitMax = 0, draw = 0, drawMax = 0;
+    double endMs = 0, endMax = 0;
+    qint64 spanNs = 0;     // 続けて描いていた時間（fps の計算）
+    void report() const
+    {
+        if (frames < 10) return;
+        qInfo().noquote() << QString("[HMD] 平均 %1 fps、%2 コマ: 間に合わなかった %3、前の絵を出し直した %4、動画の新しいコマ %5。描画 GPU 平均 %6 / 最大 %7 ms、"
+                                     "動画のコマの書き込み待ち 平均 %8 / 最大 %9 ms")
+                                 .arg(spanNs > 0 ? frames * 1e9 / double(spanNs) : 0.0, 0, 'f', 0).arg(frames).arg(late).arg(kept).arg(video)
+                                 .arg(timed ? draw / timed : 0.0f, 0, 'f', 2).arg(drawMax, 0, 'f', 2)
+                                 .arg(timed ? wait / timed : 0.0f, 0, 'f', 2).arg(waitMax, 0, 'f', 2)
+                          + QString("、ランタイムへ渡す CPU 平均 %1 / 最大 %2 ms").arg(endMs / frames, 0, 'f', 2).arg(endMax, 0, 'f', 2);
+    }
+};
+} // namespace
+
+HmdOutput::~HmdOutput()
+{
+    stop_ = true;
+    if (thread_.joinable()) thread_.join();
+    engine_->setHmdOn(false);
+}
+
+void HmdOutput::setOn(bool on)
+{
+    if (on == on_ || (on && busy())) return;
+    if (!on) {
+        on_ = false;
+        stop_ = true;             // スレッドが終わると finished が来る
+        status_ = tr("終了しています…");
+        emit changed();
+        return;
+    }
+    if (!engine_->setHmdOn(true)) { emit failed(tr("CUDA の準備に失敗しました。")); return; }
+    on_ = true;
+    stop_ = false;
+    status_ = tr("HMD を待っています…");
+    thread_ = std::thread([this] { run(); });
+    emit changed();
+}
+
+void HmdOutput::post(const QString& status)
+{
+    QMetaObject::invokeMethod(this, [this, status] {
+        if (!on_ || status == status_) return;
+        status_ = status;
+        emit changed();
+    }, Qt::QueuedConnection);
+}
+
+void HmdOutput::finished(const QString& error)
+{
+    if (thread_.joinable()) thread_.join();
+    engine_->setHmdOn(false);
+    on_ = false;
+    status_.clear();
+    emit changed();
+    if (!error.isEmpty()) {
+        qWarning().noquote() << "[HMD]" << error;
+        emit failed(error);
+    }
+}
+
+void HmdOutput::run()
+{
+    QString error;
+    {
+        HmdSession session;
+        std::string why;
+        int device = -1;
+        if (!CUDA_OK(cudaSetDevice(engine_->hmdDevice()))) error = tr("CUDA の準備に失敗しました。");
+        else if (!session.open(stop_, why)) error = QString::fromStdString(why);
+        else if (!CUDA_OK(cudaD3D11GetDevice(&device, session.adapter())) || device != engine_->hmdDevice())
+            error = tr("HMD と画面の GPU が違うため表示できません。");   // 全解像度の画像は画面の GPU にある
+        else {
+            try { loop(session); }
+            catch (const QString& e) { error = e; }
+        }
+    }
+    if (stop_) error.clear();   // 自分で止めた
+    QMetaObject::invokeMethod(this, [this, error] { finished(error); }, Qt::QueuedConnection);
+}
+
+void HmdOutput::loop(HmdSession& session)
+{
+    // 描く先（画面の組と同じ種類のテクスチャ）と、D3D11 との順番のフェンス
+    struct Work
+    {
+        cudaStream_t stream = nullptr;
+        DisplayTexture tex;
+        D3D11FrameSync sync;
+        GpuTimer timer;
+        ~Work()
+        {
+            if (stream) { cudaStreamSynchronize(stream); cudaStreamDestroy(stream); }
+            tex.release();
+            sync.destroy();
+        }
+    } w;
+    QString why;
+    int least = 0, greatest = 0;
+    CUDA_OK(cudaDeviceGetStreamPriorityRange(&least, &greatest));
+    if (!CUDA_OK(cudaStreamCreateWithPriority(&w.stream, cudaStreamNonBlocking, greatest)) || !w.timer.create()) throw tr("CUDA の準備に失敗しました。");
+    if (!w.sync.create(session.device(), session.context(), &why) || !w.tex.create(session.device(), QSize(session.eyeW() * 2, session.eyeH()), &why)) throw why;
+
+    std::string err;
+    Stats st;
+    quint64 copied = 0, lastSerial = 0;
+    XrTime  lastTime = 0;
+    qint64  reportAt = mono_now_ns() + kReportNs, exitBy = 0;
+    float   yaw = 0;
+    XrVector3f center{};
+    bool centered = false, stickUsed = false, shown = false;
+    int errors = 0;
+
+    while (session.poll()) {
+        const qint64 now = mono_now_ns();
+        if (stop_ && !exitBy) { session.requestExit(); exitBy = now + 2'000'000'000; }
+        if (exitBy && now > exitBy) break;   // ランタイムが返事をしない
+        if (!session.running()) { Sleep(10); lastTime = 0; continue; }
+
+        HmdSession::Frame f;
+        if (!session.beginFrame(f, err)) throw QString::fromStdString(err);
+        if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
+        const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
+        if (f.draw && session.visible() && (!centered || session.recenterPressed())) {
+            const XrQuaternionf& q = f.eye[0].pose.orientation;
+            const VrAxes a = vrPoseAxes(q.x, q.y, q.z, q.w, 0);
+            yaw = std::atan2(a.fx, a.fz);
+            center = { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) };
+            centered = true;
+        }
+        if (session.playPressed()) emit playPause();
+        const float sx = session.stickX(), sy = session.stickY();
+        if (!stickUsed && std::fabs(sx) > 0.7f) { stickUsed = true; emit seek(sx > 0 ? kSeekSeconds : -kSeekSeconds); }
+        else if (std::fabs(sx) < 0.4f) stickUsed = false;
+        if (std::fabs(sy) > 0.5f && std::fabs(sy) > std::fabs(sx)) screenW_ = std::clamp(screenW_ * (1.0f + sy * 0.012f), kScreenMin, kScreenMax);
+
+        HmdDrawn drawn = HmdDrawn::Keep;
+        if (f.draw) {
+            HmdDraw d;
+            d.stream = w.stream;
+            d.out = w.tex.surf;
+            d.eyeW = session.eyeW();
+            d.eyeH = session.eyeH();
+            d.screenDist = kScreenDist;
+            d.screenW = screenW_;
+            for (int i = 0; i < 2; ++i) {
+                const HmdSession::Eye& v = f.eye[i];
+                HmdEye& e = d.eye[i];
+                e.axes = vrPoseAxes(v.pose.orientation.x, v.pose.orientation.y, v.pose.orientation.z, v.pose.orientation.w, yaw);
+                const float dx = v.pose.position.x - center.x, dz = center.z - v.pose.position.z, c = std::cos(yaw), s = std::sin(yaw);
+                e.x = c * dx - s * dz;
+                e.y = v.pose.position.y - center.y;
+                e.z = s * dx + c * dz;
+                e.left = std::tan(v.fov.angleLeft);
+                e.right = std::tan(v.fov.angleRight);
+                e.up = std::tan(v.fov.angleUp);
+                e.down = std::tan(v.fov.angleDown);
+            }
+            GpuTimer::Marks* m = w.timer.next();
+            quint64 serial = lastSerial;
+            const bool free = w.sync.cudaWaitDrawn(copied, w.stream);   // 前の絵の写しが終わってから上書きする
+            if (m && !CUDA_OK(cudaEventRecord(m->start, w.stream))) m = nullptr;
+            if (m) d.begin = m->begin;
+            if (free) drawn = engine_->drawHmd(d, serial);
+            if (drawn == HmdDrawn::Drawn) {
+                if (m && CUDA_OK(cudaEventRecord(m->end, w.stream))) w.timer.posted();
+                const quint64 wrote = w.sync.cudaSignalWrote(w.stream);
+                if (!wrote) CUDA_OK(cudaStreamSynchronize(w.stream));
+                w.sync.d3dWaitWrote(wrote);
+                if (session.submit(f, w.tex.tex, err)) errors = 0;
+                else if (++errors >= 10) throw QString::fromStdString(err);
+                copied = w.sync.endDraw();
+                if (serial != lastSerial) { lastSerial = serial; ++st.video; }
+            }
+        }
+        const qint64 t0 = mono_now_ns();
+        if (session.endFrame(f, drawn != HmdDrawn::None, err)) { if (!f.draw) errors = 0; }
+        else if (++errors >= 10) throw QString::fromStdString(err);
+
+        // 計測
+        for (float a, b; w.timer.take(a, b); ) {
+            st.wait += a; st.waitMax = std::max(st.waitMax, a);
+            st.draw += b; st.drawMax = std::max(st.drawMax, b);
+            ++st.timed;
+        }
+        if (f.draw && f.period > 0) {
+            const double endMs = (mono_now_ns() - t0) / 1e6;
+            st.endMs += endMs;
+            st.endMax = std::max(st.endMax, endMs);
+            if (lastTime) st.spanNs += f.time - lastTime;
+            if (lastTime) st.late += std::max(0, int(std::lround(double(f.time - lastTime) / double(f.period))) - 1);
+            lastTime = f.time;
+            ++st.frames;
+            if (drawn == HmdDrawn::Keep) ++st.kept;
+            if (!shown) { shown = true; post(tr("表示中")); }
+        } else lastTime = 0;
+        if (now > reportAt) {
+            st.report();
+            st = Stats();
+            reportAt = now + kReportNs;
+        }
+    }
+    st.report();
+    if (!stop_ && session.lost()) throw tr("HMD との接続が切れました。");   // HMD の中のメニューから終えたときは、静かにオフにする
+}

@@ -29,6 +29,9 @@ struct ViewArgs
     // 同じ画像の線形補間の texture object（0..1 の float。縮小・拡大の読み。面の継ぎ目は 4 点を読んで補間: split_image.h）
     SplitTex procLinear;
     SplitTex origLinear;
+    // 処理後を 1/procSmallK に縮めた画像（リニアの RGBA16F の線形補間。HMD がオンのとき engine が作る: RENDER_CORE.md 10）。あれば縮小表示はこちらから読む
+    cudaTextureObject_t procSmall = 0;
+    int   procSmallK = 1;
     int   srcW = 0, srcH = 0;
     // 向き（TurnBits）と、直した後の画像の大きさ。映す範囲・比較の境目・縞・市松模様は直した後の座標、画素を読む位置とタイルの境界は元画像
     int   turn = 0;
@@ -41,6 +44,8 @@ struct ViewArgs
     // 出力（表示用の組のテクスチャ。RGBA16F = D3D11 の R16G16B16A16_FLOAT。outW × outH だけ書く）
     cudaSurfaceObject_t out = 0;
     int   outW = 0, outH = 0;
+    int   outX = 0;                     // HMD（1 枚に両目を横に並べて描く）: この目の左端
+    int   procIsLinear = 0;             // HMD: procLinear はもうリニア（SDR 素材の縮めた画像）
     int   nearest = 0;                  // 拡大を最近傍で（元の 1 画素が画面の 1.5px 以上）
     // 速さ重視のフィルタ（IMG_PROCESS_CORE.md 5.7）: 処理後を proc からではなく、縮めて（拡大表示なら見えている所を切り出して）フィルタを
     //   かけた小さい画像から読む。ptr が null なら使わない。小さい画像は元画像の向きのまま、画素 (i, j) が元画像の

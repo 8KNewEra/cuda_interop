@@ -248,7 +248,9 @@ void PlayerController::tryPresent(bool force)
     }
     // G が一番早い sync より後なら、この vblank の描画を積むまで待つ（vblankDrawIssued で戻る）。
     // 描画の後ろに処理を積むことで、描画が処理を待って vblank に遅れない。描画が終わるまで（drawPending）も待つ（RENDER_CORE.md 2.2）
-    if (!force && (G > gMin || engine_->drawPending())) {
+    // HMD で見ている間は 1 vblank 先の分まで積む（処理が 1 周期を少し超えるコマが混ざっても、毎 vblank 1 コマを流し続ける）
+    const quint64 ahead = engine_->uploadingFirst() ? 1 : 0;
+    if (!force && (G > gMin + ahead || engine_->drawPending())) {
         plannedGen_ = G;
         return;
     }
@@ -269,7 +271,7 @@ void PlayerController::tryPresent(bool force)
     // リフレッシュより速い再生は次のデコードを促さない（刻みに任せる。促すと再生速度より速くデコードしてしまう）
     replyDecode(!overRefresh_);
     lastTargetGen_    = G;
-    pickAnchorNs_     = syncAt(G) - latencyNs;   // コマを選ぶ時刻の格子（デコーダが出ないコマを捨てる見込み。syncDecodeSkip）
+    pickAnchorNs_     = engine_->uploadingFirst() ? now : syncAt(G) - latencyNs;   // コマを選ぶ時刻の格子（デコーダが出ないコマを捨てる見込み。syncDecodeSkip）
 
     // 次のコマの理想の時刻。遅れても起点は取り直さず、理想を過ぎたコマを捨てて追いつく（0.25 秒以上遅れたら取り直す）
     if (!overRefresh_) {
@@ -443,6 +445,24 @@ int PlayerController::presentEveryVblanks(double perNs, qint64 now)
         presentLoweredAtNs_ = 0;
     }
     const int n = presentEveryN_;
+    if (engine_ && engine_->hmdWatching()) {
+        // HMD で見ている間: 処理を続けて流すので、1 コマの GPU の仕事（中央値。順番待ちを含まない）だけで決める。1 周期を少し超えるだけなら
+        //   間隔を広げない（17.5 ms でも毎秒 47 コマ流れる。広げると 30 に落ちる。RENDER_CORE.md 10）
+        const double work = engine_->gpuWorkMedianMs();
+        if (work <= 0 || perMs <= 0) return n;
+        const int up = (std::max)(1, int(std::ceil(work / perMs - 0.4))), down = (std::max)(1, int(std::ceil(work / perMs - 0.3)));
+        if (up > n) {
+            noteIntervalRaise(now);
+            setPresentInterval(up, QString("HMD: 変換と処理 中央値 %1ms").arg(work, 0, 'f', 2), false);
+        } else if (down < n) {
+            if (presentLowerSinceNs_ == 0) presentLowerSinceNs_ = now;
+            else if (now - presentLowerSinceNs_ >= (std::max)(presentLowerWaitNs_ / 8, kLowerWaitMinNs / 2)) {
+                setPresentInterval(down, QString("HMD: 変換と処理 中央値 %1ms").arg(work, 0, 'f', 2), false);
+                presentLoweredAtNs_ = now;
+            }
+        } else presentLowerSinceNs_ = 0;
+        return presentEveryN_;
+    }
     // 1 コマの GPU の仕事 ＋ 描画: 順番待ちを含まない（GPU で動いていた時間だけ）ので、要る間隔の下限
     const double convMed = engine_ ? engine_->gpuWorkMedianMs() : -1.0;
     const int floorN = convMed > 0 ? vblanksFor(convMed + draw) : 1;
@@ -503,7 +523,7 @@ void PlayerController::noteWorkChanged()
 //   表示側の遅れ（1）と GUI の止まり（2）は間隔を広げても直らないので上げない
 void PlayerController::notePresentMiss(int missCls, qint64 now)
 {
-    if (!pacingOn_ || !engine_) return;
+    if (!pacingOn_ || !engine_ || engine_->hmdWatching()) return;   // HMD で見ている間は、画面に 1 vblank 遅れて出てもよい
     // 上げたとき、もう予定を決めて処理してあるコマ（処理済みと裏 = 組の数まで）の遅れは、上げる前の間隔の分なので重ねて上げない
     if (presentFramesSinceRaise_ < engine_->ringSize()) { ++presentFramesSinceRaise_; return; }
     if (missCls != 3) return;
@@ -575,7 +595,7 @@ void PlayerController::notePresentedForCap(qint64 presentNs, int missCls, double
         }
         ++capPresents_;
         // 数えるのは表示側（1）と処理（3）の取りこぼしだけ。GUI（2）はデコードを抑えても直らない
-        if (missCls == 1 || missCls == 3) ++capMisses_;
+        if ((missCls == 1 || missCls == 3) && !engine_->hmdWatching()) ++capMisses_;
     }
     capLastPresentNs_ = now;
     const qint64 el = now - capWinStartNs_;

@@ -52,6 +52,9 @@ template <> __device__ __forceinline__ F3 fetch<float4>(const SplitTex& t, int x
     return { p.x, p.y, p.z };
 }
 
+template <typename P> __device__ __forceinline__ constexpr bool isHdr() { return false; }
+template <> __device__ __forceinline__ constexpr bool isHdr<float4>() { return true; }
+
 // 読んだ値に HDR 素材の補正をかける（SDR 素材の処理後はもうかけてあるので何もしない）
 template <typename P> __device__ __forceinline__ F3 graded(const ViewArgs&, bool, F3 c) { return c; }
 template <> __device__ __forceinline__ F3 graded<float4>(const ViewArgs& a, bool orig, F3 c)
@@ -69,6 +72,11 @@ template <typename P>
 __device__ F3 filtered(const ViewArgs& a, bool orig, float x0, float x1, float y0, float y1)
 {
     const SplitTex& t = orig ? a.origLinear : a.procLinear;
+    const bool small = !orig && a.procSmall;
+    if (small) {
+        const float k = 1.0f / float(a.procSmallK);
+        x0 *= k; x1 *= k; y0 *= k; y1 *= k;
+    }
     const float fw = x1 - x0, fh = y1 - y0;
     const int nx = min(a.maxTaps, max(1, int(ceilf(fw * 0.5f))));
     const int ny = min(a.maxTaps, max(1, int(ceilf(fh * 0.5f))));
@@ -77,8 +85,10 @@ __device__ F3 filtered(const ViewArgs& a, bool orig, float x0, float x1, float y
     for (int j = 0; j < ny; ++j) {
         const float ty = y0 + (float(j) + 0.5f) * sy;   // 画素 i の中心は i + 0.5（線形補間の座標と同じ）
         for (int i = 0; i < nx; ++i) {
-            const float4 v = splitLinear(t, x0 + (float(i) + 0.5f) * sx, ty);
-            const F3 c = graded<P>(a, orig, { v.x, v.y, v.z });
+            const float tx = x0 + (float(i) + 0.5f) * sx;
+            const float4 v = small ? tex2D<float4>(a.procSmall, tx, ty) : splitLinear(t, tx, ty);
+            F3 c = graded<P>(a, orig, { v.x, v.y, v.z });
+            if (small && !isHdr<P>()) c = { hdrSrgbCurve(c.r), hdrSrgbCurve(c.g), hdrSrgbCurve(c.b) };   // 平均はいつもどおり sRGB の値で
             r += c.r; g += c.g; b += c.b;
         }
     }
@@ -252,7 +262,8 @@ __device__ float4 vrLinear(const ViewArgs& a, const SplitTex& t, float u, float 
 }
 
 // 出力 1 画素の色。u, v = 画素の中心の位置、cover = 映像のある割合（180°・魚眼の端をなめらかにする）
-template <typename P>
+//   HMD: 縮小しなくても 2×2 点を読む（頭が細かく動くので、1 点だとちらつく）。SDR 素材はリニアに直して平均し、リニアのまま返す（HDR 素材はもともとリニア）
+template <typename P, bool HMD = false>
 __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u, float& v, float& cover)
 {
     const float px = float(ox) + 0.5f, py = float(oy) + 0.5f;
@@ -262,7 +273,8 @@ __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u,
     const bool inR = vrUnproject(a.vr, px + 1.0f, py, ur, vr), inD = vrUnproject(a.vr, px, py + 1.0f, ud, vd);
     auto step = [&](float d) { d = fabsf(d); return a.vr.wrap && d > a.vr.ew * 0.5f ? a.vr.ew - d : d; };
     const float sx = fmaxf(step(ur - u), fabsf(vr - v)), sy = fmaxf(step(ud - u), fabsf(vd - v));
-    int nx = min(a.maxTaps, max(1, int(ceilf(sx * 0.5f)))), ny = min(a.maxTaps, max(1, int(ceilf(sy * 0.5f))));
+    constexpr int least = HMD ? 2 : 1;
+    int nx = min(a.maxTaps, max(least, int(ceilf(sx * 0.5f)))), ny = min(a.maxTaps, max(least, int(ceilf(sy * 0.5f))));
     if (a.vr.edge) {   // 映像の端
         const float near = 1.5f * fmaxf(sx, sy);
         bool atEdge = in != inR || in != inD;
@@ -282,7 +294,8 @@ __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u,
             float su = u, sv = v;   // 1 個だけなら画素の中心（計算済み）
             if (nx * ny == 1 ? !in : !vrUnproject(a.vr, float(ox) + (float(i) + 0.5f) / float(nx), float(oy) + (float(j) + 0.5f) / float(ny), su, sv)) continue;
             const float4 q = vrLinear(a, t, su, sv);
-            const F3 c = graded<P>(a, orig, { q.x, q.y, q.z });
+            F3 c = graded<P>(a, orig, { q.x, q.y, q.z });
+            if (HMD && !isHdr<P>() && !a.procIsLinear) c = { hdrSrgbToLinear(c.r), hdrSrgbToLinear(c.g), hdrSrgbToLinear(c.b) };
             r += c.r; g += c.g; b += c.b;
             ++n;
         }
@@ -297,7 +310,7 @@ __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u,
 template <typename P> __device__ __forceinline__ float debandLimit() { return 4.0f / 255.0f; }
 template <> __device__ __forceinline__ float debandLimit<ushort4>() { return 2.0f / 255.0f; }   // 10bit 以上は段が細かい
 template <typename P>
-__device__ F3 debanded(const ViewArgs& a, bool sphere, float u, float v, float step, F3 c)
+__device__ __forceinline__ F3 debanded(const ViewArgs& a, bool sphere, float u, float v, float step, F3 c)
 {
     const int ix = int(floorf(u)), iy = int(floorf(v));
     if (a.nearest) { u = float(ix) + 0.5f; v = float(iy) + 0.5f; }
@@ -317,8 +330,9 @@ __device__ F3 debanded(const ViewArgs& a, bool sphere, float u, float v, float s
 template <> __device__ __forceinline__ F3 debanded<float4>(const ViewArgs&, bool, float, float, float, F3 c) { return c; }
 
 // VR = false は普通の表示（VR の分岐を持たない）
+// 必ず展開する（debanded も）: 関数の呼び出しが 1 つでも残ると、コンパイラが引数 a を画素ごとにローカルメモリへ写す（RENDER_CORE.md 10）
 template <typename P, bool VR = false>
-__device__ void viewBody(const ViewArgs& a)
+__device__ __forceinline__ void viewBody(const ViewArgs& a)
 {
     const int ox = blockIdx.x * blockDim.x + threadIdx.x;
     const int oy = blockIdx.y * blockDim.y + threadIdx.y;
@@ -427,6 +441,45 @@ __device__ void viewBody(const ViewArgs& a)
     put(a, ox, oy, c.r, c.g, c.b);
 }
 
+// HMD の片目（RENDER_CORE.md 10）。値はリニア（1.0 = SDR の白）。表示ツールは無い
+//   viewBody と分ける: 表示ツールの分がいらず、90 Hz で両目を描くので小さく保つ
+template <typename P>
+__device__ __forceinline__ void hmdBody(const ViewArgs& a)
+{
+    const int ox = blockIdx.x * blockDim.x + threadIdx.x, oy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (ox >= a.outW || oy >= a.outH) return;
+    float u, v, cover;
+    F3 c = vrFiltered<P, true>(a, false, ox, oy, u, v, cover);
+    if (isHdr<P>() || a.sdrPrim != HDR_PRIM_BT709) {   // SDR への圧縮と原色の変換は、SDR の値（sRGB のカーブ）を返す
+        if (!isHdr<P>()) c = { hdrSrgbCurve(c.r), hdrSrgbCurve(c.g), hdrSrgbCurve(c.b) };
+        c = toDisplay<P>(a, false, peakOf<P>(a, false), c);
+        c = { hdrSrgbToLinear(c.r), hdrSrgbToLinear(c.g), hdrSrgbToLinear(c.b) };
+    }
+    surf2Dwrite(half4(clamp01(c.r) * cover, clamp01(c.g) * cover, clamp01(c.b) * cover), a.out, (a.outX + ox) * int(sizeof(ushort4)), oy);
+}
+
+// HMD 用の縮めた画像（1/k）。向き・リニアの RGBA16F に書く。SDR 素材は 1 画素ずつリニアに直して平均する
+//   （sRGB のカーブのまま平均すると、細かい模様が暗くなる）
+template <bool HDR>
+__device__ __forceinline__ void hmdShrinkBody(const SplitTex& src, cudaSurfaceObject_t out, int w, int h, int k)
+{
+    const int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= w || y >= h) return;
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    // k × k 画素は 1 枚の面に収まる（面の境目は k の倍数。幅・高さは 2k で割り切れる）。番号で引くと引数がローカルメモリに写るので、分岐で選ぶ
+    const int p = src.g.split() ? src.g.planeOf(x * k, y * k) : 0;
+    const cudaTextureObject_t t = p == 0 ? src.t[0] : p == 1 ? src.t[1] : p == 2 ? src.t[2] : src.t[3];
+    const int x0 = src.g.split() ? src.g.localX(x * k) : x * k, y0 = src.g.split() ? src.g.localY(y * k) : y * k;
+    for (int j = 0; j < k; ++j)
+        for (int i = 0; i < k; ++i) {
+            const float4 q = tex2D<float4>(t, float(x0 + i) + 0.5f, float(y0 + j) + 0.5f);
+            if (HDR) { r += q.x; g += q.y; b += q.z; }
+            else { r += hdrSrgbToLinear(q.x); g += hdrSrgbToLinear(q.y); b += hdrSrgbToLinear(q.z); }
+        }
+    const float inv = 1.0f / float(k * k);
+    surf2Dwrite(half4(r * inv, g * inv, b * inv), out, x * int(sizeof(ushort4)), y);
+}
+
 } // namespace
 } // namespace dispgpu
 
@@ -449,6 +502,22 @@ display_view_vr_rgba16_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<ushort4, 
 
 extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
 display_view_vr_rgba16f_kernel(dispgpu::ViewArgs a) { dispgpu::viewBody<float4, true>(a); }
+
+// HMD の片目
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_hmd_rgba8_kernel(dispgpu::ViewArgs a)   { dispgpu::hmdBody<uchar4>(a); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_hmd_rgba16_kernel(dispgpu::ViewArgs a)  { dispgpu::hmdBody<ushort4>(a); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+display_view_hmd_rgba16f_kernel(dispgpu::ViewArgs a) { dispgpu::hmdBody<float4>(a); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+hmd_shrink_sdr_kernel(SplitTex src, cudaSurfaceObject_t out, int w, int h, int k)  { dispgpu::hmdShrinkBody<false>(src, out, w, h, k); }
+
+extern "C" __global__ void __launch_bounds__(dispgpu::kViewBX * dispgpu::kViewBY)
+hmd_shrink_hdr_kernel(SplitTex src, cudaSurfaceObject_t out, int w, int h, int k) { dispgpu::hmdShrinkBody<true>(src, out, w, h, k); }
 
 // 見えている画面を画像保存する: display_view の出力（RGBA16F。SDR の 0..1）→ RGBA8 / RGBA16
 extern "C" __global__ void display_view_pack_kernel(cudaSurfaceObject_t src, uint8_t* dst, size_t pitch, int width, int height, int is16)

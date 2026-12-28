@@ -387,6 +387,7 @@ public:
 
     Q_INVOKABLE void togglePlay();
     Q_INVOKABLE void stop();
+    void seekBy(double seconds);       // 秒だけ移動（HMD のスティック）。再生中なら続ける
     Q_INVOKABLE void reverse();
     Q_INVOKABLE void stepBack();       // ◀| ジャンプ量だけ戻る
     Q_INVOKABLE void stepForward();    // |▶ ジャンプ量だけ進む

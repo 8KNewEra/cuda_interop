@@ -143,6 +143,7 @@ bool PlayerController::initialize()
     connect(engine_, &VideoEngine::fileResourcesReleased, this, &PlayerController::onEngineReleased, Qt::QueuedConnection);
     // この vblank の描画を GPU に積み終えた: 処理を始める時刻を待っていたコマを見直す（描画の後に処理を積む。tryPresent）
     connect(engine_, &VideoEngine::vblankDrawIssued, this, [this] { if (plannedGen_ > 0) tryPresent(); }, Qt::QueuedConnection);
+    connect(engine_, &VideoEngine::uploadBeforeDraw, this, [this] { tryPresent(); }, Qt::DirectConnection);
     // この拍の描画を積んだ後（upload の後）: UI の定期更新を出す（onDrawIssuedUi）
     connect(engine_, &VideoEngine::drawIssued, this, &PlayerController::onDrawIssuedUi, Qt::QueuedConnection);
     // HDR 素材かどうかが変わった（開いた・素材の種類を変えた）

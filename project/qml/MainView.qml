@@ -129,6 +129,7 @@ Page {
     // HDR 素材の表示の切り替え（モニターに合わせる → そのまま → SDR で表示。全画面ではパネルが出ないので、これで変える）
     Shortcut { sequence: "D";       enabled: win.canOperate && (player.hdrSource || player.hdrMonitor)
                onActivated: { if (player.hdrSource) player.hdrMode = (player.hdrMode + 2) % 3; else player.sdrExpand = !player.sdrExpand; hdrNotice.show() } }
+    Shortcut { sequence: "Ctrl+H"; enabled: !win.modalOpen && !hmd.busy; onActivated: hmd.on = !hmd.on }
     Shortcut { sequence: "F11";   enabled: win.canOperate; onActivated: win.toggleFullscreenVideo() }
     Shortcut {
         sequence: "Esc"

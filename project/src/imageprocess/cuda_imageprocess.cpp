@@ -73,6 +73,11 @@ extern "C"{
     __global__ void display_view_vr_rgba8_kernel (dispgpu::ViewArgs a);   // VR・立体
     __global__ void display_view_vr_rgba16_kernel(dispgpu::ViewArgs a);
     __global__ void display_view_vr_rgba16f_kernel(dispgpu::ViewArgs a);
+    __global__ void display_view_hmd_rgba8_kernel (dispgpu::ViewArgs a);  // HMD
+    __global__ void display_view_hmd_rgba16_kernel(dispgpu::ViewArgs a);
+    __global__ void display_view_hmd_rgba16f_kernel(dispgpu::ViewArgs a);
+    __global__ void hmd_shrink_sdr_kernel(SplitTex src, cudaSurfaceObject_t out, int w, int h, int k);
+    __global__ void hmd_shrink_hdr_kernel(SplitTex src, cudaSurfaceObject_t out, int w, int h, int k);
     __global__ void display_view_pack_kernel(cudaSurfaceObject_t src, uint8_t* dst, size_t pitch, int width, int height, int is16);
     __global__ void display_shrink_rgba8_kernel(dispgpu::ViewArgs a, void* dst);
     __global__ void display_shrink_rgba16_kernel(dispgpu::ViewArgs a, void* dst);
@@ -677,18 +682,38 @@ bool CUDA_ImageProcess::display_shrink(const dispgpu::ViewArgs& a, void* dst, bo
     return launch_check(cudaLaunchKernel(k, proc_pixel_grid(a.small.w, a.small.h), dim3(32, 8), args, 0, stream), "display_shrink");
 }
 
-bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream)
+static bool launch_view(const void* k, const dispgpu::ViewArgs& a, const char* name, cudaStream_t stream)
 {
     if (a.outW <= 0 || a.outH <= 0) return true;
     dispgpu::ViewArgs arg = a;
     void* args[] = { &arg };
     const dim3 block(dispgpu::kViewBX, dispgpu::kViewBY);
     const dim3 grid((a.outW + block.x - 1) / block.x, (a.outH + block.y - 1) / block.y);
+    return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), name);
+}
+
+bool CUDA_ImageProcess::display_view_hmd(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream)
+{
+    return launch_view(hdr ? (const void*)display_view_hmd_rgba16f_kernel
+                       : rgba16 ? (const void*)display_view_hmd_rgba16_kernel : (const void*)display_view_hmd_rgba8_kernel, a, "display_view_hmd", stream);
+}
+
+bool CUDA_ImageProcess::hmd_shrink(const SplitTex& src, cudaSurfaceObject_t out, int w, int h, int k, bool hdr, cudaStream_t stream)
+{
+    SplitTex s = src;
+    void* args[] = { &s, &out, &w, &h, &k };
+    const dim3 block(dispgpu::kViewBX, dispgpu::kViewBY);
+    const dim3 grid((w + block.x - 1) / block.x, (h + block.y - 1) / block.y);
+    return launch_check(cudaLaunchKernel(hdr ? (const void*)hmd_shrink_hdr_kernel : (const void*)hmd_shrink_sdr_kernel, grid, block, args, 0, stream), "hmd_shrink");
+}
+
+bool CUDA_ImageProcess::display_view(const dispgpu::ViewArgs& a, bool rgba16, bool hdr, cudaStream_t stream)
+{
     const void* k = a.vr.on ? (hdr ? (const void*)display_view_vr_rgba16f_kernel
                              : rgba16 ? (const void*)display_view_vr_rgba16_kernel : (const void*)display_view_vr_rgba8_kernel)
                   : hdr ? (const void*)display_view_rgba16f_kernel
                   : rgba16 ? (const void*)display_view_rgba16_kernel : (const void*)display_view_rgba8_kernel;
-    return launch_check(cudaLaunchKernel(k, grid, block, args, 0, stream), "display_view");
+    return launch_view(k, a, "display_view", stream);
 }
 
 bool CUDA_ImageProcess::display_view_pack(cudaSurfaceObject_t src, uint8_t* dst, size_t pitch, int width, int height, bool is16, cudaStream_t stream)

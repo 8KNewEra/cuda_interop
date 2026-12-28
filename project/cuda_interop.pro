@@ -12,6 +12,7 @@ win32: LIBS += -ldwmapi         # 実際の vblank の時刻（videoengine_prese
 #   3rdparty/ffmpeg                               : FFmpeg（include / lib / bin）
 #   3rdparty/gpuimg                               : gpuimg（画像保存。include / lib / bin）
 #   3rdparty/nvapi                                : NVAPI（NVIDIA 公開の SDK、MIT）
+#   3rdparty/openxr                               : OpenXR のヘッダー（Khronos の OpenXR-SDK の include/openxr。HMD への表示。DLL は要らない）
 #   実行時の DLL（各 bin/）は exe から見える場所（PATH か exe と同じフォルダ）に置くこと
 THIRDPARTY_DIR = $$PWD/3rdparty
 !exists($$THIRDPARTY_DIR/NVIDIAGPUComputingToolkit/CUDA/v13.0/include/cuda_runtime.h): \
@@ -27,6 +28,11 @@ win32: LIBS += -L$$THIRDPARTY_DIR/nvcomp/lib -lnvcomp
 # NVAPI。displayprobe.cpp でドライバ設定 Deep color を読む
 INCLUDEPATH += $$THIRDPARTY_DIR/nvapi
 win32: LIBS += -L$$THIRDPARTY_DIR/nvapi/amd64 -lnvapi64
+
+# OpenXR（src/qmlui/hmd）
+!exists($$THIRDPARTY_DIR/openxr/openxr.h): error("OpenXR のヘッダーが見つかりません: $$THIRDPARTY_DIR/openxr")
+INCLUDEPATH += $$THIRDPARTY_DIR/openxr
+win32: LIBS += -ladvapi32
 
 
 QT += multimedia
@@ -106,6 +112,10 @@ SOURCES += \
     $$PWD/src/qmlui/present/vblankclock.cpp \
     $$PWD/src/qmlui/present/vblankmeasure.cpp \
     $$PWD/src/qmlui/present/presenthost.cpp \
+    $$PWD/src/qmlui/hmd/hmdoutput.cpp \
+    $$PWD/src/qmlui/hmd/hmdsession.cpp \
+    $$PWD/src/qmlui/hmd/xrruntime.cpp \
+    $$PWD/src/qmlui/engine/videoengine_hmd.cpp \
     $$PWD/src/qmlui/present/dxgiswapchain.cpp \
     $$PWD/src/qmlui/present/hdrdisplay.cpp \
     $$PWD/src/qmlui/present/presenttimeline.cpp \
@@ -175,6 +185,10 @@ HEADERS += \
     $$PWD/src/qmlui/present/vblankclock.h \
     $$PWD/src/qmlui/present/vblankmeasure.h \
     $$PWD/src/qmlui/present/presenthost.h \
+    $$PWD/src/qmlui/hmd/hmdoutput.h \
+    $$PWD/src/qmlui/hmd/hmdsession.h \
+    $$PWD/src/qmlui/hmd/xrruntime.h \
+    $$PWD/src/qmlui/engine/hmdfeed.h \
     $$PWD/src/qmlui/present/dxgiswapchain.h \
     $$PWD/src/qmlui/present/hdrdisplay.h \
     $$PWD/src/qmlui/present/presenttimeline.h \

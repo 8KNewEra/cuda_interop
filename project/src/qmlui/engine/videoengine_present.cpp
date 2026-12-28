@@ -113,7 +113,16 @@ void VideoEngine::onVblankTick(qint64 vblankNs, int vblanks, qint64 postNs)
     const bool uiDue = deferredUpdate_ && ticksSinceDraw_ >= plannedEvery_.load() && ready_.empty();
     // VR を見回しているとき: 動画の fps より細かく動かす。この Present が画面に入ってから次のコマを描けるときだけ
     const bool lookDue = lookMoved_ && !presentInFlight_ && vblanksToNextFrame() >= kLookDrawVblanks;
-    if (frameDue() || uiDue || lookDue) {
+    const bool draw = frameDue() || uiDue || lookDue;
+    if (hmdWatching()) {
+        // HMD で見ている間は、画面より HMD に出るコマを優先する: 画面の描画（CPU で約 3 ms）も、処理済みのコマが出るのも待たずに、
+        //   拍ごとに次のコマを積む（RENDER_CORE.md 10）。積めなければ、いつもどおり描画の後で積む
+        drawReleaseOffNs_ = 0;
+        uploadFirst_ = true;
+        emit uploadBeforeDraw();
+        uploadFirst_ = false;
+    }
+    if (draw) {
         awaitingPresent_ = true;
         drawKickNs_ = mono_now_ns();
         kickPresent();   // 書く組が空いていればその場で描いて Present する（notePresentIssued）

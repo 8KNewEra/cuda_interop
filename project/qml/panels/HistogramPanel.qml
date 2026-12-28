@@ -19,6 +19,8 @@ Rectangle {
     component N: Text { color: Theme.text; font.family: Theme.mono; font.pixelSize: 12; Layout.fillWidth: true }
 
     function fmt(v, d) { return (v === undefined || v === null) ? "-" : Number(v).toFixed(d) }
+    // 目盛りの値。桁が多いとパネルからはみ出すので、K（千）・M（百万）で縮める
+    function shortCount(v) { return v >= 1e6 ? Number((v / 1e6).toFixed(2)) + "M" : v >= 1e4 ? Number((v / 1e3).toFixed(1)) + "K" : String(v) }
 
     ColumnLayout {
         id: col
@@ -80,7 +82,7 @@ Rectangle {
                     width: plotArea.gutter - 6
                     horizontalAlignment: Text.AlignRight
                     y: plot.y + plot.height * (1 - modelData / root.stats.maxY) - implicitHeight / 2
-                    text: Number(modelData).toLocaleString(Qt.locale("en_US"), 'f', 0)
+                    text: root.shortCount(Number(modelData))
                     color: Theme.muted2; font.family: Theme.mono; font.pixelSize: plotArea.tickPx
                 }
             }

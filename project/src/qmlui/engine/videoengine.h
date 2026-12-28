@@ -20,6 +20,7 @@
 #include "src/main/__global__.h"
 #include "src/qmlui/engine/displaytexture.h"  // 組のテクスチャ（D3D11 ＋ CUDA の surface）
 #include "cuda_kernels/histogram_10bit.h"   // HIST10_BINS
+#include "src/qmlui/engine/hmdfeed.h"          // HMD に渡すコマ
 #include "src/qmlui/diag/perfmeter.h"       // 性能 HUD の計測
 #include "src/qmlui/diag/recentsamples.h"   // 直近の測り値の百分位
 
@@ -169,6 +170,13 @@ public:
     // 窓がある画面の大きさ（実画素。PresentHost が最初と、画面が変わったときに渡す）
     void    setScreenPx(const QSize& px);
 
+    // ---- HMD（videoengine_hmd.cpp。docs/RENDER_CORE.md 10）----
+    //   setHmdOn: 今のコマを HMD のスレッドに見せる・やめる（GUI スレッド。やめるのは、そのスレッドが終わってから）
+    //   drawHmd : HMD のスレッドから。今のコマを両目に描く（積むだけ）
+    bool    setHmdOn(bool on);
+    HmdDrawn drawHmd(const HmdDraw& d, quint64& serial);
+    int     hmdDevice()       const { return hmd_.device; }   // 描くのに使う CUDA のデバイス（表示用の GPU）
+
     // ---- 描画の sync から（VideoItem / HistogramItem::updatePaintNode）----
     //   syncFront: 出してよく GPU の処理も終わった一番新しいコマを表に入れる。何回呼んでもよい（入れ替えは 1 回）
     bool    syncFront();
@@ -222,7 +230,9 @@ public:
     // 次のコマを書く組がある（裏・空き・まだ作っていない組）
     // 次のコマを upload してはいけない: この拍の描画がまだ積まれていない・終わっていない、
     //   または処理済みでまだ描いていないコマがある（RENDER_CORE.md 2.2）
-    bool   drawPending() const { return awaitingPresent_ || (heartbeat_ && !ready_.empty()); }
+    bool   drawPending() const { return !uploadFirst_ && (awaitingPresent_ || (heartbeat_ && !ready_.empty())); }
+    bool   uploadingFirst() const { return uploadFirst_; }   // uploadBeforeDraw の最中
+    bool   hmdWatching() const;                // HMD で見ている（直前まで HMD の絵を描いていた）
     bool   backFree() const { return back_.tex.valid() || !spare_.empty() || slotsMade_ < ringSize_; }
     // 今のファイルの組の数を決め、その数だけ作り終えた
     bool   ringComplete() const { return ringDecided_ && slotsMade_ >= ringSize_; }
@@ -304,6 +314,8 @@ signals:
     void fileResourcesReleased();     // releaseFileResources の後始末が終わった（受け手は Queued）
     // この vblank の描画を GPU に積み終えた。次のコマの処理（upload）はこの後に積む
     void vblankDrawIssued();
+    // HMD で見ている間だけ、拍ごとに: この拍の描画を待たずに、次のコマを積んでよい（同期の接続。onVblankTick）
+    void uploadBeforeDraw();
     // この拍でコマを含む描画を積んだ（vblankDrawIssued の後）。次の拍まで GUI スレッドが空くので UI の通知を出す
     void drawIssued();
     void presentRequested();          // 出してよい時刻を待つコマがある。VideoItem / HistogramItem は update する
@@ -410,6 +422,19 @@ private:
     bool   redisplayPending_ = false;     // 描き直しを頼んだ（まとめて 1 回）
     void   redisplay();                   // 今のコマを今の映す範囲で描き直す（新しいコマが来ないとき）
     qint64 lastUploadNs_ = 0;             // 最後の upload の時刻（描き直すかどうか）
+
+    // ---- HMD（videoengine_hmd.cpp）----
+    HmdFeed hmd_;
+    bool   hmdOn_ = false;                // 処理後を毎コマ全部、全画素で作る（HMD は画面と違う所を見る）
+    std::unique_lock<std::timed_mutex> hmdWrite_;   // 全解像度の画像を書き換えている間の鍵（持つのは GUI スレッドだけ）
+    void   hmdBeginWrite();               // 書き換えを積む前に
+    void   hmdPublish();                  // 処理後ができた: 見せて、鍵を放す
+    void   hmdShrink();                   // 縮めた画像を作る（HMD と画面の表示が読む）
+    void   hmdEndWrite() { if (hmdWrite_.owns_lock()) hmdWrite_.unlock(); }
+    struct HmdWriteScope { VideoEngine* e; ~HmdWriteScope() { e->hmdEndWrite(); } };   // 途中で抜けても鍵を放す
+    std::unique_lock<std::timed_mutex> hmdHold();   // ほかの所で触るとき（書き換えの途中なら、もう持っている）
+    void   hmdRefresh();                  // 画像は同じで、向き・VR の形式だけ変わった
+    void   hmdDrop();                     // 画像を放す前に（HMD が読み終えるのを待つ）
 
     // ---- ヒストグラムと波形モニター（videoengine_scope.cpp。全解像度の処理後から CUDA で集計 → 読み出しの輪（ピン留めメモリ）へ）----
     //   読み出しは組と別の輪に持つ: vsync オフでは表のコマの読み出しが終わる前に次のコマが表に入るので、
@@ -711,6 +736,7 @@ private:
     int    ticksSinceFrame_ = 0;       // 最後に新しいコマを表に入れてから何 vblank 経ったか
     int    vblanksToNextFrame() const; // 次のコマを描く vblank まで（0 = 今か、分からない）
     int    kicks_ = 0;
+    bool   uploadFirst_ = false;       // uploadBeforeDraw を出している間（描画を待たずに次のコマを積む）
     bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、まだ Present していない（vblankDrawIssued を待たせている）
     qint64 drawKickNs_ = 0;            // 拍で描画を頼んだ時刻（onVblankTick → kickPresent。frameCycleMs の起点）
     qint64 drawReleaseOffNs_ = -1;     // 最後に描いた拍で、描画を頼んでから次のコマを積んでよくなるまで（releaseAfterDraw。frameCycleMs）

@@ -391,6 +391,8 @@ void VideoEngine::upload(const VideoFrame& Frame)
 
     upMapMs_ = 0;   // 計測（CSV の up_map_ms）: 入力は CUDA の array なので map は無い
     lastUploadNs_ = pendingStartNs;
+    const HmdWriteScope hmdScope{ this };
+    hmdBeginWrite();
     {
         const SplitSurf& surf = frames_.in().surf;   // 全解像度の入力（作ったまま持っている。面に分かれることがある）
 
@@ -512,6 +514,7 @@ void VideoEngine::initFrameStore(int width, int height)
 // 全解像度の画像を放す。呼ぶ側は、読み書きしているストリームの仕事を終えておく
 void VideoEngine::releaseFrameStore()
 {
+    hmdDrop();
     frames_.release();
     d3dPlanes_.release();
 }
@@ -684,8 +687,8 @@ bool VideoEngine::gradesOnUpload()
 
 bool VideoEngine::fastFilters() const
 {
-    // VR・立体は、表示の大きさの絵が元画像の 1 つの範囲にならないので使わない
-    return g_AppSettings.filter_fast && playing_ && procParams_.filterPass() && encode_state == STATE_NOT_ENCODE && !screenshot_flag && !vr_.on();
+    // VR・立体は、表示の大きさの絵が元画像の 1 つの範囲にならないので使わない。HMD は全解像度の処理後を読む
+    return g_AppSettings.filter_fast && playing_ && procParams_.filterPass() && encode_state == STATE_NOT_ENCODE && !screenshot_flag && !vr_.on() && !hmdOn_;
 }
 
 bool VideoEngine::wantsInput() const
@@ -719,8 +722,8 @@ WriteArea VideoEngine::writeArea()
         const bool lr = areaCompareDir_ == 0;
         const float cut = areaComparePos_ * (lr ? W : H);
         rect(0, 0, lr ? cut + kMargin : W, lr ? H : cut + kMargin, a.inX0, a.inY0, a.inX1, a.inY1);
-        // 補正後を画面のほかの所でも使うとき（ヒストグラム・波形・スポイト・画像保存）は全部書く
-        if (!g.histgram_flag && !g.wave_flag && !g.eyedropperEnabled && !screenshot_flag) {
+        // 補正後を画面のほかの所でも使うとき（ヒストグラム・波形・スポイト・画像保存・HMD）は全部書く
+        if (!hmdOn_ && !g.histgram_flag && !g.wave_flag && !g.eyedropperEnabled && !screenshot_flag) {
             a.outAll = 0;
             rect(lr ? cut - kMargin : 0, lr ? 0 : cut - kMargin, W, H, a.outX0, a.outY0, a.outX1, a.outY1);
         }
@@ -890,6 +893,7 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
 
     // ---- 処理パス: 全解像度の入力 → 処理後（CUDA。docs/IMG_PROCESS_CORE.md 5）----
     const bool procOk = process();
+    hmdPublish();   // この後は、全解像度の画像を読むだけ
 
     if (screenshot_flag) {
         screenshot_flag = false;
@@ -1094,6 +1098,8 @@ void VideoEngine::rerender(const VideoFrame& Frame)
         if (pickX_ >= 0) pickIssue(Frame.FrameNo);
         return;
     }
+    const HmdWriteScope hmdScope{ this };
+    hmdBeginWrite();
     renderToBack(Frame);
 }
 

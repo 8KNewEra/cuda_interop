@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <atomic>
 
 namespace {
 QString hrText(const char* what, HRESULT hr)
@@ -71,7 +72,7 @@ bool DisplayTexture::create(ID3D11Device* dev, const QSize& sz, QString* why)
     rd.res.array.array = arr;
     e = cudaCreateSurfaceObject(&surf, &rd);
     if (e != cudaSuccess) { surf = 0; return fail(cudaText("cudaCreateSurfaceObject（表示の組）", e)); }
-    static quint64 nextId = 0;   // GUI スレッドだけが作る
+    static std::atomic<quint64> nextId{0};   // 組は GUI スレッド、HMD の絵は HMD のスレッドが作る
     id = ++nextId;
     return true;
 }

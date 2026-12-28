@@ -78,6 +78,7 @@ void VideoEngine::setVr(const VrSource& v)
     pickResult_.clear();                      // 前の並びでの位置
     // 補正前・補正後を一部しか書いていないコマ・フィルタを表示の大きさでかけたコマは、そのままでは映せない: 変換からやり直す
     if (frame_valid_ && (!inValid_ || viewFiltered_)) sourceDirty_ = true;
+    hmdRefresh();
     resetView();
     emit vrChanged(keepLook);
     redisplaySoon();
@@ -118,6 +119,7 @@ void VideoEngine::setTurn(int turn)
     if (turn == turn_) return;
     const int from = std::exchange(turn_, turn);
     pickResult_.clear();                      // 前の向きの位置
+    hmdRefresh();
     resetView();
     emit turnChanged(from);
     redisplaySoon();
@@ -280,6 +282,15 @@ bool VideoEngine::renderDisplay()
     a.outH = out.height();
     a.nearest = out.width() / src.width() >= 1.5 ? 1 : 0;   // 元の 1 画素が画面の 1.5px 以上は最近傍（以前の Nearest と同じ）
     if (sphere) viewSphere(a, inner, view_.look, padX, padY);
+
+    // HMD 用に縮めた画像があり、それより細かく映さないなら、そこから読む（全解像度をもう一度読まない）
+    if (hmdOn_ && hmd_.smallFresh && !sphere && !viewFiltered_) {
+        const HmdSmall& s = hmd_.small[hmd_.newest];
+        if (std::min(src.width() * a.vr.kx / out.width(), src.height() * a.vr.ky / out.height()) >= s.k * 0.99) {
+            a.procSmall  = s.tex;
+            a.procSmallK = s.k;
+        }
+    }
 
     a.checkerOn = alphaStored_ ? 1 : 0;
 

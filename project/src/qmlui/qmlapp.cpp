@@ -12,6 +12,7 @@
 #include "src/qmlui/settings/decodesettings.h"
 #include "src/qmlui/diag/displayprobe.h"
 #include "src/qmlui/present/presenthost.h"
+#include "src/qmlui/hmd/hmdoutput.h"
 #include "src/qmlui/diag/guistallwatch.h"
 #include "src/main/__global__.h"
 
@@ -59,8 +60,9 @@ void registerQmlTypes()
 }
 
 // QML から見える C++ の窓口（context property）
-void exposeToQml(QQmlContext* ctx, PlayerController& player, WindowChrome& chrome)
+void exposeToQml(QQmlContext* ctx, PlayerController& player, WindowChrome& chrome, HmdOutput& hmd)
 {
+    ctx->setContextProperty("hmd", &hmd);
     ctx->setContextProperty("player", &player);
     ctx->setContextProperty("chrome", &chrome);
     ctx->setContextProperty("encoder", player.encoder());
@@ -122,10 +124,16 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
                        const QString& startupFile)
 {
     QQuickWindow* qw = host.quickWindow();
+    HmdOutput hmd(VideoEngine::instance());   // QML のエンジンより先に作る（後に消える）
+    QObject::connect(&hmd, &HmdOutput::playPause, &player, [&player] { if (player.controlsEnabled() && !player.encoding()) player.togglePlay(); });
+    QObject::connect(&hmd, &HmdOutput::seek, &player, &PlayerController::seekBy);
+    QObject::connect(&hmd, &HmdOutput::failed, &player, [&player](const QString& text) {
+        emit player.alertRequested(QStringLiteral("warning"), QObject::tr("HMD に表示できません"), text);
+    });
     QQmlEngine qml;
     qml.setIncubationController(qw->incubationController());
     QObject::connect(&qml, &QQmlEngine::quit, &app, &QCoreApplication::quit);
-    exposeToQml(qml.rootContext(), player, chrome);
+    exposeToQml(qml.rootContext(), player, chrome, hmd);
 
     QQmlComponent comp(&qml, QUrl(QStringLiteral("qrc:/qml/MainView.qml")));
     QObject* obj = comp.isReady()

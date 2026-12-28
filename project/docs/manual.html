@@ -550,6 +550,24 @@ figure.shot figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; 
   <li>空間ビデオ（MV-HEVC。iPhone など）は、片目の映像だけを再生します。</li>
   <li>ヒストグラム・波形・画像処理・動画の書き出しは、展開する前の元の映像が対象です。書き出した動画に VR の記載は付かないので、上の目印を名前に付けてください。</li>
 </ul>
+<h3>HMD に表示する</h3>
+<p>SteamVR で使える HMD（PICO 4 Ultra など）に映像を表示します。VR の映像は頭の向きに合わせて見回せ、立体は左右の目に分かれます。普通の映像は、正面のスクリーンに表示します。</p>
+<ol>
+  <li>HMD を PC につなぎ、HMD の中に SteamVR の部屋が見える状態にします（PICO は PICO Connect を使います）。</li>
+  <li>SteamVR の設定の「OpenXR」で、SteamVR を OpenXR ランタイムにします（最初の 1 回だけ）。</li>
+  <li>「映像設定」→「モニター」の「HMD に表示」をオンにします（<kbd>Ctrl</kbd>+<kbd>H</kbd> でも切り替え）。</li>
+</ol>
+<table>
+  <tr><th>コントローラー</th><th>動作</th></tr>
+  <tr><td>トリガー、<kbd>A</kbd> / <kbd>X</kbd></td><td>再生 / 一時停止</td></tr>
+  <tr><td><kbd>B</kbd> / <kbd>Y</kbd></td><td>今の向きと位置を正面にする</td></tr>
+  <tr><td>スティック 左右</td><td>10 秒戻る / 進む</td></tr>
+  <tr><td>スティック 上下</td><td>スクリーンの大きさ（普通の映像）</td></tr>
+</table>
+<ul>
+  <li>PC の画面は、そのまま使えます。画像処理の結果は HMD にも反映されます。</li>
+  <li>HDR の映像は SDR に変換して表示します。表示ツール（比較・ゼブラなど）は HMD には出ません。</li>
+</ul>
 
 <!-- ============================================================ -->
 <h2 id="shot">画像の保存</h2>
@@ -682,6 +700,7 @@ AV1 に対応していない GPU は、AV1 を選ぶと自動的に外れます�
   <tr><td><kbd>R</kbd> / <kbd>Shift+R</kbd></td><td>右 / 左へ 90° 回転（見た目と画像保存。動画の書き出しは回す印を付ける）</td></tr>
   <tr><td><kbd>H</kbd> / <kbd>V</kbd></td><td>左右 / 上下反転（回転・反転は VR や立体の表示中は使えません）</td></tr>
   <tr><td><kbd>D</kbd></td><td>HDR の動画の表示を切り替え（モニターに合わせる → そのまま → SDR で表示）。SDR の動画では「HDR 化」のオン / オフ</td></tr>
+  <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>HMD への表示のオン / オフ</td></tr>
   <tr><td><kbd>F11</kbd></td><td>映像だけを全画面表示 / 戻す</td></tr>
   <tr><td><kbd>Esc</kbd></td><td>全画面を戻す。設定画面・プロパティを閉じる</td></tr>
   <tr><td><kbd>Enter</kbd></td><td>画像保存設定で OK</td></tr>

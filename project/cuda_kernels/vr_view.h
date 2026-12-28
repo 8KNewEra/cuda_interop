@@ -9,7 +9,8 @@
 //       VR_EAC      YouTube の EAC（左 前 右 / 下 後 上。面の中は角度に比例、下の段は横倒し、まわり 2 画素は余白）
 //   display_view.cu（画面）と、スポイト・画面の大きさ・見回しのかけ直し（CPU）で共用
 //   使い方: vrArgs（素材と画像の大きさ）→ 見回す形式なら vrAim（見る向き）→ 画素ごとに vrUnproject
-//     形式を足すときは vrUnproject に式を足す。HMD のように向きを角度で持たないものは、VrAxes を自分で作って vrAim に渡す
+//     形式を足すときは vrUnproject に式を足す
+//   HMD では、頭の姿勢から vrPoseAxes、画角から vrAimFov。平らな映像は、部屋に置いたスクリーンに映す（VR_SCREEN。vrScreen）
 //   docs/IMG_PROCESS_CORE.md 8.2
 // ==============================================================
 #ifndef VR_VIEW_H
@@ -23,7 +24,7 @@
 #define VR_HD inline
 #endif
 
-enum VrProj   { VR_FLAT = 0, VR_EQUIRECT, VR_FISHEYE, VR_CUBE, VR_EAC };
+enum VrProj   { VR_FLAT = 0, VR_EQUIRECT, VR_FISHEYE, VR_CUBE, VR_EAC, VR_SCREEN };   // VR_SCREEN は VrArgs だけ（HMD）
 enum VrStereo { VR_MONO = 0, VR_SBS = 1, VR_TB = 2 };   // 1 枚 / 左右に並ぶ / 上下に並ぶ
 
 constexpr float kVrPi = 3.14159265358979f;
@@ -104,6 +105,8 @@ struct VrArgs
     int   poleTurn = 0;
     float facePad = 0;
     int   lying = 0;                            // VR_EAC: 片目が左へ 90° 倒してある（YouTube の左右の立体）
+    float ox = 0, oy = 0, oz = 0;               // VR_SCREEN: 目の位置（m。x 右・y 上・z 前）
+    float dist = 0, halfW = 0, halfH = 0;       //   スクリーンまでの距離と、幅・高さの半分（m）
 };
 
 // 縦の画角 fov（度）で高さ h の絵の焦点距離（画素）
@@ -143,6 +146,49 @@ inline void vrAim(VrArgs& a, const VrAxes& x, float cx, float cy, float focal)
     a.ray = x;
     a.ray.rx *= k; a.ray.ry *= k; a.ray.rz *= k;
     a.ray.dx *= k; a.ray.dy *= k; a.ray.dz *= k;
+}
+
+// ---- HMD ----
+// 頭の姿勢（四元数。OpenXR の向き: x 右・y 上・−z 前）→ 見る向きの座標軸。yaw = 正面にした向き（ラジアン。右が正）
+inline VrAxes vrPoseAxes(float qx, float qy, float qz, float qw, float yaw)
+{
+    const float c = cosf(yaw), s = sinf(yaw);
+    auto turn = [&](float vx, float vy, float vz, float& ox, float& oy, float& oz) {
+        const float tx = 2.0f * (qy * vz - qz * vy), ty = 2.0f * (qz * vx - qx * vz), tz = 2.0f * (qx * vy - qy * vx);
+        const float x = vx + qw * tx + qy * tz - qz * ty;
+        const float y = vy + qw * ty + qz * tx - qx * tz;
+        const float z = -(vz + qw * tz + qx * ty - qy * tx);
+        ox = c * x - s * z;
+        oy = y;
+        oz = s * x + c * z;
+    };
+    VrAxes a;
+    turn(1, 0, 0, a.rx, a.ry, a.rz);
+    turn(0, -1, 0, a.dx, a.dy, a.dz);
+    turn(0, 0, -1, a.fx, a.fy, a.fz);
+    return a;
+}
+// 上下左右で違う画角（正接。左と下は負）で w × h の絵に描くときの vrAim
+inline void vrAimFov(VrArgs& a, const VrAxes& x, float left, float right, float up, float down, float w, float h)
+{
+    const float kx = (right - left) / w, ky = (up - down) / h;
+    a.cx = -left / kx;
+    a.cy = up / ky;
+    a.ray = x;
+    a.ray.rx *= kx; a.ray.ry *= kx; a.ray.rz *= kx;
+    a.ray.dx *= ky; a.ray.dy *= ky; a.ray.dz *= ky;
+}
+// 平らな映像（立体なら片目）を、正面 dist m に置いた幅 2·halfW・高さ 2·halfH のスクリーンに映す。(ox, oy, oz) は目の位置
+inline VrArgs vrScreen(const VrSource& s, float imgW, float imgH, float ox, float oy, float oz, float dist, float halfW, float halfH)
+{
+    VrArgs a;
+    a.on = 1;
+    a.proj = VR_SCREEN;
+    a.edge = 1;
+    s.eyeRect(imgW, imgH, a.ex, a.ey, a.ew, a.eh);
+    a.ox = ox; a.oy = oy; a.oz = oz;
+    a.dist = dist; a.halfW = halfW; a.halfH = halfH;
+    return a;
 }
 
 // 視線の向き（x 右・y 上・z 前）→ 面（0 右・1 左・2 上・3 下・4 前・5 後）と面の中の位置（-1..1。右・下が正）
@@ -203,6 +249,14 @@ VR_HD bool vrUnproject(const VrArgs& a, float px, float py, float& u, float& v)
     const float x = a.ray.fx + a.ray.rx * sx + a.ray.dx * sy;
     const float y = a.ray.fy + a.ray.ry * sx + a.ray.dy * sy;
     const float z = a.ray.fz + a.ray.rz * sx + a.ray.dz * sy;
+    if (a.proj == VR_SCREEN) {
+        u = v = -1e6f;
+        if (z <= 1e-4f || a.oz >= a.dist) return false;   // スクリーンの後ろ・後ろ向き
+        const float t = (a.dist - a.oz) / z;
+        u = (0.5f + 0.5f * (a.ox + x * t) / a.halfW) * a.ew;
+        v = (0.5f - 0.5f * (a.oy + y * t) / a.halfH) * a.eh;
+        return u >= 0.0f && u <= a.ew && v >= 0.0f && v <= a.eh;
+    }
     if (a.proj == VR_CUBE) { vrCubeUv(a, x, y, z, u, v); return true; }
     if (a.proj == VR_EAC)  { vrEacUv(a, x, y, z, u, v);  return true; }
     if (a.proj == VR_FISHEYE) {
