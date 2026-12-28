@@ -13,6 +13,7 @@
 #include "src/qmlui/diag/displayprobe.h"
 #include "src/qmlui/present/presenthost.h"
 #include "src/qmlui/hmd/hmdoutput.h"
+#include "src/videoprocess/audio_route.h"
 #include "src/qmlui/diag/guistallwatch.h"
 #include "src/main/__global__.h"
 
@@ -28,6 +29,7 @@
 #include <QAbstractNativeEventFilter>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QFileInfo>
 #include <QUrl>
 
 #ifndef NOMINMAX
@@ -60,14 +62,53 @@ void registerQmlTypes()
 }
 
 // QML から見える C++ の窓口（context property）
-void exposeToQml(QQmlContext* ctx, PlayerController& player, WindowChrome& chrome, HmdOutput& hmd)
+void exposeToQml(QQmlContext* ctx, PlayerController& player, WindowChrome& chrome, HmdOutput& hmd, AudioRoute& audio)
 {
     ctx->setContextProperty("hmd", &hmd);
+    ctx->setContextProperty("audioRoute", &audio);
     ctx->setContextProperty("player", &player);
     ctx->setContextProperty("chrome", &chrome);
     ctx->setContextProperty("encoder", player.encoder());
     ctx->setContextProperty("shotSettings", player.screenshotSettings());
     ctx->setContextProperty("decodeSettings", player.decodeSettings());
+}
+
+// HMD のボタンと操作パネル → player、player の状態 → 操作パネル、HMD に映している間の音の出力先
+void connectHmd(HmdOutput& hmd, PlayerController& player, AudioRoute& audio)
+{
+    QObject::connect(&hmd, &HmdOutput::playPause, &player, [&player] { if (player.controlsEnabled() && !player.encoding()) player.togglePlay(); });
+    QObject::connect(&hmd, &HmdOutput::seek, &player, &PlayerController::seekBy);
+    QObject::connect(&hmd, &HmdOutput::seekTo, &player, &PlayerController::seekTo);
+    QObject::connect(&hmd, &HmdOutput::openNeighbor, &player, &PlayerController::openNeighbor);
+    QObject::connect(&hmd, &HmdOutput::nextAudio, &audio, &AudioRoute::nextHmdOutput);
+    QObject::connect(&hmd, &HmdOutput::failed, &player, [&player](const QString& text) {
+        emit player.alertRequested(QStringLiteral("warning"), QObject::tr("HMD に表示できません"), text);
+    });
+    QObject::connect(&hmd, &HmdOutput::changed, &audio, [&hmd, &audio] { audio.setHmdOn(hmd.showing()); });
+
+    auto show = [&hmd, &player, &audio] {
+        if (!hmd.on() || (player.opening() && !player.fileOpen())) return;   // 開いている途中は、前の表示のまま
+        HmdPlayer p;
+        p.audio = audio.hmdOutputName();
+        if (player.fileOpen()) {
+            const DecodeInfo& info = DecodeInfoManager::getInstance().getSettings();
+            p.name = QFileInfo(QString::fromStdString(info.Path)).fileName();
+            p.seekable = player.controlsEnabled() && !player.stillImage() && !player.encoding();
+            p.playing = player.playing();
+            p.prev = !player.encoding() && !player.prevVideo().isEmpty();
+            p.next = !player.encoding() && !player.nextVideo().isEmpty();
+            p.frame = player.frameNo();
+            p.first = player.rangeStart();
+            p.last = player.rangeEnd();
+            p.fps = info.fps;
+            p.speed = player.speed();
+        }
+        hmd.setPlayer(p);
+    };
+    QObject::connect(&hmd, &HmdOutput::changed, &hmd, show);
+    QObject::connect(&audio, &AudioRoute::changed, &hmd, show);
+    for (auto signal : { &PlayerController::stateChanged, &PlayerController::frameChanged, &PlayerController::rangeChanged, &PlayerController::speedChanged })
+        QObject::connect(&player, signal, &hmd, show);
 }
 
 // engine への知らせ: 拍（kickPresent）の UpdateRequest の宛先。
@@ -124,16 +165,13 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
                        const QString& startupFile)
 {
     QQuickWindow* qw = host.quickWindow();
+    AudioRoute audio;
     HmdOutput hmd(VideoEngine::instance());   // QML のエンジンより先に作る（後に消える）
-    QObject::connect(&hmd, &HmdOutput::playPause, &player, [&player] { if (player.controlsEnabled() && !player.encoding()) player.togglePlay(); });
-    QObject::connect(&hmd, &HmdOutput::seek, &player, &PlayerController::seekBy);
-    QObject::connect(&hmd, &HmdOutput::failed, &player, [&player](const QString& text) {
-        emit player.alertRequested(QStringLiteral("warning"), QObject::tr("HMD に表示できません"), text);
-    });
+    connectHmd(hmd, player, audio);
     QQmlEngine qml;
     qml.setIncubationController(qw->incubationController());
     QObject::connect(&qml, &QQmlEngine::quit, &app, &QCoreApplication::quit);
-    exposeToQml(qml.rootContext(), player, chrome, hmd);
+    exposeToQml(qml.rootContext(), player, chrome, hmd, audio);
 
     QQmlComponent comp(&qml, QUrl(QStringLiteral("qrc:/qml/MainView.qml")));
     QObject* obj = comp.isReady()

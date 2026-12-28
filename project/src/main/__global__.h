@@ -122,6 +122,9 @@ struct AppSettings
     QString log_lut_path = "";          //   .cube のファイル
     int  log_lut_out = LOG_OUT_LUT_SDR; //   LUT の結果（LogOut の LUT_SDR / LUT_PQ / LUT_HLG）
     bool log_lut_full = false;          //   LUT の 0..1 の意味: false = 64..940（ビデオ）、true = 0..1023（フル）
+    int  hmd_ray_down = 30;             // HMD: レーザーを下げる角度（度。0..60）
+    QString hmd_audio = "";             // HMD に映している間の音の出力先（ID、"default" = Windows の既定、空 = 選んでいない）
+    QString hmd_audio_name = "";        //   その名前（つながっていないときに出す）
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）
     // マルチ GPU デコードの転送の圧縮: "none" / "ans" / "cascaded" / "bitcomp"、差分（docs/DECODE_CORE.md 8）
     QString decode_xfer_codec = "ans";

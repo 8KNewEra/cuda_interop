@@ -55,6 +55,7 @@ INCLUDEPATH += $$PWD/src/videoprocess
 SOURCES += \
     $$PWD/src/videoprocess/decode_thread.cpp \
     $$PWD/src/videoprocess/audio_decode.cpp \
+    $$PWD/src/videoprocess/audio_route.cpp \
     $$PWD/src/videoprocess/cpu/cpudecode.cpp \
     $$PWD/src/videoprocess/cpu/pinned_frames.cpp \
     $$PWD/src/videoprocess/cpu/pixfmt_layout.cpp \
@@ -113,6 +114,8 @@ SOURCES += \
     $$PWD/src/qmlui/present/vblankmeasure.cpp \
     $$PWD/src/qmlui/present/presenthost.cpp \
     $$PWD/src/qmlui/hmd/hmdoutput.cpp \
+    $$PWD/src/qmlui/hmd/hmdcontrols.cpp \
+    $$PWD/src/qmlui/hmd/hmdpanel.cpp \
     $$PWD/src/qmlui/hmd/hmdsession.cpp \
     $$PWD/src/qmlui/hmd/xrruntime.cpp \
     $$PWD/src/qmlui/engine/videoengine_hmd.cpp \
@@ -138,6 +141,7 @@ SOURCES += \
 HEADERS += \
     $$PWD/src/videoprocess/decode_thread.h \
     $$PWD/src/videoprocess/audio_decode.h \
+    $$PWD/src/videoprocess/audio_route.h \
     $$PWD/src/videoprocess/cpu/cpudecode.h \
     $$PWD/src/videoprocess/cpu/upload_ring.h \
     $$PWD/src/videoprocess/cpu/pinned_frames.h \
@@ -186,6 +190,8 @@ HEADERS += \
     $$PWD/src/qmlui/present/vblankmeasure.h \
     $$PWD/src/qmlui/present/presenthost.h \
     $$PWD/src/qmlui/hmd/hmdoutput.h \
+    $$PWD/src/qmlui/hmd/hmdcontrols.h \
+    $$PWD/src/qmlui/hmd/hmdpanel.h \
     $$PWD/src/qmlui/hmd/hmdsession.h \
     $$PWD/src/qmlui/hmd/xrruntime.h \
     $$PWD/src/qmlui/engine/hmdfeed.h \

@@ -24,7 +24,7 @@
 #define XR_FUNCTIONS(X) \
     X(DestroyInstance) X(GetInstanceProperties) X(GetSystem) X(GetSystemProperties) X(PollEvent) X(ResultToString) X(StringToPath) \
     X(CreateSession) X(DestroySession) X(BeginSession) X(EndSession) X(RequestExitSession) \
-    X(EnumerateReferenceSpaces) X(CreateReferenceSpace) X(DestroySpace) X(LocateSpace) X(EnumerateViewConfigurationViews) X(EnumerateEnvironmentBlendModes) \
+    X(EnumerateReferenceSpaces) X(CreateReferenceSpace) X(DestroySpace) X(CreateActionSpace) X(LocateSpace) X(EnumerateViewConfigurationViews) X(EnumerateEnvironmentBlendModes) \
     X(EnumerateSwapchainFormats) X(CreateSwapchain) X(DestroySwapchain) X(EnumerateSwapchainImages) \
     X(AcquireSwapchainImage) X(WaitSwapchainImage) X(ReleaseSwapchainImage) \
     X(WaitFrame) X(BeginFrame) X(EndFrame) X(LocateViews) \

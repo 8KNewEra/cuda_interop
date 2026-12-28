@@ -2,7 +2,7 @@
 #include "src/qmlui/engine/videoengine.h"
 #include "src/qmlui/present/d3d11framesync.h"
 #include "src/main/apicheck.h"
-#include "src/qmlui/hmd/hmdsession.h"   // windows.h を読む。small などの名前がマクロになるので、engine のヘッダーより後に
+#include "src/qmlui/hmd/hmdcontrols.h"  // windows.h を読む。small などの名前がマクロになるので、engine のヘッダーより後に
 
 #include <QDebug>
 #include <cuda_d3d11_interop.h>
@@ -63,7 +63,38 @@ struct Stats
                           + QString("、ランタイムへ渡す CPU 平均 %1 / 最大 %2 ms").arg(endMs / frames, 0, 'f', 2).arg(endMax, 0, 'f', 2);
     }
 };
+// パネルに出す速さ。1 秒ごとに数える
+struct Rate
+{
+    int    frames = 0, video = 0;
+    qint64 spanNs = 0;
+    bool   playing = true;     // 数えている間、ずっと再生していた
+    void add(qint64 stepNs, bool fresh, const HmdPlayer& p, double hz, HmdPanel& panel)
+    {
+        ++frames;
+        video += fresh;
+        spanNs += stepNs;
+        playing = playing && p.playing;
+        if (spanNs < 1'000'000'000) return;
+        const double hmd = frames * 1e9 / double(spanNs), shown = video * 1e9 / double(spanNs);
+        // 早送りでは画面に合わせてコマを間引くので、1 倍のコマ数を下回ったら遅れとみなす
+        const double want = std::min(p.fps * std::min(p.speed, 1.0), hz);
+        panel.setRate(int(std::lround(hmd)), hmd < hz * 0.95, playing ? int(std::lround(shown)) : -1, shown < want * 0.93);
+        *this = Rate();
+    }
+};
 } // namespace
+
+HmdOutput::HmdOutput(VideoEngine* engine, QObject* parent) : QObject(parent), engine_(engine), rayDown_(g_AppSettings.hmd_ray_down) {}
+
+void HmdOutput::setRayDown(int degrees)
+{
+    degrees = std::clamp(degrees, 0, 60);
+    if (degrees == rayDown_) return;
+    g_AppSettings.hmd_ray_down = degrees;
+    rayDown_ = degrees;
+    emit rayDownChanged();
+}
 
 HmdOutput::~HmdOutput()
 {
@@ -76,7 +107,7 @@ void HmdOutput::setOn(bool on)
 {
     if (on == on_ || (on && busy())) return;
     if (!on) {
-        on_ = false;
+        on_ = showing_ = false;
         stop_ = true;             // スレッドが終わると finished が来る
         status_ = tr("終了しています…");
         emit changed();
@@ -90,20 +121,41 @@ void HmdOutput::setOn(bool on)
     emit changed();
 }
 
-void HmdOutput::post(const QString& status)
+void HmdOutput::postShowing()
 {
-    QMetaObject::invokeMethod(this, [this, status] {
-        if (!on_ || status == status_) return;
-        status_ = status;
+    QMetaObject::invokeMethod(this, [this] {
+        if (!on_ || showing_) return;
+        showing_ = true;
+        status_ = tr("表示中");
         emit changed();
     }, Qt::QueuedConnection);
+}
+
+void HmdOutput::setPlayer(const HmdPlayer& p)
+{
+    std::lock_guard<std::mutex> lock(playerMutex_);
+    player_ = p;
+}
+
+void HmdOutput::act(const HmdPanel::Action& a)
+{
+    switch (a.item) {
+    case HmdPanel::Play:    emit playPause(); break;
+    case HmdPanel::Back:    emit seek(-kSeekSeconds); break;
+    case HmdPanel::Forward: emit seek(kSeekSeconds); break;
+    case HmdPanel::Prev:    emit openNeighbor(-1); break;
+    case HmdPanel::Next:    emit openNeighbor(1); break;
+    case HmdPanel::Audio:   emit nextAudio(); break;
+    case HmdPanel::Seek:    emit seekTo(a.frame); break;
+    case HmdPanel::None:    break;
+    }
 }
 
 void HmdOutput::finished(const QString& error)
 {
     if (thread_.joinable()) thread_.join();
     engine_->setHmdOn(false);
-    on_ = false;
+    on_ = showing_ = false;
     status_.clear();
     emit changed();
     if (!error.isEmpty()) {
@@ -163,6 +215,9 @@ void HmdOutput::loop(HmdSession& session)
     XrVector3f center{};
     bool centered = false, stickUsed = false, shown = false;
     int errors = 0;
+    HmdControls controls;
+    HmdPlayer player;
+    Rate rate;
 
     while (session.poll()) {
         const qint64 now = mono_now_ns();
@@ -174,13 +229,21 @@ void HmdOutput::loop(HmdSession& session)
         if (!session.beginFrame(f, err)) throw QString::fromStdString(err);
         if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
         const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
-        if (f.draw && session.visible() && (!centered || session.recenterPressed())) {
+        const bool recenter = f.draw && session.visible() && (!centered || session.recenterPressed());
+        if (recenter) {
             const XrQuaternionf& q = f.eye[0].pose.orientation;
             const VrAxes a = vrPoseAxes(q.x, q.y, q.z, q.w, 0);
             yaw = std::atan2(a.fx, a.fz);
             center = { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) };
             centered = true;
         }
+        {
+            std::lock_guard<std::mutex> lock(playerMutex_);
+            player = player_;
+        }
+        controls.panel.setPlayer(player);
+        controls.rayDown = rayDown_;
+        act(controls.update(session, f, recenter, now));
         if (session.playPressed()) emit playPause();
         const float sx = session.stickX(), sy = session.stickY();
         if (!stickUsed && std::fabs(sx) > 0.7f) { stickUsed = true; emit seek(sx > 0 ? kSeekSeconds : -kSeekSeconds); }
@@ -188,6 +251,7 @@ void HmdOutput::loop(HmdSession& session)
         if (std::fabs(sy) > 0.5f && std::fabs(sy) > std::fabs(sx)) screenW_ = std::clamp(screenW_ * (1.0f + sy * 0.012f), kScreenMin, kScreenMax);
 
         HmdDrawn drawn = HmdDrawn::Keep;
+        bool fresh = false;   // 動画の新しいコマを描いた
         if (f.draw) {
             HmdDraw d;
             d.stream = w.stream;
@@ -223,11 +287,11 @@ void HmdOutput::loop(HmdSession& session)
                 if (session.submit(f, w.tex.tex, err)) errors = 0;
                 else if (++errors >= 10) throw QString::fromStdString(err);
                 copied = w.sync.endDraw();
-                if (serial != lastSerial) { lastSerial = serial; ++st.video; }
+                if (serial != lastSerial) { lastSerial = serial; ++st.video; fresh = true; }
             }
         }
         const qint64 t0 = mono_now_ns();
-        if (session.endFrame(f, drawn != HmdDrawn::None, err)) { if (!f.draw) errors = 0; }
+        if (session.endFrame(f, drawn != HmdDrawn::None, controls.overlay(), err)) { if (!f.draw) errors = 0; }
         else if (++errors >= 10) throw QString::fromStdString(err);
 
         // 計測
@@ -240,13 +304,14 @@ void HmdOutput::loop(HmdSession& session)
             const double endMs = (mono_now_ns() - t0) / 1e6;
             st.endMs += endMs;
             st.endMax = std::max(st.endMax, endMs);
-            if (lastTime) st.spanNs += f.time - lastTime;
+            if (lastTime) { st.spanNs += f.time - lastTime; rate.add(f.time - lastTime, fresh, player, 1e9 / double(f.period), controls.panel); }
             if (lastTime) st.late += std::max(0, int(std::lround(double(f.time - lastTime) / double(f.period))) - 1);
             lastTime = f.time;
             ++st.frames;
             if (drawn == HmdDrawn::Keep) ++st.kept;
-            if (!shown) { shown = true; post(tr("表示中")); }
+            if (!shown) { shown = true; postShowing(); }
         } else lastTime = 0;
+        if (!controls.paint(session, now, err) && ++errors >= 10) throw QString::fromStdString(err);
         if (now > reportAt) {
             st.report();
             st = Stats();

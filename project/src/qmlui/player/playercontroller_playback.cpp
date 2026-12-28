@@ -76,10 +76,15 @@ void PlayerController::jumpBy(bool forward)
 
 void PlayerController::seekBy(double seconds)
 {
+    if (run_decode_thread) seekTo(frameNo() + int(std::lround(VideoInfo.fps * seconds)));
+}
+
+void PlayerController::seekTo(int frame)
+{
     if (!run_decode_thread || openSeq_.still() || encoding() || !controls_enabled_) return;
     const bool resume = play_intent_ && !reverse_flag;
     flushPresentQueue(true);
-    highResSeek(std::clamp(frameNo() + int(std::lround(VideoInfo.fps * seconds)), range_start_, range_end_));
+    highResSeek(std::clamp(frame, range_start_, range_end_));
     if (resume) emit send_manual_resumeplayback();
 }
 

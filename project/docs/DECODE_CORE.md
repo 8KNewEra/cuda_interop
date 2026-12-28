@@ -107,6 +107,7 @@ classDiagram
 | `src/videoprocess/cpu/upload_ring.h` | CPU デコード系の GPU 上のプレーン（3 面のリング） |
 | `src/videoprocess/seq/`（`seqdecode.*`・`seq_prefetch.*`・`image_files.*`・`cpu_cores.*`） | 連番・1 枚の画像（4.6）。GPU デコードは gpuimg |
 | `src/videoprocess/audio_decode.*` | 再生の音声（別スレッド） |
+| `src/videoprocess/audio_route.*` | 音の出力先（Windows の既定、HMD に映している間は選んだもの） |
 | `src/videoprocess/nvgpu/decode_gpu_map.h` / `src/videoprocess/common/xfer_codec.*` | マルチ GPU のタイル割り振り / 圧縮転送（8 節） |
 | `src/qmlui/engine/videoengine.cpp` | `upload`（変換の選択）、`nvdecTilesToSurface`（NVDEC のタイル。8bit / 10bit）/ `cpuFrameToSurface`（CPU デコード） |
 | `cuda_kernels/decode_8bit.cu` / `decode_10bit.cu` / `decode_rows.cuh` | 変換カーネル（5 節） |
@@ -252,6 +253,7 @@ sequenceDiagram
 ### 3.4 音声
 
 - 再生の音声は `audio_decode`（別スレッド。`audio_decode.h` の先頭に設計理由）。映像の位置（`play_pos_`、pts を秒にしたもの）に合わせる。
+  出力先は `AudioRoute` が GUI スレッドで決める。変わったら `audio_decode` が出力だけを開き直し、映像の今の位置から鳴らす（ファイルは開き直さない）。Windows の既定の変更と、機器の抜き差しにも付いていく。
   音を出すのは順方向の通常再生中だけ。
 - `decode_thread::get_decode_audio` はエンコードの入力（`Frame.audio_pcm`）を作るだけ（エンコード中だけ動く）。
 - 音声のデコーダは `open_audio_decoder`（3 経路共通）。開けなければ音声なしで続ける（ファイルを開く失敗にはしない）。

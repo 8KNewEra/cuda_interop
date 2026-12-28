@@ -271,6 +271,7 @@ flowchart LR
 | `player` | PlayerController | 状態（`fileOpen` / `playing` / `controlsEnabled` …）、位置と範囲、表示トグル、画像処理、情報、操作の `Q_INVOKABLE` |
 | `encoder` | EncodeController | エンコード設定の値・選択肢・GPU 表・進捗、`setValue(key, v)` / `start()` / `cancel()` |
 | `hmd` | HmdOutput | HMD への表示の `on`・`busy`（終わりの途中）・`status`（`RENDER_CORE.md` 10） |
+| `audioRoute` | AudioRoute | HMD に映している間の音の出力先 `hmdOutput` と、その候補 `options`（`RENDER_CORE.md` 10.1） |
 | `decodeSettings` | DecodeSettings | GPU ごとの重み、転送の圧縮、`apply(reopen)` / `cancel()` |
 | `shotSettings` | ScreenshotSettings | 画像保存の形式・圧縮・品質・深さ・ディザ |
 | `chrome` | WindowChrome | タイトルバーのドラッグ・最大化など、マウスポインターの高さ（Windows） |

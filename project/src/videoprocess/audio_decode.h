@@ -64,6 +64,7 @@ private slots:
 
 private:
     bool openFile();
+    void openSink();
 
     // ★ 再生速度。libavfilter の atempo で音程を保ったまま伸縮する。
     //     abuffer -> atempo(xN) -> aformat(flt/stereo/実レート) -> abuffersink
@@ -85,6 +86,7 @@ private:
     //   捨てる量だけ。浅いと pump が 1 回遅れただけで枯渇する（実測 30 分、
     //   120ms で 1280 回）。
     static const int kBufferMs = 300;
+    static const int kOutChannels = 2;
 
     // pump の周期（ms）。バッファの深さより十分短くすること。
     static const int kPumpMs = 10;
@@ -150,6 +152,7 @@ private:
 
     QAudioSink* sink_ = nullptr;
     QIODevice*  dev_  = nullptr;
+    quint64     route_serial_ = 0;     // 開いたときの AudioRoute::serial()
     bool        sink_float_ = false;
     int         frame_bytes_ = 4;      // ch * bps（ここで切らないと左右が入れ替わる）
     int         byte_per_sec_ = 0;

@@ -1,11 +1,11 @@
 #include "src/videoprocess/audio_decode.h"
+#include "src/videoprocess/audio_route.h"
 #include "src/main/apicheck.h"
 
 #include <QTimer>
 #include <QStringList>
 #include <QDebug>
 #include <QAudioDevice>
-#include <QMediaDevices>
 #include <algorithm>
 #include <cmath>
 
@@ -175,35 +175,11 @@ bool audio_decode::openFile()
     filt_frame_ = av_frame_alloc();
     if (!pkt_ || !frame_ || !filt_frame_) return false;
 
-    // ---- 出力デバイス ----
-    //   float を優先する。Windows(WASAPI 共有) の内部形式が float なので
-    //   変換が 1 段減り、音量も float のまま掛けられる。
-    const int channels = 2;
-    const int rate     = ctx_->sample_rate;
-
-    QAudioFormat afmt;
-    afmt.setSampleRate(rate);
-    afmt.setChannelCount(channels);
-    afmt.setSampleFormat(QAudioFormat::Float);
-
-    const QAudioDevice adev = QMediaDevices::defaultAudioOutput();
-    sink_float_ = adev.isFormatSupported(afmt);
-    if (!sink_float_) {
-        afmt.setSampleFormat(QAudioFormat::Int16);
-        qWarning() << "[audio] float 出力が使えないので Int16 で開きます";
-    }
-
-    const int bps = sink_float_ ? 4 : 2;
-    frame_bytes_  = channels * bps;
-    byte_per_sec_ = rate * frame_bytes_;
-
-    sink_ = new QAudioSink(adev, afmt);
-    sink_->setBufferSize(byte_per_sec_ * kBufferMs / 1000);
-    dev_  = sink_->start();
+    openSink();
 
     // ---- フィルタ（出力は常にインターリーブ float。音量を掛けるため）----
     av_channel_layout_copy(&in_ch_, &ctx_->ch_layout);
-    av_channel_layout_default(&out_ch_, channels);
+    av_channel_layout_default(&out_ch_, kOutChannels);
     out_rate_ = ctx_->sample_rate;
     src_rate_ = ctx_->sample_rate;
     src_fmt_  = ctx_->sample_fmt;
@@ -214,6 +190,36 @@ bool audio_decode::openFile()
     }
 
     return true;
+}
+
+// 出力デバイスを開く（開いていれば、今の出力先で開き直す）
+//   float を優先する。Windows(WASAPI 共有) の内部形式が float なので
+//   変換が 1 段減り、音量も float のまま掛けられる。
+void audio_decode::openSink()
+{
+    if (sink_) { sink_->stop(); delete sink_; sink_ = nullptr; dev_ = nullptr; }
+    carry_.clear();          // 前の出力先の形式の残り
+
+    QAudioFormat afmt;
+    afmt.setSampleRate(ctx_->sample_rate);
+    afmt.setChannelCount(kOutChannels);
+    afmt.setSampleFormat(QAudioFormat::Float);
+
+    QAudioDevice adev;
+    route_serial_ = AudioRoute::current(adev);
+    sink_float_ = adev.isFormatSupported(afmt);
+    if (!sink_float_) {
+        afmt.setSampleFormat(QAudioFormat::Int16);
+        qWarning() << "[audio] float 出力が使えないので Int16 で開きます";
+    }
+
+    const int bps = sink_float_ ? 4 : 2;
+    frame_bytes_  = kOutChannels * bps;
+    byte_per_sec_ = ctx_->sample_rate * frame_bytes_;
+
+    sink_ = new QAudioSink(adev, afmt);
+    sink_->setBufferSize(byte_per_sec_ * kBufferMs / 1000);
+    dev_  = sink_->start();
 }
 
 // =============================================================================
@@ -641,6 +647,12 @@ void audio_decode::updateVideoRate(double v)
 // =============================================================================
 void audio_decode::pump()
 {
+    // ---- 出力先が変わった（AudioRoute）----
+    if (sink_ && AudioRoute::serial() != route_serial_) {
+        openSink();
+        const double at = was_playing_ && !probing_ ? videoSeconds() : -1.0;
+        if (at >= 0.0) seekToSeconds(at);   // 前の出力先に積んであった分を、新しい方で鳴らし直す
+    }
     if (!sink_ || !dev_) return;
 
     // ---- 診断: 実際に何 ms おきに回れているか ----

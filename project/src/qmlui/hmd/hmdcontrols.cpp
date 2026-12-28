@@ -1,0 +1,113 @@
+#include "src/qmlui/hmd/hmdcontrols.h"
+#include "cuda_kernels/vr_view.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+constexpr float  kDist = 1.3f, kWidth = 1.0f;                       // パネルまでと幅（m）。約 42°
+constexpr float  kHeight = kWidth * HmdPanel::kH / HmdPanel::kW;
+constexpr float  kBelow = 0.40f;                                    // 正面より下げる角度（ラジアン。約 23°）
+constexpr float  kLevel = 0.6f;                                     // 頭の上下がこれより小さければ、水平を正面とみなす（大きければ、寝て見ている）
+constexpr float  kRay = 0.6f;                                       // 何にも当たらないレーザーの長さ（m）
+constexpr qint64 kHideNs = 4'000'000'000;
+constexpr double kStill = 8;                                        // これより小さい動き（画素）は、置いてあるコントローラーのぶれとみなす
+
+XrVector3f add(const XrVector3f& a, const XrVector3f& b, float k) { return { a.x + b.x * k, a.y + b.y * k, a.z + b.z * k }; }
+float dot(const XrVector3f& a, const XrVector3f& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+struct Basis { XrVector3f right, up, forward; };   // OpenXR の座標（y が上、前は -z）
+Basis basisOf(const XrQuaternionf& q)
+{
+    const VrAxes a = vrPoseAxes(q.x, q.y, q.z, q.w, 0);   // z だけ逆
+    return { { a.rx, a.ry, -a.rz }, { -a.dx, -a.dy, a.dz }, { a.fx, a.fy, -a.fz } };
+}
+} // namespace
+
+// 今見ている方の、少し下に置く
+void HmdControls::place(const HmdSession::Frame& f)
+{
+    const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
+    const XrVector3f head = { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) };
+    const XrVector3f d = basisOf(f.eye[0].pose.orientation).forward;
+    const float yaw = std::atan2(d.x, -d.z), look = std::asin(std::clamp(d.y, -1.0f, 1.0f));
+    const float pitch = std::max((std::fabs(look) > kLevel ? look : 0.0f) - kBelow, -1.4f);
+    const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+    overlay_.pose.position = add(head, { sy * cp, sp, -cy * cp }, kDist);
+    // 縦軸で yaw、その後に横軸で pitch だけ回す（板の表は +z で、頭を向く）
+    const float a = -0.5f * yaw, b = 0.5f * pitch;
+    overlay_.pose.orientation = { std::cos(a) * std::sin(b), std::sin(a) * std::cos(b), -std::sin(a) * std::sin(b), std::cos(a) * std::cos(b) };
+    overlay_.w = kWidth;
+    overlay_.h = kHeight;
+}
+
+void HmdControls::close()
+{
+    open_ = ready_ = false;
+    panel.release();
+}
+
+HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession::Frame& f, bool recentered, qint64 nowNs)
+{
+    HmdPanel::Action act;
+    overlay_.ray = overlay_.dot = false;
+    if (!session.visible()) close();
+    else if (f.draw) {
+        bool pressed = session.hand(hand_).pressed;
+        if (session.hand(1 - hand_).pressed && !panel.dragging()) {   // もう片方で引いた: そちらへ持ち替える
+            hand_ = 1 - hand_;
+            pressed = !open_;                                         //   持ち替えただけでは押さない
+            hideAt_ = nowNs + kHideNs;
+        }
+        const HmdSession::Hand& h = session.hand(hand_);
+        if (open_ && recentered) place(f);
+        if (!open_ && pressed) {
+            place(f);
+            open_ = true;
+            pressed = false;
+            hideAt_ = nowNs + kHideNs;
+        }
+        if (open_) {
+            bool on = false;
+            QPointF at;
+            if (h.tracked) {
+                const Basis b = basisOf(overlay_.pose.orientation);
+                const Basis aim = basisOf(h.aim.orientation);
+                const float down = float(rayDown) * kVrPi / 180;
+                const XrVector3f from = h.aim.position, dir = add(add({}, aim.forward, std::cos(down)), aim.up, -std::sin(down));
+                const float facing = dot(dir, b.forward);   // 板の裏へ向かう向き
+                const float t = facing > 0.05f ? dot(add(overlay_.pose.position, from, -1), b.forward) / facing : -1;
+                overlay_.ray = true;
+                overlay_.from = from;
+                overlay_.to = add(from, dir, kRay);
+                if (t > 0) {
+                    const XrVector3f hit = add(from, dir, t), v = add(hit, overlay_.pose.position, -1);
+                    at = { (dot(v, b.right) / kWidth + 0.5) * HmdPanel::kW, (0.5 - dot(v, b.up) / kHeight) * HmdPanel::kH };
+                    on = QRectF(0, 0, HmdPanel::kW, HmdPanel::kH).contains(at);
+                    if (on) { overlay_.dot = true; overlay_.to = hit; }
+                } else if (panel.dragging()) at = moved_;
+            } else if (panel.dragging()) at = moved_;
+            const bool grabbed = panel.dragging();
+            act = panel.pointer(on, at, h.down, pressed, nowNs);
+            if (pressed && !on) close();
+            else if (grabbed || pressed || (on && std::hypot(at.x() - moved_.x(), at.y() - moved_.y()) > kStill)) {
+                moved_ = at;
+                hideAt_ = nowNs + kHideNs;
+            }
+            if (nowNs > hideAt_) close();
+        }
+    }
+    overlay_.show = open_ && ready_;
+    return act;
+}
+
+bool HmdControls::paint(HmdSession& session, qint64 nowNs, std::string& error)
+{
+    if (!open_) return true;
+    if (panel.paint(image_, nowNs)) {
+        straight_ = image_.convertToFormat(QImage::Format_RGBA8888);
+        if (!session.submitPanel(straight_.constBits(), int(straight_.bytesPerLine()), error)) return false;
+    }
+    ready_ = true;
+    return true;
+}

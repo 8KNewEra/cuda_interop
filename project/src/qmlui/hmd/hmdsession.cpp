@@ -1,4 +1,5 @@
 #include "src/qmlui/hmd/hmdsession.h"
+#include "src/qmlui/hmd/hmdpanel.h"
 
 #include <QDebug>
 #include <algorithm>
@@ -9,6 +10,7 @@
 
 namespace {
 constexpr XrViewConfigurationType kStereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+constexpr int kDot = 64;   // レーザーの点の絵（画素）
 constexpr XrPosef kIdentity = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
 
 void logLine(const char* format, ...)
@@ -168,17 +170,55 @@ bool HmdSession::createPictures(std::string& error)
     if (!ok(xr_.EnumerateSwapchainFormats(session_, n, &n, formats.data()), "xrEnumerateSwapchainFormats", error)) return false;
     if (std::find(formats.begin(), formats.end(), int64_t(DXGI_FORMAT_R16G16B16A16_FLOAT)) == formats.end()) { error = "RGBA16F の絵に対応していない"; return false; }
 
+    if (!createChain(picture_, DXGI_FORMAT_R16G16B16A16_FLOAT, eyeW_ * 2, eyeH_, error)) return false;
+    if (std::find(formats.begin(), formats.end(), int64_t(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) == formats.end()) { error = "RGBA8 sRGB の絵に対応していない"; return false; }
+    if (!createChain(panel_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, HmdPanel::kW, HmdPanel::kH, error)) return false;
+
+    // レーザーと点の絵は変わらないので、ここで 1 回だけ書く。点は白い丸に暗い縁、レーザーは左右の端がぼけた帯
+    if (!createChain(pointer_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, kDot, kDot * 2, error)) return false;
+    std::vector<uint8_t> px(size_t(kDot) * kDot * 2 * 4);
+    for (int y = 0; y < kDot * 2; ++y)
+        for (int x = 0; x < kDot; ++x) {
+            const float cx = x + 0.5f - kDot / 2.0f, cy = y + 0.5f - kDot / 2.0f, r = std::sqrt(cx * cx + cy * cy);
+            const bool  dot = y < kDot;
+            const float in = std::clamp(kDot * 0.32f - r + 0.5f, 0.0f, 1.0f);
+            const float cover = dot ? std::max(in, 0.7f * std::clamp((kDot * 0.46f - r) / 4.0f, 0.0f, 1.0f)) : 0.75f * std::clamp((kDot * 0.45f - std::fabs(cx)) / (kDot * 0.2f), 0.0f, 1.0f);
+            uint8_t* p = &px[(size_t(y) * kDot + x) * 4];
+            p[0] = p[1] = p[2] = uint8_t(std::lround(dot ? 255 * in : 230.0f));
+            p[3] = uint8_t(std::lround(255 * cover));
+        }
+    return writeChain(pointer_, error, [&](ID3D11Texture2D* t) { ctx_->UpdateSubresource(t, 0, nullptr, px.data(), kDot * 4, 0); });
+}
+
+bool HmdSession::createChain(Chain& c, int64_t format, int w, int h, std::string& error)
+{
     XrSwapchainCreateInfo ci{ XR_TYPE_SWAPCHAIN_CREATE_INFO };
     ci.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
-    ci.format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    ci.format = format;
     ci.sampleCount = ci.faceCount = ci.arraySize = ci.mipCount = 1;
-    ci.width = uint32_t(eyeW_ * 2);
-    ci.height = uint32_t(eyeH_);
-    if (!ok(xr_.CreateSwapchain(session_, &ci, &chain_), "xrCreateSwapchain", error)) return false;
-    if (!ok(xr_.EnumerateSwapchainImages(chain_, 0, &n, nullptr), "xrEnumerateSwapchainImages", error)) return false;
-    images_.assign(n, { XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
-    if (!ok(xr_.EnumerateSwapchainImages(chain_, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(images_.data())), "xrEnumerateSwapchainImages", error)) return false;
+    ci.width = uint32_t(w);
+    ci.height = uint32_t(h);
+    if (!ok(xr_.CreateSwapchain(session_, &ci, &c.chain), "xrCreateSwapchain", error)) return false;
+    uint32_t n = 0;
+    if (!ok(xr_.EnumerateSwapchainImages(c.chain, 0, &n, nullptr), "xrEnumerateSwapchainImages", error)) return false;
+    c.images.assign(n, { XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
+    if (!ok(xr_.EnumerateSwapchainImages(c.chain, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(c.images.data())), "xrEnumerateSwapchainImages", error)) return false;
+    c.w = w;
+    c.h = h;
     return true;
+}
+
+template <class Write> bool HmdSession::writeChain(Chain& c, std::string& error, Write write)
+{
+    uint32_t i = 0;
+    XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+    if (!ok(xr_.AcquireSwapchainImage(c.chain, &ai, &i), "xrAcquireSwapchainImage", error)) return false;
+    XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+    wi.timeout = XR_INFINITE_DURATION;
+    if (!ok(xr_.WaitSwapchainImage(c.chain, &wi), "xrWaitSwapchainImage", error)) return false;
+    if (i < c.images.size()) write(c.images[i].texture);
+    XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+    return ok(xr_.ReleaseSwapchainImage(c.chain, &ri), "xrReleaseSwapchainImage", error);
 }
 
 bool HmdSession::createActions(std::string& error)
@@ -187,6 +227,7 @@ bool HmdSession::createActions(std::string& error)
     copyText(si.actionSetName, "main");
     copyText(si.localizedActionSetName, "main");
     if (!ok(xr_.CreateActionSet(instance_, &si, &actions_), "xrCreateActionSet", error)) return false;
+    const char *triggerName[2] = { "trigger_left", "trigger_right" }, *aimName[2] = { "aim_left", "aim_right" };
     auto make = [&](auto& b, const char* name, const char* label, XrActionType type) {
         XrActionCreateInfo ai{ XR_TYPE_ACTION_CREATE_INFO };
         copyText(ai.actionName, name);
@@ -196,6 +237,14 @@ bool HmdSession::createActions(std::string& error)
     };
     if (!make(play_, "play", "Play / Pause", XR_ACTION_TYPE_BOOLEAN_INPUT) || !make(recenter_, "recenter", "Recenter", XR_ACTION_TYPE_BOOLEAN_INPUT)
         || !make(stickX_, "stick_x", "Seek", XR_ACTION_TYPE_FLOAT_INPUT) || !make(stickY_, "stick_y", "Screen size", XR_ACTION_TYPE_FLOAT_INPUT)) return false;
+    for (int i = 0; i < 2; ++i) {
+        if (!make(trigger_[i], triggerName[i], i ? "Select (right)" : "Select (left)", XR_ACTION_TYPE_BOOLEAN_INPUT)
+            || !make(aim_[i], aimName[i], i ? "Pointer (right)" : "Pointer (left)", XR_ACTION_TYPE_POSE_INPUT)) return false;
+        XrActionSpaceCreateInfo ac{ XR_TYPE_ACTION_SPACE_CREATE_INFO };
+        ac.action = aim_[i].action;
+        ac.poseInActionSpace = kIdentity;
+        if (!ok(xr_.CreateActionSpace(session_, &ac, &aim_[i].space), "xrCreateActionSpace", error)) return false;
+    }
 
     struct Bind { XrAction action; const char* path; };
     auto suggest = [&](const char* profile, std::initializer_list<Bind> list) {
@@ -212,9 +261,11 @@ bool HmdSession::createActions(std::string& error)
     };
     #define L_ "/user/hand/left/input/"
     #define R_ "/user/hand/right/input/"
-    suggest("/interaction_profiles/khr/simple_controller", { { play_.action, L_ "select/click" }, { play_.action, R_ "select/click" }, { recenter_.action, L_ "menu/click" }, { recenter_.action, R_ "menu/click" } });
+    suggest("/interaction_profiles/khr/simple_controller", { { trigger_[0].action, L_ "select/click" }, { trigger_[1].action, R_ "select/click" },
+        { aim_[0].action, L_ "aim/pose" }, { aim_[1].action, R_ "aim/pose" }, { recenter_.action, L_ "menu/click" }, { recenter_.action, R_ "menu/click" } });
     suggest("/interaction_profiles/oculus/touch_controller", {
-        { play_.action, L_ "trigger/value" }, { play_.action, R_ "trigger/value" }, { play_.action, L_ "x/click" }, { play_.action, R_ "a/click" },
+        { trigger_[0].action, L_ "trigger/value" }, { trigger_[1].action, R_ "trigger/value" }, { aim_[0].action, L_ "aim/pose" }, { aim_[1].action, R_ "aim/pose" },
+        { play_.action, L_ "x/click" }, { play_.action, R_ "a/click" },
         { recenter_.action, L_ "y/click" }, { recenter_.action, R_ "b/click" },
         { stickX_.action, L_ "thumbstick/x" }, { stickX_.action, R_ "thumbstick/x" }, { stickY_.action, L_ "thumbstick/y" }, { stickY_.action, R_ "thumbstick/y" } });
     #undef L_
@@ -227,16 +278,16 @@ bool HmdSession::createActions(std::string& error)
 
 void HmdSession::readButtons()
 {
-    play_.pressed = recenter_.pressed = false;
+    for (Button* b : { &play_, &recenter_, &trigger_[0], &trigger_[1] }) b->pressed = false;
     stickX_.value = stickY_.value = 0;
-    if (state_ != XR_SESSION_STATE_FOCUSED) return;
+    if (state_ != XR_SESSION_STATE_FOCUSED) { trigger_[0].down = trigger_[1].down = false; return; }
     const XrActiveActionSet set = { actions_, XR_NULL_PATH };
     XrActionsSyncInfo si{ XR_TYPE_ACTIONS_SYNC_INFO };
     si.countActiveActionSets = 1;
     si.activeActionSets = &set;
     if (xr_.SyncActions(session_, &si) != XR_SUCCESS) return;
     XrActionStateGetInfo gi{ XR_TYPE_ACTION_STATE_GET_INFO };
-    for (Button* b : { &play_, &recenter_ }) {
+    for (Button* b : { &play_, &recenter_, &trigger_[0], &trigger_[1] }) {
         gi.action = b->action;
         XrActionStateBoolean s{ XR_TYPE_ACTION_STATE_BOOLEAN };
         const bool down = XR_SUCCEEDED(xr_.GetActionStateBoolean(session_, &gi, &s)) && s.isActive && s.currentState;
@@ -250,19 +301,40 @@ void HmdSession::readButtons()
     }
 }
 
+// トリガーと、コントローラーの指す向き（readButtons の後に）
+void HmdSession::readHands(XrTime time)
+{
+    for (int i = 0; i < 2; ++i) {
+        Hand& h = hand_[i];
+        h = Hand();
+        if (state_ != XR_SESSION_STATE_FOCUSED) continue;
+        h.down = trigger_[i].down;
+        h.pressed = trigger_[i].pressed;
+        XrSpaceLocation at{ XR_TYPE_SPACE_LOCATION };
+        constexpr XrSpaceLocationFlags need = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+        h.tracked = XR_SUCCEEDED(xr_.LocateSpace(aim_[i].space, space_, time, &at)) && (at.locationFlags & need) == need;
+        if (h.tracked) h.aim = at.pose;
+    }
+}
+
 void HmdSession::close()
 {
-    if (chain_) xr_.DestroySwapchain(chain_);
+    for (Chain* c : { &picture_, &panel_, &pointer_ }) {
+        if (c->chain) xr_.DestroySwapchain(c->chain);
+        *c = Chain();
+    }
+    for (Aim& a : aim_) {
+        if (a.space) xr_.DestroySpace(a.space);
+        a = Aim();
+    }
     if (space_) xr_.DestroySpace(space_);
     if (session_) xr_.DestroySession(session_);
     if (actions_) xr_.DestroyActionSet(actions_);
     if (instance_ && xr_.DestroyInstance) xr_.DestroyInstance(instance_);
-    chain_ = XR_NULL_HANDLE;
     space_ = XR_NULL_HANDLE;
     session_ = XR_NULL_HANDLE;
     actions_ = XR_NULL_HANDLE;
     instance_ = XR_NULL_HANDLE;
-    images_.clear();
     running_ = hasPicture_ = false;
 }
 
@@ -311,6 +383,7 @@ bool HmdSession::beginFrame(Frame& f, std::string& error)
     XrFrameBeginInfo bi{ XR_TYPE_FRAME_BEGIN_INFO };
     if (!ok(xr_.BeginFrame(session_, &bi), "xrBeginFrame", error)) return false;
     readButtons();
+    readHands(f.time);
 
     XrViewLocateInfo li{ XR_TYPE_VIEW_LOCATE_INFO };
     li.viewConfigurationType = kStereo;
@@ -333,43 +406,94 @@ bool HmdSession::beginFrame(Frame& f, std::string& error)
 
 bool HmdSession::submit(const Frame& f, ID3D11Texture2D* picture, std::string& error)
 {
-    uint32_t i = 0;
-    XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-    if (!ok(xr_.AcquireSwapchainImage(chain_, &ai, &i), "xrAcquireSwapchainImage", error)) return false;
-    XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
-    wi.timeout = XR_INFINITE_DURATION;
-    if (!ok(xr_.WaitSwapchainImage(chain_, &wi), "xrWaitSwapchainImage", error)) return false;
-    if (i < images_.size()) {
+    const bool done = writeChain(picture_, error, [&](ID3D11Texture2D* t) {
         const D3D11_BOX box = { 0, 0, 0, UINT(eyeW_ * 2), UINT(eyeH_), 1 };
-        ctx_->CopySubresourceRegion(images_[i].texture, 0, 0, 0, 0, picture, 0, &box);
-    }
-    XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-    if (!ok(xr_.ReleaseSwapchainImage(chain_, &ri), "xrReleaseSwapchainImage", error)) return false;
+        ctx_->CopySubresourceRegion(t, 0, 0, 0, 0, picture, 0, &box);
+    });
+    if (!done) return false;
     shown_[0] = f.eye[0];
     shown_[1] = f.eye[1];
     hasPicture_ = true;
     return true;
 }
 
-bool HmdSession::endFrame(const Frame& f, bool show, std::string& error)
+bool HmdSession::submitPanel(const void* rgba, int bytesPerLine, std::string& error)
+{
+    return writeChain(panel_, error, [&](ID3D11Texture2D* t) { ctx_->UpdateSubresource(t, 0, nullptr, rgba, UINT(bytesPerLine), 0); });
+}
+
+// 手から当たった所までの細い板。長い辺がレーザーに沿い、面が目を向く
+static XrPosef rayPose(const XrVector3f& from, const XrVector3f& to, const XrVector3f& eye, float& length)
+{
+    auto sub = [](const XrVector3f& a, const XrVector3f& b) { return XrVector3f{ a.x - b.x, a.y - b.y, a.z - b.z }; };
+    auto dot = [](const XrVector3f& a, const XrVector3f& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto unit = [&](XrVector3f v) { const float n = std::sqrt(std::max(dot(v, v), 1e-12f)); return XrVector3f{ v.x / n, v.y / n, v.z / n }; };
+    const XrVector3f d = sub(to, from), mid = { 0.5f * (from.x + to.x), 0.5f * (from.y + to.y), 0.5f * (from.z + to.z) };
+    length = std::sqrt(dot(d, d));
+    const XrVector3f y = unit(d);
+    XrVector3f z = sub(eye, mid);
+    const float k = dot(z, y);
+    z = { z.x - k * y.x, z.y - k * y.y, z.z - k * y.z };
+    if (dot(z, z) < 1e-8f) z = std::fabs(y.y) < 0.9f ? XrVector3f{ -y.x * y.y, 1 - y.y * y.y, -y.z * y.y } : XrVector3f{ 1 - y.x * y.x, -y.x * y.y, -y.x * y.z };   // 目がレーザーの線の上にある
+    z = unit(z);
+    const XrVector3f x = { y.y * z.z - y.z * z.y, y.z * z.x - y.x * z.z, y.x * z.y - y.y * z.x };
+    // 直交する 3 つの向き → 四元数（一番大きい成分から求める）
+    const float w2 = 1 + x.x + y.y + z.z, x2 = 1 + x.x - y.y - z.z, y2 = 1 - x.x + y.y - z.z, z2 = 1 - x.x - y.y + z.z;
+    const float most = std::max({ w2, x2, y2, z2 }), s = 0.5f / std::sqrt(most);
+    XrQuaternionf q;
+    if (most == w2)      q = { (y.z - z.y) * s, (z.x - x.z) * s, (x.y - y.x) * s, w2 * s };
+    else if (most == x2) q = { x2 * s, (y.x + x.y) * s, (z.x + x.z) * s, (y.z - z.y) * s };
+    else if (most == y2) q = { (y.x + x.y) * s, y2 * s, (z.y + y.z) * s, (z.x - x.z) * s };
+    else                 q = { (z.x + x.z) * s, (z.y + y.z) * s, z2 * s, (x.y - y.x) * s };
+    return { q, mid };
+}
+
+bool HmdSession::endFrame(const Frame& f, bool show, const Overlay& o, std::string& error)
 {
     XrCompositionLayerProjectionView pv[2] = {};
     for (int i = 0; i < 2; ++i) {
         pv[i].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
         pv[i].pose = shown_[i].pose;
         pv[i].fov = shown_[i].fov;
-        pv[i].subImage.swapchain = chain_;
+        pv[i].subImage.swapchain = picture_.chain;
         pv[i].subImage.imageRect = { { i * eyeW_, 0 }, { eyeW_, eyeH_ } };
     }
     XrCompositionLayerProjection proj{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
     proj.space = space_;
     proj.viewCount = 2;
     proj.views = pv;
-    const XrCompositionLayerBaseHeader* layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+    // 後のものほど手前
+    const XrCompositionLayerBaseHeader* layers[4];
+    uint32_t count = 0;
+    if (show && hasPicture_ && f.draw) layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+    XrCompositionLayerQuad quad[3];
+    int quads = 0;
+    auto add = [&](const Chain& c, const XrRect2Di& part, const XrPosef& pose, float w, float h) {
+        XrCompositionLayerQuad& q = quad[quads++];
+        q = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+        q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+        q.space = space_;
+        q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        q.subImage.swapchain = c.chain;
+        q.subImage.imageRect = part;
+        q.pose = pose;
+        q.size = { w, h };
+        layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
+    };
+    if (o.show && f.draw) {
+        add(panel_, { { 0, 0 }, { panel_.w, panel_.h } }, o.pose, o.w, o.h);
+        if (o.ray) {
+            const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
+            float length = 0;
+            const XrPosef pose = rayPose(o.from, o.to, { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) }, length);
+            if (length > 0.01f) add(pointer_, { { 0, kDot }, { kDot, kDot } }, pose, 0.005f, length);
+        }
+        if (o.dot) add(pointer_, { { 0, 0 }, { kDot, kDot } }, { o.pose.orientation, o.to }, 0.022f, 0.022f);
+    }
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
     ei.displayTime = f.time;
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    ei.layerCount = show && hasPicture_ && f.draw ? 1 : 0;
-    ei.layers = &layer;
+    ei.layerCount = count;
+    ei.layers = layers;
     return ok(xr_.EndFrame(session_, &ei), "xrEndFrame", error);
 }
