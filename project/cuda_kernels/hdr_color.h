@@ -185,11 +185,18 @@ HDR_HD float hdrSrgbToLinear(float e)
     return e <= 0.04045f ? e / 12.92f : powf((e + 0.055f) / 1.055f, 2.4f);
 }
 
+// SDR 素材の値（0..1）→ リニア（1.0 = SDR の白。原色はそのまま）。gamma: 画面のガンマ（2.2 など。0 なら sRGB のカーブ）
+HDR_HD HdrRgb sdrToLinear(HdrRgb c, float gamma)
+{
+    if (gamma > 0.0f) return { powf(hdrClamp01(c.r), gamma), powf(hdrClamp01(c.g), gamma), powf(hdrClamp01(c.b), gamma) };
+    return { hdrSrgbToLinear(c.r), hdrSrgbToLinear(c.g), hdrSrgbToLinear(c.b) };
+}
+
 // 原色が BT.709 でない SDR 素材の値（0..1）→ BT.709 の値（画面に出すときだけ。docs/RENDER_CORE.md 1.8）。はみ出す色は gamutTo709。
 //   白・グレーは変わらない。カーブはモニターが読むもの（sRGB）とみなす
 HDR_HD HdrRgb sdrTo709(HdrRgb c, int prim, HdrLook look)
 {
-    const HdrRgb v = gamutTo709(hdr2020To709(hdrPrimTo2020({ hdrSrgbToLinear(c.r), hdrSrgbToLinear(c.g), hdrSrgbToLinear(c.b) }, prim)), look.soft);
+    const HdrRgb v = gamutTo709(hdr2020To709(hdrPrimTo2020(sdrToLinear(c, 0.0f), prim)), look.soft);
     return { hdrSrgbCurve(v.r), hdrSrgbCurve(v.g), hdrSrgbCurve(v.b) };
 }
 
@@ -208,14 +215,8 @@ HDR_HD HdrRgb hdrToExt(HdrRgb c, float scale)
     return { hdrExtCurve(v.r), hdrExtCurve(v.g), hdrExtCurve(v.b) };
 }
 
-// 原色が BT.709 でない SDR 素材の値（0..1）→ HDR の canvas の値（1.0 = UI の白。BT.709 の外の色は負の値などになる）。
-//   gamma: 画面のガンマ（2.2 など。0 なら sRGB のカーブ）
-HDR_HD HdrRgb sdrToExt(HdrRgb c, int prim, float gamma)
-{
-    const HdrRgb l = gamma > 0.0f ? HdrRgb{ powf(hdrClamp01(c.r), gamma), powf(hdrClamp01(c.g), gamma), powf(hdrClamp01(c.b), gamma) }
-                                  : HdrRgb{ hdrSrgbToLinear(c.r), hdrSrgbToLinear(c.g), hdrSrgbToLinear(c.b) };
-    return hdrToExt(hdrPrimTo2020(l, prim), 1.0f);
-}
+// 原色が BT.709 でない SDR 素材の値（0..1）→ HDR の canvas の値（1.0 = UI の白。BT.709 の外の色は負の値などになる）
+HDR_HD HdrRgb sdrToExt(HdrRgb c, int prim, float gamma) { return hdrToExt(hdrPrimTo2020(sdrToLinear(c, gamma), prim), 1.0f); }
 
 // BT.2020 のリニア（1.0 = 203 nit）→ SDR の値（BT.709、sRGB のカーブ、0..1）。peak: 素材の最大の明るさ ÷ 203
 HDR_HD HdrRgb hdrToSdr(HdrRgb c, float peak, HdrLook look)

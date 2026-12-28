@@ -22,6 +22,7 @@ struct WriteArea
     int tileW = 0, tileH = 0;                         // 0 でなければ、タイルの境目の前後 kSeamKeep 画素も補正前を書く
     int pickX = -1, pickY = -1;                       // この 1 画素も補正前を書く
 };
+constexpr int kCompareMargin = 256;                   // 比較表示の境目の両側に余分に書く幅（画素）。縮小の読みと、HDR 化で縞をならすときに見る所の分
 constexpr int kSeamKeep = 4;                          // display_view.cu の seamScore が読むのは前後 2 画素
 
 WA_HD bool inWriteRect(int x, int y, int x0, int y0, int x1, int y1) { return x >= x0 && x < x1 && y >= y0 && y < y1; }

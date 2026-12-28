@@ -6,6 +6,7 @@
 #define WAVEFORM_H
 
 #include "hdr_color.h"
+#include "pixel_noise.h"   // 値を散らす（waveform.cu）
 #include "split_image.h"   // SplitTex
 
 enum WaveMode { WAVE_LUMA = 0, WAVE_RGB = 1, WAVE_PARADE = 2 };   // 輝度 / RGB を重ねる / RGB を横に並べる
@@ -26,16 +27,6 @@ struct WaveArgs
 
 // 1 回に読む帯の間隔: 高さ 4320 までは全部、超えたら 4320 行ぶんくらいになるように（止まっているときは全部。呼ぶ側で決める）
 inline int waveSkipFor(int dispH) { const int s = dispH / 4320; return s < 1 ? 1 : s; }
-
-// 画素の位置から決まる 0..1 の乱数（毎コマ同じ。線がちらつかない）
-HDR_HD float waveNoise(int x, int y)
-{
-    unsigned int h = (unsigned int)x * 73856093u ^ (unsigned int)y * 19349663u;
-    h ^= h >> 13;
-    h *= 0x5bd1e995u;
-    h ^= h >> 15;
-    return float(h >> 8) * (1.0f / 16777216.0f);
-}
 
 // 値（0..1）→ 縦の段（0 = 下）
 HDR_HD int waveLevel(float v, float noise, float step)

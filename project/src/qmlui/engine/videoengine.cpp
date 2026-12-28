@@ -703,8 +703,8 @@ WriteArea VideoEngine::writeArea()
     if (a.inAll || encode_state == STATE_ENCODING) return a;   // 書き出し: 画面には出さないので、補正後だけ
     const AppSettings& g = g_AppSettings;
     if (g.compareEnabled) {
-        // 境目より前が補正前、後ろが補正後。縮小で読む分（出力 1 画素 ＋ 補間）の余裕を両側に取る
-        constexpr float kMargin = 256.0f;
+        // 境目より前が補正前、後ろが補正後。両側に余裕を取る（kCompareMargin）
+        constexpr float kMargin = float(kCompareMargin);
         areaCompareDir_ = std::clamp(g.compare_dir, 0, 1);
         areaComparePos_ = std::clamp(g.compare_pos10, 0, 1000) / 1000.0f;
         const QSize disp = displaySize();

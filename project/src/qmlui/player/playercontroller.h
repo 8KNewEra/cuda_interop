@@ -275,6 +275,7 @@ public:
     int  hdrMode() const { return g_AppSettings.hdr_display_mode; }
     void setHdrMode(int mode);
     bool hdrMonitor() const { return hdrMonitor_; }
+    Q_INVOKABLE bool hdrShown() const;   // 今の素材を HDR の canvas に出しているか（呼んだ時点の値）
     int  hdrMaxNit() const { return hdrMaxNit_; }
     bool hdrMaxManual() const { return g_AppSettings.hdr_max_manual; }
     void setHdrMaxManual(bool on);

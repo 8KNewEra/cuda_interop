@@ -7,8 +7,8 @@
 #ifndef SDR_EXPAND_H
 #define SDR_EXPAND_H
 
-#include <stdint.h>
 #include "hdr_color.h"
+#include "pixel_noise.h"
 
 constexpr float kExpandKnee       = 4.0f;    // 大きいほど、明るい所だけを伸ばす
 constexpr float kExpandSaturation = 0.05f;   // 強さ 1 のときに色を濃くする割合
@@ -18,25 +18,14 @@ constexpr float kDebandRadius     = 48.0f;   // ならすときに見る距離�
 //   gamma: 画面のガンマ（sdrToExt と同じ）。strength: 0..1（0 なら sdrToExt と同じ）。peak: 白をどこまで明るくするか ÷ UI の白（1 以上）
 HDR_HD HdrRgb sdrExpand(HdrRgb c, int prim, float gamma, float strength, float peak)
 {
-    const HdrRgb l = gamma > 0.0f ? HdrRgb{ powf(hdrClamp01(c.r), gamma), powf(hdrClamp01(c.g), gamma), powf(hdrClamp01(c.b), gamma) }
-                                  : HdrRgb{ hdrSrgbToLinear(c.r), hdrSrgbToLinear(c.g), hdrSrgbToLinear(c.b) };
+    const HdrRgb l = sdrToLinear(c, gamma);
     const HdrRgb p = hdrPrimTo2020(l, prim);
     const float  y = hdrLuma2020(p);
     // 明るさは輝度が主。鮮やかな色（輝度が低い）も少し光るように、いちばん強い色を 1/4 混ぜる
     const float  v = powf(0.75f * y + 0.25f * fmaxf(l.r, fmaxf(l.g, l.b)), kExpandKnee / 2.2f);
     const float  k = powf(peak, strength * v), s = 1.0f + kExpandSaturation * strength;
-    return hdrToExt({ fminf(fmaxf(y + (p.r - y) * s, 0.0f) * k, peak), fminf(fmaxf(y + (p.g - y) * s, 0.0f) * k, peak),
-                      fminf(fmaxf(y + (p.b - y) * s, 0.0f) * k, peak) }, 1.0f);
-}
-
-// 画素ごとに決まった乱数（0..1）。元画像の位置で決めるので、止まった絵はちらつかない
-HDR_HD float pixelNoise(int x, int y, uint32_t salt)
-{
-    uint32_t h = uint32_t(x) * 0x9E3779B1u ^ uint32_t(y) * 0x85EBCA77u ^ salt * 0xC2B2AE3Du;
-    h ^= h >> 15; h *= 0x2C1B3C6Du;
-    h ^= h >> 12; h *= 0x297A2D39u;
-    h ^= h >> 15;
-    return float(h >> 8) / 16777216.0f;
+    auto one = [&](float x) { return fminf(fmaxf(y + (x - y) * s, 0.0f) * k, peak); };
+    return hdrToExt({ one(p.r), one(p.g), one(p.b) }, 1.0f);
 }
 
 // 平らな所をならす: まわりの 4 点（画素ごとに違う向きと距離）と c の差がどれも limit の半分までなら 4 点の平均に、limit で c のまま。
@@ -46,7 +35,8 @@ template <class At>
 HDR_HD HdrRgb debandPixel(const At& at, HdrRgb c, int x, int y, float radius, float limit)
 {
     HdrRgb mean = c, out = c;
-    auto ring = [&](float r, uint32_t salt) {   // 戻り値: 平均をどれだけ使うか（0..1）
+    // 距離 r までの 4 点の平均を mean に入れる。戻り値はそれをどれだけ使うか（0..1）
+    auto ring = [&](float r, uint32_t salt) {
         const float a = 6.2831853f * pixelNoise(x, y, salt), d = r * (0.25f + 0.75f * pixelNoise(x, y, salt + 1));
         const float dx = cosf(a) * d, dy = sinf(a) * d;
         const HdrRgb p[4] = { at(dx, dy), at(-dx, -dy), at(-dy, dx), at(dy, -dx) };

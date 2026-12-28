@@ -178,11 +178,13 @@ bool PlayerController::hasAlpha() const
     return sourceReady() && engine_ && engine_->sourceHasAlpha();
 }
 
-// ---- HDR 素材の表示（docs/RENDER_CORE.md 1.5）----
+// ---- HDR のモニターへの出し方（docs/RENDER_CORE.md 1.5〜1.10）----
 bool PlayerController::hdrSource() const
 {
     return sourceReady() && engine_ && engine_->hdrSource();
 }
+
+bool PlayerController::hdrShown() const { return engine_ && engine_->hdrOut().on(); }
 
 void PlayerController::setHdrMode(int mode)
 {
@@ -218,6 +220,7 @@ void PlayerController::setHdrMaxSet(int nit)
     if (g_AppSettings.hdr_max_nit == nit) return;
     g_AppSettings.hdr_max_nit = nit;
     emit hdrChanged();
+    emit infoChanged();   // 動画情報の Color に出ている
 }
 
 // HDR 化（docs/RENDER_CORE.md 1.10）。PresentHost が hdrChanged を受けて出し方を決め直す（qmlapp.cpp）

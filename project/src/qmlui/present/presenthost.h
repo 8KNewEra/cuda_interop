@@ -48,7 +48,7 @@ public:
     // swapchain の D3D11 のデバイス（DisplayProbe が画面合成を調べるのに使い回す）
     ID3D11Device* d3dDevice() const { return swapChain_.device(); }
 
-    // ---- HDR で出す（docs/RENDER_CORE.md 1.5）----
+    // ---- HDR で出す（docs/RENDER_CORE.md 1.5・1.10）----
     // HDR 素材の表示モード（HdrDisplayMode）。HDR で出すのは、SDR 以外のモードで Windows の HDR がオンのときだけ
     void setHdrMode(int mode);
     // 「モニターに合わせる」の最大（nit）。0 = Windows の値

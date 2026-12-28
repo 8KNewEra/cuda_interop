@@ -259,6 +259,7 @@ LIBS += -L$$CUDA_DIR/lib/x64 \
 #       dovi_color.h       : Dolby Vision プロファイル 5 の色の計算（コマごとの補正 → BT.2020 のリニア。カーネルとホストで共用）
 #       proc_color.cuh     : SDR 素材の補正の 1 画素の式（proc_filters と、変換しながら補正する decode_* で共用）
 #       write_area.h       : 変換しながら補正するとき、補正前・補正後のどこを書くか（SDR / HDR 共通）
+#       pixel_noise.h      : 画素の位置だけで決まる乱数（waveform・sdr_expand で共用）
 #       sdr_expand.h       : SDR 素材の HDR 化（明るい所を伸ばす・平らな所の縞をならす。display_view.cu。docs/RENDER_CORE.md 1.10）
 #       hdr_grade.h        : HDR 素材の補正（画像補正・色補正・トーンカーブ）の式と補正の目盛り（カーネルとホストで共用）
 #       proc_hdr.cu        : HDR 素材の処理パス（RGBA16F → RGBA16F）

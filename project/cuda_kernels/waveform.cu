@@ -74,7 +74,7 @@ __device__ __forceinline__ void waveBody(const WaveArgs& a, const Read& read)
         int sx, sy;
         turnToSourcePixel(a.turn, a.srcW, a.srcH, dx, dy, sx, sy);
         const HdrRgb p = read(a.tex, sx, sy);
-        const float u = waveNoise(dx, dy);
+        const float u = pixelNoise(dx, dy);
         ++mine;
         if (luma) {
             const float y = HDR ? waveFromLinear(hdrLuma2020(p)) : a.kr * p.r + (1.0f - a.kr - a.kb) * p.g + a.kb * p.b;

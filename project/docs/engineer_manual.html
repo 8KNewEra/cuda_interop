@@ -166,7 +166,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <tr><td><code>src/info/</code></td><td>GPU 使用率（<code>info_thread</code>）・設定ファイル（<code>logfile_control</code>）</td></tr>
 <tr><td><code>cuda_kernels/</code></td><td>変換・画像処理・表示用の縮小・ヒストグラム・波形モニター・エンコード・圧縮転送のカーネル</td></tr>
 <tr><td><code>qml/</code></td><td>画面。直下は <code>MainView.qml</code> と <code>Theme.qml</code>、<code>panels/</code> は各パネルとダイアログ、<code>params/</code> は画像処理・表示ツールの項目、<code>controls/</code> は汎用の部品。フォルダの中のファイルは <code>import ".."</code> で <code>qmldir</code> の一覧を読む</td></tr>
-<tr><td><code>tools/</code></td><td>確認用の素材を作る <code>test_data/</code>（bat を実行する）・画素形式の照合 <code>pixfmt/</code>・壊れた動画 <code>broken_tail/</code>・HDR の素材 <code>test_hdr/</code></td></tr>
+<tr><td><code>tools/</code></td><td>確認用の素材を作る <code>test_data/</code>（bat を実行する）・画素形式の照合 <code>pixfmt/</code>・壊れた動画 <code>broken_tail/</code>・HDR の素材 <code>test_hdr/</code>・VR の素材 <code>test_vr/</code>・試作（<code>*_proto/</code>）</td></tr>
 </table>
 <h3>表示まわりの C++ を読む順番</h3>
 <ol>
@@ -200,6 +200,7 @@ svg text{font-family:"Segoe UI","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sa
 <li><b>VideoEngine</b>: 変換・処理・組の輪・拍。<code>back_</code> が「裏」（今書いている組）。</li>
 <li><b>PresentHost</b>: 見える窓。<code>QQuickRenderControl</code> で UI と映像を canvas に描き、<code>DxgiSwapChain</code>（待ち行列 1 枚）で出す。</li>
 <li><b>VideoItem / HistogramItem</b>: 表の組のテクスチャをコピーせずにシーングラフへ。<code>updatePaintNode</code> の最初に <code>syncFront</code>。<b>WaveformItem</b> は波形モニターの線の画像を貼る。</li>
+<li><b>HDR のモニターへの出力</b>: 出し方（HDR / SDR、UI の白、最大の明るさ）は PresentHost がモニターの状態と設定から決めて engine に渡し、<code>display_view</code> が絵を作る。SDR の動画の「HDR 化」（<code>cuda_kernels/sdr_expand.h</code>）もここでかけるので、保存・書き出し・ヒストグラムには効かない（<code>RENDER_CORE.md</code> 1.5〜1.10）。</li>
 <li><b>VR・立体</b>: 変えるのは表示だけ。形式は <code>vrsource.*</code> が決め、式は <code>cuda_kernels/vr_view.h</code>（カーネルと CPU で共用）。見回しは VideoItem が、描いてある絵を今の向きにかけ直してコマの間も動かす（<code>IMG_PROCESS_CORE.md</code> 8.2）。</li>
 <li><b>PresentTimeline</b>: DXGI の表示の統計から、どのコマが予定の vblank に出たかを判定。<b>PresentTrace</b> は診断用（RENDER_DEBUG のときだけ）。</li>
 </ul>

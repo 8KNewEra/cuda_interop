@@ -124,7 +124,7 @@ cuda_interop/                 git のルート
       imageprocess/           カーネルの起動口、全解像度の画像の入れ物
       info/                   GPU の使用率、ini の読み書き
     docs/                     この資料
-    tools/                    test_data（素材を作る bat と、開いたときの正しい結果の表）、pixfmt・broken_tail（照合・壊れた動画）、dev_check（Linux での確認）
+    tools/                    test_data（素材を作る bat と、開いたときの正しい結果の表）、pixfmt・broken_tail（照合・壊れた動画）、dev_check（Linux での確認）、*_proto（本体に入れる前の試作）
     3rdparty/                 外部ライブラリ（git には入れない）
   build/                      ビルドの出力（git には入れない）
 ```

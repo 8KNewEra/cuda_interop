@@ -13,6 +13,7 @@
 #include "display_view.h"
 #include "hdr_color.h"
 #include "sdr_expand.h"
+#include "write_area.h"   // kCompareMargin
 #include "half4.cuh"
 #include <stdint.h>
 
@@ -308,7 +309,8 @@ __device__ F3 debanded(const ViewArgs& a, bool sphere, float u, float v, float s
         const float4 q = sphere ? vrLinear(a, a.procLinear, u + dx, v + dy) : splitLinear(a.procLinear, u + dx, v + dy);
         return { q.x, q.y, q.z };
     };
-    const float radius = fminf(kDebandRadius, float(min(a.srcW, a.srcH)) / 45.0f) * fmaxf(step, 1.0f);
+    float radius = fminf(kDebandRadius, float(min(a.srcW, a.srcH)) / 45.0f) * fmaxf(step, 1.0f);
+    if (a.compareOn) radius = fminf(radius, fmaxf(float(kCompareMargin) - 2.0f * step, 0.0f));   // 補正後は境目の手前にここまでしか書いていないことがある（縮小の読みの分を引く）
     const HdrRgb o = debandPixel(at, { c.r, c.g, c.b }, ix, iy, radius, debandLimit<P>());
     return { o.r, o.g, o.b };
 }

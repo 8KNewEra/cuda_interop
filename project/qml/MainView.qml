@@ -963,7 +963,7 @@ Page {
                     hideSource: true     // 本体は描かない
                     smooth: true
                     // HDR で出しているときは 1.0 を超える値を持てる形式で撮る（8bit だと明るい所が UI の白で切れる）
-                    format: player.hdrMonitor && (player.hdrSource ? player.hdrMode !== 0 : player.sdrExpand) ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
+                    format: player.hdrShown() ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
                 }
             }
         }
