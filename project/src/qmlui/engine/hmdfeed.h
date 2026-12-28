@@ -16,6 +16,7 @@
 #include <atomic>
 #include <mutex>
 #include "cuda_kernels/display_view.h"
+#include "src/qmlui/engine/hmdpace.h"
 
 // 1 コマの描き方（画像・色・向き。範囲と VR は目ごとに決める）
 struct HmdFrame
@@ -53,12 +54,17 @@ struct HmdFeed
     bool   gone = true;            // 映すコマが無い（ファイルを閉じた）
     HmdFrame frame;
     static constexpr int kSmalls = 3;   // 処理中 2 コマ（kMaxFramesInFlight）＋ できあがった 1 枚
-    HmdSmall small[kSmalls];
+    HmdSmall pool[2][kSmalls];     // 1/2 と 1/4。行き来しても作り直さない（作り直すと 10〜25 ms 止まる）
+    HmdSmall* small = pool[0];     // 今使っている方
     int    newest = -1;            // 縮めた画像の一番新しいもの（-1 = 使わない）
-    void   dropSmalls() { newest = -1; smallFresh = false; for (HmdSmall& s : small) s.valid = false; }   // 古い中身を後で使わない
+    void   dropSmalls() { newest = -1; smallFresh = false; for (auto& set : pool) for (HmdSmall& s : set) s.valid = false; }   // 古い中身を後で使わない
     bool   smallFresh = false;     // newest は今の処理後から作った（画面の表示が使ってよい）
-    bool   smallFailed = false;    // 確保できなかった（全解像度から描く）
+    int    floorK = 1;             // メモリが足りず 1/2 を作れないとき 4（1/4 で代える）
+    bool   smallFailed = false;    // 1/4 も確保できなかった（全解像度から描く）
     std::atomic<qint64> drawnNs{0};   // HMD の絵を最後に描いた時刻
+    std::atomic<qint64> periodNs{0};  // HMD の 1 コマの長さ
+    std::atomic<qint64> drawNs{0};    // 両目の描画の GPU の時間（平均）
+    std::atomic<qint64> frames{0}, late{0}, fresh{0};   // 描いたコマ、間に合わなかったコマ、動画の新しいコマ（通し）
     std::atomic<int> wantK{1};     // HMD が欲しい縮め方（HMD のスレッドが決める）
 };
 
@@ -78,6 +84,9 @@ struct HmdDraw
     HmdEye eye[2];
     float  screenDist = 2.0f;      // 平らな映像のスクリーン: 距離と、16:9 のときの幅（m）
     float  screenW = 2.6f;
+    qint64 periodNs = 0;           // HMD の 1 コマの長さ
+    qint64 drawNs = 0;             // 測った両目の描画の GPU の時間（平均。0 = まだ）
+    qint64 frames = 0, late = 0, fresh = 0;   // ここまでに描いたコマ、間に合わなかったコマ、動画の新しいコマ
     cudaEvent_t begin = nullptr;   // 計測: 書き換えを待ち終えた所に付ける（nullptr なら付けない）
 };
 

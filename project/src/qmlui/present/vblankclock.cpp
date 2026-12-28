@@ -7,6 +7,7 @@
 #include <QDebug>
 #include <cmath>
 #include <algorithm>
+#include <cstdlib>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -152,13 +153,18 @@ private:
     VblankMeasure::VrrFit fit;               // VRR の見分け
     int                   fitLogged = -1;    // ログに出した見分け（変わったときだけ出す）
     bool                  vrr = false;       // VRR の間の自分で刻む拍を使っている
-    qint64                vrrNextNs = 0;     // 次の拍の時刻
+    qint64                followNs = 0;      // follow で刻んでいる周期（0 = していない）
+    bool                  seeded = false;    // follow から戻った直後: 測り終えるまで、モニターのリフレッシュの値で拍を続ける
+    qint64                nextNs = 0;        // 自分で刻む拍の、次の時刻
 
     void watchWindow();
     void openMonitor(HMONITOR mon);
     void resetMeasure();
     void setVrr(bool on, const QString& why);
-    void tickVrr();
+    void startSelf(double periodNs);
+    void setFollow(qint64 periodNs);
+    void tickFollow();
+    void tickSelf(double periodNs);
     void tickVblank();
     bool detectVrr(qint64 nowNs, double intervalNs);
 };
@@ -166,9 +172,11 @@ private:
 void VblankClock::Loop::run()
 {
     while (clock.running_.load()) {
+        if (const qint64 want = clock.followNs_.load(std::memory_order_acquire); want != followNs) setFollow(want);
+        if (followNs > 0) { tickFollow(); continue; }
         watchWindow();
         if (!output) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
-        if (vrr) tickVrr();
+        if (vrr) tickSelf(nominalNs);
         else     tickVblank();
     }
 }
@@ -200,11 +208,13 @@ void VblankClock::Loop::openMonitor(HMONITOR mon)
     resetMeasure();
     fit.reset(); fitLogged = -1;
     nominalNs = 0;
+    clock.monitorPs_.store(0, std::memory_order_release);
     if (!output) return;
     DXGI_OUTPUT_DESC d;
     output->GetDesc(&d);
     const double hz = VblankMeasure::refreshHz(d.DeviceName);
     nominalNs = hz >= 20 && hz <= 334 ? 1e9 / hz : 0;   // 周期 3〜50ms（grid と同じ範囲）でなければ VRR は見ない
+    clock.monitorPs_.store(qint64(nominalNs * 1000.0), std::memory_order_release);
     RENDER_LOG << QString("[VblankClock] 測るモニター: %1（リフレッシュ %2Hz）")
                   .arg(QString::fromWCharArray(d.DeviceName)).arg(hz, 0, 'f', 3);
 }
@@ -213,6 +223,7 @@ void VblankClock::Loop::openMonitor(HMONITOR mon)
 void VblankClock::Loop::resetMeasure()
 {
     prevNs = 0;
+    seeded = false;
     period.reset();
     clock.samples_.store(0, std::memory_order_release);
 }
@@ -224,28 +235,55 @@ void VblankClock::Loop::setVrr(bool on, const QString& why)
     vrr = on;
     resetMeasure();
     fit.reset(); fitLogged = -1;
-    if (on) {
-        prevNs    = mono_now_ns();
-        vrrNextNs = prevNs + qint64(nominalNs);
-        clock.periodPs_.store(qint64(nominalNs * 1000.0), std::memory_order_release);
-        clock.lastVblankNs_.store(prevNs, std::memory_order_release);
-        clock.samples_.store(VblankMeasure::Period::kWarmup, std::memory_order_release);   // 周期は測らずに分かっている
-    }
+    if (on) startSelf(nominalNs);
     clock.vrrClock_.store(on, std::memory_order_release);
     RENDER_LOG << QString("[VblankClock] %1 → 拍: %2").arg(why,
                   on ? QString("自分で刻む（%1Hz・周期 %2ms）").arg(1e9 / nominalNs, 0, 'f', 3).arg(nominalNs / 1e6, 0, 'f', 3)
                      : QStringLiteral("vblank を待つ（測り直す）"));
 }
 
-// VRR: リフレッシュの上限の周期で拍を刻む。拍の時刻は格子の時刻（起きた時刻ではない）。遅れて起きたら過ぎた拍は飛ばして、進んだ数を渡す
-void VblankClock::Loop::tickVrr()
+// 自分で刻み始める（resetMeasure の後に）
+void VblankClock::Loop::startSelf(double periodNs)
 {
-    waitUntil(timer, vrrNextNs);
+    prevNs = mono_now_ns();
+    nextNs = prevNs + qint64(periodNs);
+    clock.periodPs_.store(qint64(periodNs * 1000.0), std::memory_order_release);
+    clock.lastVblankNs_.store(prevNs, std::memory_order_release);
+    clock.samples_.store(VblankMeasure::Period::kWarmup, std::memory_order_release);   // 周期は測らずに分かっている
+}
+
+// HMD の周期で刻む拍へ切り替える / モニターの vblank へ戻す（VRR だったかは測り直す）
+void VblankClock::Loop::setFollow(qint64 periodNs)
+{
+    followNs = periodNs;
+    vrr = false;
+    resetMeasure();
+    fit.reset(); fitLogged = -1;
+    if (periodNs > 0) startSelf(double(periodNs));
+    else if (nominalNs > 0) {   // 測り直す間に時計が無くなると、表示の間隔とペースが乱れる
+        startSelf(nominalNs);
+        seeded = true;
+    }
+    clock.vrrClock_.store(periodNs > 0, std::memory_order_release);
+}
+
+void VblankClock::Loop::tickFollow()
+{
+    const qint64 mark = clock.followMarkNs_.load(std::memory_order_acquire);
+    if (mark > 0 && std::llabs(nextNs - mark) < followNs * 10)   // 1 回に 1 割ずつ寄せる（描き終わりの時刻は 1 ms ほど揺れる）
+        nextNs += qint64(std::remainder(double(mark - nextNs), double(followNs)) * 0.1);
+    tickSelf(double(followNs));
+}
+
+// 自分で刻む拍。拍の時刻は格子の時刻（起きた時刻ではない）。遅れて起きたら過ぎた拍は飛ばして、進んだ数を渡す
+void VblankClock::Loop::tickSelf(double periodNs)
+{
+    waitUntil(timer, nextNs);
     const qint64 now    = mono_now_ns();
-    const qint64 late   = std::max<qint64>(0, now - vrrNextNs);
-    const qint64 tickNs = vrrNextNs + qint64(std::floor(double(late) / nominalNs) * nominalNs);
-    const int vblanks   = std::max(1, int(std::lround(double(tickNs - prevNs) / nominalNs)));
-    vrrNextNs = tickNs + qint64(nominalNs);
+    const qint64 late   = std::max<qint64>(0, now - nextNs);
+    const qint64 tickNs = nextNs + qint64(std::floor(double(late) / periodNs) * periodNs);
+    const int vblanks   = std::max(1, int(std::lround(double(tickNs - prevNs) / periodNs)));
+    nextNs = tickNs + qint64(periodNs);
     prevNs = tickNs;
     clock.lastVblankNs_.store(tickNs, std::memory_order_release);
     clock.postTick(tickNs, vblanks);
@@ -261,10 +299,13 @@ void VblankClock::Loop::tickVblank()
     }
     const qint64 now = mono_now_ns();
     int vblanks = 1;   // 前の拍から何 vblank 進んだか（このスレッドが遅れて取りこぼした分も数える）
-    if (prevNs > 0 && period.ns() > 0) vblanks = std::max(1, int(std::lround(double(now - prevNs) / period.ns())));
+    const double unit = seeded && !period.ready() ? nominalNs : period.ns();
+    if (prevNs > 0 && unit > 0) vblanks = std::max(1, int(std::lround(double(now - prevNs) / unit)));
     if (prevNs > 0) {
         const double dt = double(now - prevNs);
-        if (period.add(dt)) {
+        const bool added = period.add(dt);
+        if (seeded && !period.ready()) clock.lastVblankNs_.store(now, std::memory_order_release);
+        else if (added) {
             clock.periodPs_.store(qint64(period.ns() * 1000.0), std::memory_order_release);
             clock.lastVblankNs_.store(now, std::memory_order_release);
             clock.samples_.store(period.count(), std::memory_order_release);
@@ -272,7 +313,7 @@ void VblankClock::Loop::tickVblank()
         if (detectVrr(now, dt)) return;   // 自分で刻む拍へ切り替えた（この vblank の拍は送らない）
     }
     prevNs = now;
-    if (period.ready()) clock.postTick(now, vblanks);
+    if (period.ready() || seeded) clock.postTick(now, vblanks);
 }
 
 // VRR の見分け（250ms の区切りごと）。VRR と分かったら自分で刻む拍へ切り替えて true

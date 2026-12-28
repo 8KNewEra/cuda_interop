@@ -16,6 +16,7 @@ public:
     int rayDown = 0;              // レーザーを、コントローラーの指す向き（aim）から下げる角度（度）
 
     HmdPanel::Action update(const HmdSession& session, const HmdSession::Frame& f, bool recentered, qint64 nowNs);
+    void keep(qint64 nowNs);      // 触った: 消えるまでの時間を数え直す
     // 絵が変わっていれば描いて、ランタイムへ渡す（描くのに数 ms かかるので、コマを渡し終えた後に）
     bool paint(HmdSession& session, qint64 nowNs, std::string& error);
     const HmdSession::Overlay& overlay() const { return overlay_; }

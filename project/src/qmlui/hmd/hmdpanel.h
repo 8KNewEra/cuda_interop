@@ -63,11 +63,11 @@ public:
     static constexpr float kDistMin = 1.5f, kDistMax = 8.0f;        //   距離（m）。パネル（1.3 m）より遠く
     static constexpr int kThumbW = 260, kThumbH = 146;              // 一覧の絵
     enum Item {
-        None, Prev, Back, Play, Forward, Next, Audio, Setting, Files, Seek,
+        None, Prev, Back, Play, Forward, Next, Audio, Setting, Files, Slower, Normal, Faster, Seek,   // Normal = 1 倍に戻す
         Volume, Vr0, Vr1, Vr2, Vr3, Stereo0, Stereo1, Stereo2, Stereo3, Smaller, Larger, Nearer, Farther, Recenter, Quit,   // 設定の中
         Return, Tab0, Tab1, Tab2, PageBack, PageNext, File0, FileLast = File0 + HmdFiles::kPerPage - 1   // ファイル一覧の中
     };
-    struct Action { Item item = None; int value = 0; };   // value: Seek の行き先のコマ、Volume の音量、File0 の何番目か
+    struct Action { Item item = None; int value = 0; double speed = 1; };   // value: Seek の行き先のコマ、Volume の音量、File0 の何番目か。speed: Slower / Normal / Faster の行き先
 
     void setPlayer(const HmdPlayer& p) { player_ = p; }
     // 1 秒ごとの速さ。video は HMD に出た動画の新しいコマ（負 = 出さない）。slow = 間に合っていない
@@ -113,6 +113,7 @@ private:
     static QRectF rect(Item item);
     bool   enabled(Item item) const;
     Item   hit(QPointF at) const;
+    double nextSpeed(int step) const;   // 1 段速い・遅い速さ。もう無ければ今の速さ
     int    valueAt(Item slider, double x) const;
     int    shownFrame(qint64 nowNs) const;
     void   draw(QImage& image, const Look& k, int frame) const;

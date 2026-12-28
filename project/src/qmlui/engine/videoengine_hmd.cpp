@@ -2,12 +2,14 @@
 // VideoEngine の HMD への受け渡し（約束は hmdfeed.h。docs/RENDER_CORE.md 10）
 //   drawHmd だけが HMD のスレッド。ほかは GUI スレッド
 // ==============================================================
+#include "src/qmlui/present/vblankclock.h"
 #include "src/qmlui/engine/videoengine.h"
 #include "src/main/apicheck.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <utility>
 #include <QDebug>
 
 bool HmdSmall::create(int width, int height)
@@ -63,14 +65,16 @@ bool VideoEngine::setHmdOn(bool on)
     if (!on) {
         const auto hold = hmdHold();
         hmdOn_ = false;
+        chooseHmdClock(0);   // モニターの拍に戻す
         hmd_.valid = hmd_.readUsed = false;
         hmd_.gone = true;
         for (cudaEvent_t* e : { &hmd_.wrote, &hmd_.read }) if (*e) { cudaEventDestroy(*e); *e = nullptr; }
         // HMD のスレッドはもう終わっている。画面の表示が読み終えてから放す
         hmd_.dropSmalls();
         hmd_.smallFailed = false;
+        hmd_.floorK = 1;
         CUDA_OK(cudaStreamSynchronize(interop_stream));
-        for (HmdSmall& sm : hmd_.small) sm.release();
+        for (auto& set : hmd_.pool) for (HmdSmall& sm : set) sm.release();
         return true;
     }
     if (!CUDA_OK(cudaGetDevice(&hmd_.device)) || !CUDA_OK(cudaEventCreateWithFlags(&hmd_.wrote, cudaEventDisableTiming))
@@ -79,7 +83,7 @@ bool VideoEngine::setHmdOn(bool on)
         return false;
     }
     hmd_.wantK = 1;
-    hmd_.drawnNs = 0;
+    hmd_.drawnNs = hmd_.drawNs = hmd_.periodNs = hmd_.frames = hmd_.late = hmd_.fresh = 0;
     hmdOn_ = true;
     if (!frame_valid_) return true;
     if (!inValid_ || viewFiltered_) sourceDirty_ = true;   // 処理後の一部しか無いことがあるコマは、変換からやり直す（止まっていても次の rerender で）
@@ -90,6 +94,29 @@ bool VideoEngine::setHmdOn(bool on)
 bool VideoEngine::hmdWatching() const
 {
     return hmdOn_ && mono_now_ns() - hmd_.drawnNs.load() < 500000000;
+}
+
+// いつもはモニターの vblank ごとに 1 コマを作る。モニターより速い再生では、HMD に出る新しいコマもそこで頭打ちになるので、
+//   HMD の描画と一緒に収まる間だけ、HMD の拍で作る（決め方は HmdPace。RENDER_CORE.md 10.3）
+void VideoEngine::chooseHmdClock(double fps)
+{
+    VblankClock& clock = VblankClock::instance();
+    HmdPace::In in;
+    in.nowNs = mono_now_ns();
+    in.fps = fps;
+    in.workNs = gpuWorkMedianMs() * 1e6;
+    in.drawNs = double(hmd_.drawNs.load());
+    in.hmdNs = hmdWatching() ? double(hmd_.periodNs.load()) : 0;
+    in.monitorNs = clock.monitorPeriodNs();
+    in.frames = hmd_.frames;
+    in.late = hmd_.late;
+    in.fresh = hmd_.fresh;
+    const bool before = hmdPace_.on(), on = hmdPace_.decide(in);
+    if (on == before) return;
+    qInfo().noquote() << QString("[HMD] コマを作る拍: %1（%2。再生 %3 コマ/秒、仕事 %4 ＋ HMD の描画 %5 ms、HMD の 1 周期 %6 ms、モニター %7 ms）")
+                             .arg(on ? "HMD" : "モニター", hmdPace_.why()).arg(fps, 0, 'f', 1).arg(in.workNs / 1e6, 0, 'f', 2).arg(in.drawNs / 1e6, 0, 'f', 2)
+                             .arg(in.hmdNs / 1e6, 0, 'f', 2).arg(in.monitorNs / 1e6, 0, 'f', 2);
+    clock.follow(on ? qint64(in.hmdNs) : 0);
 }
 
 void VideoEngine::hmdBeginWrite()
@@ -128,20 +155,43 @@ void VideoEngine::hmdPublish()
     hmdEndWrite();
 }
 
+// 縮めた画像 3 枚分のメモリがあるか。Windows では足りなくても確保でき、PC のメモリに追い出されてとても遅くなるので、先に見る
+static bool roomForSmalls(int w, int h)
+{
+    size_t left = 0, total = 0;
+    if (!CUDA_OK(cudaMemGetInfo(&left, &total))) return true;
+    return left > size_t(w) * h * 8 * HmdFeed::kSmalls + total / 20;
+}
+
 // 縮めた画像を作る（3 枚を順に）。HMD が欲しい縮め方で割り切れない画像なら、割り切れる所まで
 void VideoEngine::hmdShrink()
 {
-    int k = hmd_.smallFailed ? 1 : hmd_.wantK.load();
-    while (k > 1 && (width_ % (2 * k) || height_ % (2 * k))) k /= 2;
     hmd_.smallFresh = false;
-    if (k <= 1) { hmd_.dropSmalls(); return; }
+    int k = hmd_.smallFailed ? 1 : hmd_.wantK.load();
+    if (k > 1) k = std::max(k, hmd_.floorK);
+    while (k > 1 && (width_ % (2 * k) || height_ % (2 * k))) k /= 2;
+    if (k <= 1 || k < hmd_.floorK) { hmd_.dropSmalls(); return; }
+    HmdSmall* const set = hmd_.pool[k == 2 ? 0 : 1];
+    if (hmd_.small != set) { hmd_.dropSmalls(); hmd_.small = set; }
     const int next = (hmd_.newest + 1) % HmdFeed::kSmalls, w = width_ / k, h = height_ / k;
-    HmdSmall& s = hmd_.small[next];
+    HmdSmall& s = set[next];
     s.valid = false;
     if (s.w != w || s.h != h) {
         CUDA_OK(cudaStreamSynchronize(interop_stream));   // 前の中身を読み書きしている仕事を終えてから作り直す
         if (s.readUsed) CUDA_OK(cudaEventSynchronize(s.read));
-        if (!s.create(w, h)) { hmd_.smallFailed = true; hmd_.dropSmalls(); return; }
+        s.release();
+        if ((next == 0 && !roomForSmalls(w, h)) || !s.create(w, h)) {
+            hmd_.dropSmalls();
+            for (int i = 0; i < HmdFeed::kSmalls; ++i) {
+                if (set[i].readUsed) CUDA_OK(cudaEventSynchronize(set[i].read));
+                set[i].release();
+            }
+            const bool half = k == 2 && width_ % 8 == 0 && height_ % 8 == 0;
+            qInfo().noquote() << QString("[HMD] GPU のメモリが足りないので、縮めた画像（1/%1）を使わない: %2から描く").arg(k).arg(half ? "1/4 " : "全解像度");
+            if (half) { hmd_.floorK = 4; hmdShrink(); }
+            else hmd_.smallFailed = true;
+            return;
+        }
         if (next == 0) qInfo().noquote() << QString("[HMD] 縮めた画像から描く: 1/%1（%2×%3）").arg(k).arg(w).arg(h);
     }
     // 前に HMD が読んだのは 1 コマ以上前なので、ふつうは待たない
@@ -164,11 +214,14 @@ void VideoEngine::hmdRefresh()
 
 void VideoEngine::hmdDrop()
 {
+    hmdPace_.forget();   // 次の動画では、拍を決め直す
     if (!hmdOn_) return;
     const auto hold = hmdHold();
     hmd_.valid = false;
     hmd_.gone = true;
     hmd_.dropSmalls();
+    hmd_.smallFailed = false;   // 次の動画は小さいかもしれない
+    hmd_.floorK = 1;
     if (hmd_.readUsed) CUDA_OK(cudaEventSynchronize(hmd_.read));
 }
 
@@ -227,13 +280,14 @@ HmdDrawn VideoEngine::drawHmd(const HmdDraw& d, quint64& serial)
         QMetaObject::invokeMethod(this, [this] { hmdRefresh(); }, Qt::QueuedConnection);   // 止まっていても作り直す
     }
 
-    HmdSmall* small = hmd_.newest >= 0 && hmd_.small[hmd_.newest].k <= want ? &hmd_.small[hmd_.newest] : nullptr;
+    const int most = want > 1 ? std::max(want, hmd_.floorK) : 1;   // これより縮めたものは使わない（粗く見える）
+    HmdSmall* small = hmd_.newest >= 0 && hmd_.small[hmd_.newest].k <= most ? &hmd_.small[hmd_.newest] : nullptr;
     // HDR 素材の描画は、場面ごとの明るさと補正の表（engine のメモリ）も読む
     const bool engineMem = hmd_.frame.view.hdrPeaks || hmd_.frame.view.gradeOn;
     // できあがっている一番新しいものから描く（どれもまだなら、先にできる一番古いものを待つ）
     for (int i = 1; small && !engineMem && i < HmdFeed::kSmalls && cudaEventQuery(small->wrote) == cudaErrorNotReady; ++i) {
         HmdSmall& prev = hmd_.small[(hmd_.newest - i + HmdFeed::kSmalls) % HmdFeed::kSmalls];
-        if (!prev.valid || prev.k > want) break;
+        if (!prev.valid || prev.k > most) break;
         small = &prev;
     }
     if (!CUDA_OK(cudaStreamWaitEvent(d.stream, small ? small->wrote : hmd_.wrote, 0))) return HmdDrawn::Keep;
@@ -251,6 +305,12 @@ HmdDrawn VideoEngine::drawHmd(const HmdDraw& d, quint64& serial)
     if (small) mark(small->read, small->readUsed);
     if (!small || engineMem) mark(hmd_.read, hmd_.readUsed);
     serial = f.serial;
+    hmd_.periodNs = d.periodNs;
+    hmd_.drawNs = d.drawNs;
+    hmd_.frames = d.frames;
+    hmd_.late = d.late;
+    hmd_.fresh = d.fresh;
     hmd_.drawnNs = mono_now_ns();
+    VblankClock::instance().followMark(hmd_.drawnNs);
     return ok ? HmdDrawn::Drawn : HmdDrawn::Keep;
 }

@@ -14,6 +14,8 @@ const QColor kPanel(20, 22, 25, 240), kBorder(0x2A, 0x2E, 0x35), kHover(0x2E, 0x
 const QColor kText(0xE8, 0xEA, 0xED), kMuted(0x9B, 0xA3, 0xAE), kFaint(0x4A, 0x50, 0x59), kAccent(0x4F, 0xD1, 0xC5), kInk(0x06, 0x20, 0x1D), kSlow(0xF2, 0xA5, 0x41);
 constexpr double kBarL = 160, kBarR = HmdPanel::kW - 160, kBarY = 140;   // シークバー
 constexpr qint64 kMoveNs = 100'000'000, kHoldNs = 500'000'000, kQuitNs = 3'000'000'000;
+constexpr double kSpeeds[] = { 0.25, 0.5, 0.75, 1, 1.5, 2, 4 };              // ControlPanel.qml と同じ
+constexpr double kVolR = 790;                                              // 音量のつまみの右端
 constexpr double kVolumeY = 420, kVrY = 500, kScreenY = 586;               // 設定の行
 
 QFont font(int px, bool bold = false)
@@ -61,14 +63,17 @@ QRectF HmdPanel::rect(Item item)
     case Play:    return box(m, 150, 120);
     case Forward: return box(m + 160, 110, 110);
     case Next:    return box(m + 290, 110, 110);
-    case Audio:   return QRectF(kW - 226, 232, 194, 80);
+    case Audio:   return QRectF(890, kVolumeY - 34, 270, 68);
+    case Slower:  return QRectF(958, 240, 60, 64);
+    case Normal:  return QRectF(1020, 240, 90, 64);
+    case Faster:  return QRectF(1112, 240, 60, 64);
     case Setting: return QRectF(24, 226, 108, 92);
     case Files:   return QRectF(134, 226, 108, 92);
     case Return:  return QRectF(24, 20, 124, 60);
     case Tab0: case Tab1: case Tab2: return QRectF(172 + 190 * (item - Tab0), 20, 184, 60);
     case PageBack: return QRectF(912, 20, 64, 60);
     case PageNext: return QRectF(1112, 20, 64, 60);
-    case Volume:  return QRectF(kBarL - 24, kVolumeY - 32, kBarR - kBarL + 48, 64);
+    case Volume:  return QRectF(kBarL - 24, kVolumeY - 32, kVolR - kBarL + 48, 64);
     case Vr0: case Vr1: case Vr2: case Vr3:                 return QRectF(130 + 110 * (item - Vr0), kVrY - 32, 106, 64);
     case Stereo0: case Stereo1: case Stereo2: case Stereo3: return QRectF(724 + 110 * (item - Stereo0), kVrY - 32, 106, 64);
     case Smaller:  return QRectF(130, kScreenY - 32, 64, 64);
@@ -86,7 +91,7 @@ bool HmdPanel::enabled(Item item) const
 {
     if (item == None || (item >= Return) != files_) return false;   // 一覧を出している間は、ほかのボタンは無い
     if (item >= File0) return item - File0 < int(list_.entries.size());
-    if (item >= Volume && item <= Quit && !setting_) return false;
+    if ((item == Audio || (item >= Volume && item <= Quit)) && !setting_) return false;
     if (item >= Vr0 && item <= Stereo3) return !player_.name.isEmpty();
     if (item >= Smaller && item <= Farther && player_.vrView) return false;   // スクリーンは普通の映像だけ
     switch (item) {
@@ -96,6 +101,8 @@ bool HmdPanel::enabled(Item item) const
     case Farther: return screenD_ < int(kDistMax * 10);
     case Prev:  return player_.prev;
     case Next:  return player_.next;
+    case Slower: return player_.seekable && nextSpeed(-1) < player_.speed;
+    case Faster: return player_.seekable && nextSpeed(1) > player_.speed;
     case PageBack: return list_.page > 0;
     case PageNext: return list_.page + 1 < list_.pages;
     case Return: case Tab0: case Tab1: case Tab2: case Files:
@@ -111,9 +118,17 @@ HmdPanel::Item HmdPanel::hit(QPointF at) const
     return None;
 }
 
+double HmdPanel::nextSpeed(int step) const
+{
+    double to = player_.speed;
+    if (step > 0) { for (double v : kSpeeds) if (v > player_.speed + 1e-6) { to = v; break; } }
+    else for (double v : kSpeeds) if (v < player_.speed - 1e-6) to = v;
+    return to;
+}
+
 int HmdPanel::valueAt(Item slider, double x) const
 {
-    const double t = std::clamp((x - kBarL) / (kBarR - kBarL), 0.0, 1.0);
+    const double t = std::clamp((x - kBarL) / ((slider == Volume ? kVolR : kBarR) - kBarL), 0.0, 1.0);
     return slider == Volume ? int(std::lround(t * 100)) : player_.first + int(std::lround(t * (player_.last - player_.first)));
 }
 
@@ -159,6 +174,9 @@ HmdPanel::Action HmdPanel::pointer(bool on, QPointF at, bool down, bool pressed,
         setting_ = !setting_;
         return {};
     case Quit: return quit ? Action{ Quit } : Action{};
+    case Slower: return { Slower, 0, nextSpeed(-1) };
+    case Normal: return { Normal, 0, 1.0 };
+    case Faster: return { Faster, 0, nextSpeed(1) };
     case Files:  files_ = true;  return { Files };
     case Return: files_ = false; return {};
     default: break;
@@ -255,7 +273,7 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
 
     // ボタン
     auto ink = [&](Item i) { return enabled(i) ? kText : kFaint; };
-    for (Item i : { Prev, Back, Forward, Next, Audio, Setting, Files }) {
+    for (Item i : { Prev, Back, Forward, Next, Setting, Files, Slower, Normal, Faster }) {
         if (k.hover != i && !(i == Setting && k.setting)) continue;
         p.setPen(Qt::NoPen);
         p.setBrush(kHover);
@@ -296,28 +314,14 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
             p.drawRoundedRect(QRectF(c.x() + 6, c.y() - 24, 14, 48), 3, 3);
         } else p.drawPath(triangle(c + QPointF(4, 0), 42, 52));
     }
-    {   // 音の出力先
-        const QRectF b = rect(Audio);
-        const double x = b.left() + 32, y = b.center().y();
-        QPainterPath s(QPointF(x - 14, y - 7));
-        for (const QPointF& q : { QPointF(-6, -7), QPointF(4, -16), QPointF(4, 16), QPointF(-6, 7), QPointF(-14, 7) }) s.lineTo(x + q.x(), y + q.y());
-        s.closeSubpath();
-        p.setPen(Qt::NoPen);
-        p.setBrush(kMuted);
-        p.drawPath(s);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(kMuted, 3, Qt::SolidLine, Qt::RoundCap));
-        p.drawArc(QRectF(x - 6, y - 10, 20, 20), -50 * 16, 100 * 16);
-        // Windows の名前は「ヘッドホン (機器の名前)」。せまいので機器の名前だけを、2 行まで
-        const int l = player_.audio.indexOf(QLatin1Char('(')), r = player_.audio.lastIndexOf(QLatin1Char(')'));
-        const QString name = l > 0 && r > l + 1 ? player_.audio.mid(l + 1, r - l - 1) : player_.audio;
-        p.setFont(font(20));
-        p.setPen(kText);
-        const QRectF t(b.left() + 58, b.top() + 8, b.width() - 64, b.height() - 16);
-        p.setClipRect(t);
-        p.drawText(t, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, name);
-        p.setClipping(false);
-    }
+    // 再生速度
+    p.setFont(font(26, true));
+    p.setPen(ink(Slower));
+    p.drawText(rect(Slower), Qt::AlignCenter, QStringLiteral("−"));
+    p.setPen(ink(Faster));
+    p.drawText(rect(Faster), Qt::AlignCenter, QStringLiteral("＋"));
+    p.setPen(!enabled(Normal) ? kFaint : player_.speed == 1 ? kText : kAccent);
+    p.drawText(rect(Normal), Qt::AlignCenter, QString::number(player_.speed, 'g', 3) + QStringLiteral("x"));
     auto caption = [&](Item i, const QString& t, const QColor& c) {
         const QRectF b = rect(i);
         p.setFont(font(20));
@@ -359,16 +363,43 @@ void HmdPanel::drawSetting(QPainter& p, const Look& k) const
     };
 
     label(40, kVolumeY, QStringLiteral("音量"));
-    const double h = k.hover == Volume ? 12 : 8, r = k.hover == Volume ? 17 : 12, w = (kBarR - kBarL) * k.volume / 100.0;
+    const double h = k.hover == Volume ? 12 : 8, r = k.hover == Volume ? 17 : 12, w = (kVolR - kBarL) * k.volume / 100.0;
     p.setPen(Qt::NoPen);
     p.setBrush(kTrack);
-    p.drawRoundedRect(QRectF(kBarL, kVolumeY - h / 2, kBarR - kBarL, h), h / 2, h / 2);
+    p.drawRoundedRect(QRectF(kBarL, kVolumeY - h / 2, kVolR - kBarL, h), h / 2, h / 2);
     p.setBrush(kAccent);
     if (w > 0) p.drawRoundedRect(QRectF(kBarL, kVolumeY - h / 2, w, h), h / 2, h / 2);
     p.setBrush(kText);
     p.drawEllipse(QPointF(kBarL + w, kVolumeY), r, r);
     p.setPen(kText);
-    p.drawText(QRectF(kBarR + 28, kVolumeY - 24, 120, 48), Qt::AlignLeft | Qt::AlignVCenter, QString::number(k.volume));
+    p.drawText(QRectF(kVolR + 28, kVolumeY - 24, 60, 48), Qt::AlignLeft | Qt::AlignVCenter, QString::number(k.volume));
+
+    {   // 音の出力先
+        const QRectF b = rect(Audio);
+        p.setPen(QPen(kTrack, 2));
+        p.setBrush(k.hover == Audio ? QBrush(kHover) : Qt::NoBrush);
+        p.drawRoundedRect(b.adjusted(1, 1, -1, -1), 14, 14);
+        const double x = b.left() + 32, y = b.center().y();
+        QPainterPath s(QPointF(x - 14, y - 7));
+        for (const QPointF& q : { QPointF(-6, -7), QPointF(4, -16), QPointF(4, 16), QPointF(-6, 7), QPointF(-14, 7) }) s.lineTo(x + q.x(), y + q.y());
+        s.closeSubpath();
+        p.setPen(Qt::NoPen);
+        p.setBrush(kMuted);
+        p.drawPath(s);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(kMuted, 3, Qt::SolidLine, Qt::RoundCap));
+        p.drawArc(QRectF(x - 6, y - 10, 20, 20), -50 * 16, 100 * 16);
+        // Windows の名前は「ヘッドホン (機器の名前)」。せまいので機器の名前だけを、2 行まで
+        const int l = player_.audio.indexOf(QLatin1Char('(')), r = player_.audio.lastIndexOf(QLatin1Char(')'));
+        const QString name = l > 0 && r > l + 1 ? player_.audio.mid(l + 1, r - l - 1) : player_.audio;
+        p.setFont(font(20));
+        p.setPen(kText);
+        const QRectF t(b.left() + 58, b.top() + 4, b.width() - 66, b.height() - 8);
+        p.setClipRect(t);
+        p.drawText(t, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, name);
+        p.setClipping(false);
+        p.setFont(font(24));
+    }
 
     const QString proj[] = { QStringLiteral("自動"), QStringLiteral("オフ"), QStringLiteral("360°"), QStringLiteral("180°") };
     const QString stereo[] = { QStringLiteral("自動"), QStringLiteral("なし"), QStringLiteral("左右"), QStringLiteral("上下") };

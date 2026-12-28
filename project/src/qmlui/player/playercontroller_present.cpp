@@ -151,7 +151,11 @@ void PlayerController::tryPresent(bool force)
         presentTimer_.stop(); readyPollTimer_.stop();
         return;
     }
-    if (!engine_->backFree() && !force) {
+    // HMD の拍で作っている間は、拍の瞬間（uploadBeforeDraw）にだけ積む。コマが届いたときにも積むと、できあがる時刻が HMD の描画と重なり、
+    //   同じコマを 2 回描いたり、1 コマ飛ばしたりする（RENDER_CORE.md 10.3）
+    if (engine_->hmdPaced() && !engine_->uploadingFirst() && !force) return;
+    // HMD で見ている間は、画面に出ていない処理済みのコマを上書きして進める（窓を最小化していても HMD は止まらない）
+    if (!engine_->backFree() && !force && !engine_->uploadingFirst()) {
         if (!presentTimer_.isActive()) presentTimer_.start();
         return;
     }
@@ -333,6 +337,10 @@ void PlayerController::flushPresentQueue(bool showNewest)
 bool PlayerController::updatePacing()
 {
     const char* why = "";
+    if (engine_) {
+        const bool steady = render_active_ && play_intent_ && !pause_flag && !reverse_flag && !seek_hold_ && encode_state == STATE_NOT_ENCODE;
+        engine_->chooseHmdClock(steady ? VideoInfo.fps * (speed() > 0 ? speed() : 1.0) : 0);
+    }
     const bool on = updatePacingInner(why);
     const int mode = on ? (overRefresh_ ? 2 : 1) : 0;
     if (mode != pacingLogMode_ || (on && pacedFrameDurNs_ != pacingLogDurNs_)) {

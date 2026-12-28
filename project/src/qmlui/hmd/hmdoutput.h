@@ -50,6 +50,7 @@ signals:
     void openNeighbor(int step);
     void nextAudio();
     void setVolume(int value);
+    void setSpeed(double ratio);
     void setVrProj(int value);
     void setVrStereo(int value);
     void openFiles();                              // ファイル一覧（HmdLibrary）

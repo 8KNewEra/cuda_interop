@@ -233,6 +233,9 @@ public:
     bool   drawPending() const { return !uploadFirst_ && (awaitingPresent_ || (heartbeat_ && !ready_.empty())); }
     bool   uploadingFirst() const { return uploadFirst_; }   // uploadBeforeDraw の最中
     bool   hmdWatching() const;                // HMD で見ている（直前まで HMD の絵を描いていた）
+    // コマを作る拍を、モニターと HMD のどちらに合わせるか決める。fps = 再生の速さ（毎秒のコマ数。0 = 再生していない）
+    void   chooseHmdClock(double fps);
+    bool   hmdPaced() const { return hmdPace_.on() && heartbeat_ && hmdWatching(); }   // HMD の拍で作っている（uploadBeforeDraw が拍ごとに来る）
     bool   backFree() const { return back_.tex.valid() || !spare_.empty() || slotsMade_ < ringSize_; }
     // 今のファイルの組の数を決め、その数だけ作り終えた
     bool   ringComplete() const { return ringDecided_ && slotsMade_ >= ringSize_; }
@@ -736,6 +739,7 @@ private:
     int    ticksSinceFrame_ = 0;       // 最後に新しいコマを表に入れてから何 vblank 経ったか
     int    vblanksToNextFrame() const; // 次のコマを描く vblank まで（0 = 今か、分からない）
     int    kicks_ = 0;
+    HmdPace hmdPace_;                  // コマを作る拍をどちらに合わせるか（chooseHmdClock）
     bool   uploadFirst_ = false;       // uploadBeforeDraw を出している間（描画を待たずに次のコマを積む）
     bool   awaitingPresent_ = false;   // この vblank の拍で描画を頼み、まだ Present していない（vblankDrawIssued を待たせている）
     qint64 drawKickNs_ = 0;            // 拍で描画を頼んだ時刻（onVblankTick → kickPresent。frameCycleMs の起点）

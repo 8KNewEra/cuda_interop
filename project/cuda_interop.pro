@@ -199,6 +199,7 @@ HEADERS += \
     $$PWD/src/qmlui/hmd/hmdsession.h \
     $$PWD/src/qmlui/hmd/xrruntime.h \
     $$PWD/src/qmlui/engine/hmdfeed.h \
+    $$PWD/src/qmlui/engine/hmdpace.h \
     $$PWD/src/qmlui/present/dxgiswapchain.h \
     $$PWD/src/qmlui/present/hdrdisplay.h \
     $$PWD/src/qmlui/present/presenttimeline.h \

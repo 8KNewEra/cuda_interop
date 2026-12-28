@@ -63,6 +63,25 @@ struct Stats
                           + QString("、ランタイムへ渡す CPU 平均 %1 / 最大 %2 ms").arg(endMs / frames, 0, 'f', 2).arg(endMax, 0, 'f', 2);
     }
 };
+// HMD の 1 コマの長さ。SteamVR の知らせる値は、コマを落とすと一瞬 2 倍（22 ms）になり、HMD を外すと 56 ms ほどになる。
+//   20 ms（50 Hz）を超える値は使わず、新しい値は 1 秒ほど続いたときだけ替える（PICO Connect でリフレッシュを変えたとき）
+struct SteadyPeriod
+{
+    qint64 ns = 0, next = 0;
+    int    seen = 0;
+    static bool same(qint64 a, qint64 b) { return std::llabs(a - b) * 50 < b; }
+    qint64 add(qint64 v)
+    {
+        if (v <= 0 || v > 20'000'000) return ns;
+        if (ns == 0) ns = v;
+        if (same(v, ns)) { seen = 0; return ns; }
+        if (seen > 0 && same(v, next)) ++seen;
+        else { next = v; seen = 1; }
+        if (seen >= 90) { ns = v; seen = 0; qInfo().noquote() << QString("[HMD] リフレッシュ: %1 Hz").arg(1e9 / double(ns), 0, 'f', 1); }
+        return ns;
+    }
+};
+
 // パネルに出す速さ。1 秒ごとに数える
 struct Rate
 {
@@ -156,6 +175,7 @@ void HmdOutput::act(const HmdPanel::Action& a, quint64 listSerial)
     case HmdPanel::Audio:   emit nextAudio(); break;
     case HmdPanel::Seek:    emit seekTo(a.value); break;
     case HmdPanel::Volume:  emit setVolume(a.value); break;
+    case HmdPanel::Slower: case HmdPanel::Normal: case HmdPanel::Faster: emit setSpeed(a.speed); break;
     case HmdPanel::Vr0: case HmdPanel::Vr1: case HmdPanel::Vr2: case HmdPanel::Vr3: emit setVrProj(a.item - HmdPanel::Vr0); break;
     case HmdPanel::Stereo0: case HmdPanel::Stereo1: case HmdPanel::Stereo2: case HmdPanel::Stereo3: emit setVrStereo(a.item - HmdPanel::Stereo0); break;
     case HmdPanel::Smaller: screenW_ = std::max(screenW_ / 1.1f, kScreenMin); break;
@@ -246,6 +266,9 @@ void HmdOutput::loop(HmdSession& session)
     HmdPlayer player;
     int filesRev = 0;
     Rate rate;
+    SteadyPeriod steady;
+    double drawMs = 0;                  // 両目の描画の GPU の時間（平均）
+    qint64 allFrames = 0, allLate = 0, allFresh = 0;
 
     while (session.poll()) {
         const qint64 now = mono_now_ns();
@@ -255,6 +278,7 @@ void HmdOutput::loop(HmdSession& session)
 
         HmdSession::Frame f;
         if (!session.beginFrame(f, err)) throw QString::fromStdString(err);
+        f.period = steady.add(f.period);
         if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
         const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
         const bool recenter = f.draw && session.visible() && (!centered || session.recenterPressed());
@@ -280,8 +304,10 @@ void HmdOutput::loop(HmdSession& session)
         const float sx = session.stickX(), sy = session.stickY();
         if (!stickUsed && std::fabs(sx) > 0.7f) {
             stickUsed = true;
-            if (controls.panel.files()) act(controls.panel.turnPage(sx > 0 ? 1 : -1), 0);   // 一覧ではページを送る
-            else emit seek(sx > 0 ? kSeekSeconds : -kSeekSeconds);
+            if (controls.panel.files()) {   // 一覧ではページを送る
+                act(controls.panel.turnPage(sx > 0 ? 1 : -1), 0);
+                controls.keep(now);
+            } else emit seek(sx > 0 ? kSeekSeconds : -kSeekSeconds);
         }
         else if (std::fabs(sx) < 0.4f) stickUsed = false;
         if (std::fabs(sy) > 0.5f && std::fabs(sy) > std::fabs(sx)) screenW_ = std::clamp(screenW_ * (1.0f + sy * 0.012f), kScreenMin, kScreenMax);
@@ -296,6 +322,11 @@ void HmdOutput::loop(HmdSession& session)
             d.eyeH = session.eyeH();
             d.screenDist = screenDist_;
             d.screenW = screenW_;
+            d.periodNs = f.period;
+            d.drawNs = qint64(drawMs * 1e6);
+            d.frames = allFrames;
+            d.late = allLate;
+            d.fresh = allFresh;
             for (int i = 0; i < 2; ++i) {
                 const HmdSession::Eye& v = f.eye[i];
                 HmdEye& e = d.eye[i];
@@ -335,13 +366,18 @@ void HmdOutput::loop(HmdSession& session)
             st.wait += a; st.waitMax = std::max(st.waitMax, a);
             st.draw += b; st.drawMax = std::max(st.drawMax, b);
             ++st.timed;
+            drawMs = drawMs > 0 ? drawMs + (b - drawMs) * 0.03 : b;
         }
         if (f.draw && f.period > 0) {
             const double endMs = (mono_now_ns() - t0) / 1e6;
             st.endMs += endMs;
             st.endMax = std::max(st.endMax, endMs);
             if (lastTime) { st.spanNs += f.time - lastTime; rate.add(f.time - lastTime, fresh, player, 1e9 / double(f.period), controls.panel); }
-            if (lastTime) st.late += std::max(0, int(std::lround(double(f.time - lastTime) / double(f.period))) - 1);
+            const int late = lastTime ? std::max(0, int(std::lround(double(f.time - lastTime) / double(f.period))) - 1) : 0;
+            st.late += late;
+            allLate += late;
+            ++allFrames;
+            allFresh += fresh;
             lastTime = f.time;
             ++st.frames;
             if (drawn == HmdDrawn::Keep) ++st.kept;

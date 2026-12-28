@@ -50,6 +50,11 @@ void HmdControls::resize(int pixels)
     overlay_.pose.position = add(top_, basisOf(overlay_.pose.orientation).up, -0.5f * overlay_.h);
 }
 
+void HmdControls::keep(qint64 nowNs)
+{
+    hideAt_ = nowNs + (panel.files() ? kFilesHideNs : panel.setting() ? kSettingHideNs : kHideNs);
+}
+
 void HmdControls::close()
 {
     open_ = ready_ = false;
@@ -60,14 +65,13 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
 {
     HmdPanel::Action act;
     overlay_.ray = overlay_.dot = false;
-    const qint64 stay = panel.files() ? kFilesHideNs : panel.setting() ? kSettingHideNs : kHideNs;
     if (!session.visible()) close();
     else if (f.draw) {
         bool pressed = session.hand(hand_).pressed;
         if (session.hand(1 - hand_).pressed && !panel.dragging()) {   // もう片方で引いた: そちらへ持ち替える
             hand_ = 1 - hand_;
             pressed = !open_;                                         //   持ち替えただけでは押さない
-            hideAt_ = nowNs + stay;
+            keep(nowNs);
         }
         const HmdSession::Hand& h = session.hand(hand_);
         if (open_ && recentered) place(f);
@@ -75,7 +79,7 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
             place(f);
             open_ = true;
             pressed = false;
-            hideAt_ = nowNs + stay;
+            keep(nowNs);
         }
         if (open_) {
             bool on = false;
@@ -102,7 +106,7 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
             if (pressed && !on) close();
             else if (grabbed || pressed || (on && std::hypot(at.x() - moved_.x(), at.y() - moved_.y()) > kStill)) {
                 moved_ = at;
-                hideAt_ = nowNs + stay;
+                keep(nowNs);
             }
             if (nowNs > hideAt_) close();
         }

@@ -83,6 +83,7 @@ void connectHmd(HmdOutput& hmd, PlayerController& player, AudioRoute& audio, Hmd
     QObject::connect(&hmd, &HmdOutput::seekTo, &player, &PlayerController::seekTo);
     QObject::connect(&hmd, &HmdOutput::openNeighbor, &player, &PlayerController::openNeighbor);
     QObject::connect(&hmd, &HmdOutput::setVolume, &player, &PlayerController::setVolume);
+    QObject::connect(&hmd, &HmdOutput::setSpeed, &player, &PlayerController::setSpeed);
     QObject::connect(&hmd, &HmdOutput::setVrProj, &player, &PlayerController::setVrProj);
     QObject::connect(&hmd, &HmdOutput::setVrStereo, &player, &PlayerController::setVrStereo);
     QObject::connect(&hmd, &HmdOutput::nextAudio, &audio, &AudioRoute::nextHmdOutput);
