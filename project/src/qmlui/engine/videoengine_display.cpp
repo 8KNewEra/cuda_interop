@@ -123,11 +123,11 @@ void VideoEngine::setTurn(int turn)
     redisplaySoon();
 }
 
-void VideoEngine::setHdrOut(const HdrOut& out, const HdrOut& wide)
+void VideoEngine::setHdrOut(const HdrOut& out, const HdrOut& sdr)
 {
     const HdrOut before = hdrOut();
-    hdrOut_  = out;
-    wideOut_ = wide;
+    hdrOut_ = out;
+    sdrOut_ = sdr;
     if (!(before == hdrOut())) redisplaySoon();
 }
 
@@ -268,6 +268,8 @@ bool VideoEngine::renderDisplay()
     if (renderedHdrOut_.on()) {
         a.hdrOutScale = hdr_ ? kHdrWhiteNit / renderedHdrOut_.whiteNit : 1.0f;
         a.hdrOutMax   = renderedHdrOut_.maxNit / kHdrWhiteNit;
+        a.expand      = renderedHdrOut_.expand;
+        a.expandPeak  = std::max(1.0f, renderedHdrOut_.maxNit / renderedHdrOut_.whiteNit);
     }
     renderedGamma_ = screenGamma();
     a.outGamma = renderedGamma_.power;

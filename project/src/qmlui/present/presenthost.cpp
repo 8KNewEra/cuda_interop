@@ -373,6 +373,13 @@ void PresentHost::setHdrMaxNit(int nit)
     updateHdrOut();
 }
 
+void PresentHost::setSdrExpand(int percent)
+{
+    if (percent == sdrExpand_) return;
+    sdrExpand_ = percent;
+    updateHdrOut();
+}
+
 void PresentHost::pollHdrDisplay(bool force)
 {
     if (!handle() || !hdrDisplay_.poll(reinterpret_cast<void*>(winId()), force)) return;
@@ -388,13 +395,16 @@ void PresentHost::pollHdrDisplay(bool force)
 void PresentHost::updateHdrOut()
 {
     const HdrDisplay::State& s = hdrDisplay_.state();
-    VideoEngine::HdrOut out, wide;
-    if (s.hdrOn && !hdrFailed_) wide.whiteNit = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kHdrWhiteNit;   // 取れなければ 203
-    if (hdrMode_ != HDR_SHOW_SDR && wide.on()) {
-        out.whiteNit = wide.whiteNit;
-        if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = hdrMaxNit_ > 0 ? float(hdrMaxNit_) : s.maxNit > 0 ? s.maxNit : kHdrDefaultPeakNit;
+    VideoEngine::HdrOut out, sdr;
+    if (s.hdrOn && !hdrFailed_) {
+        const float white = s.sdrWhiteNit > 0 ? s.sdrWhiteNit : kHdrWhiteNit;   // 取れなければ 203
+        const float most  = hdrMaxNit_ > 0 ? float(hdrMaxNit_) : s.maxNit > 0 ? s.maxNit : kHdrDefaultPeakNit;
+        if (hdrMode_ != HDR_SHOW_SDR) out.whiteNit = white;
+        if (hdrMode_ == HDR_SHOW_FIT) out.maxNit = most;
+        sdr.whiteNit = white;
+        if (sdrExpand_ > 0) { sdr.maxNit = most; sdr.expand = float(sdrExpand_) / 100.0f; }
     }
-    if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(out, wide);
+    if (VideoEngine* eng = VideoEngine::instance()) eng->setHdrOut(out, sdr);
 }
 
 // canvas の形式は表のコマに合わせる: 先に作ってあるコマがあるので、設定を変えた瞬間ではなく、そのコマが表に入ったときに切り替える。

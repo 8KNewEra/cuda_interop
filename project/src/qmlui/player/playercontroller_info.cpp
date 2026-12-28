@@ -195,7 +195,7 @@ QVariantList PlayerController::buildGpus() const
 }
 
 // 動画情報の Color の行: 素材の色 → 画面への出し方（"HLG 1000 nit → HDR 603 nit"、"P3 (manual) → BT.709" など）。
-//   普通の SDR 素材を書いてあるとおりに読んでいれば空（docs/RENDER_CORE.md 1.5・1.8）
+//   普通の SDR 素材を書いてあるとおりに読んで、そのまま出していれば空（docs/RENDER_CORE.md 1.5・1.8・1.10）
 QString PlayerController::colorText() const
 {
     const bool hdr = engine_ && engine_->hdrSource();
@@ -224,12 +224,12 @@ QString PlayerController::colorText() const
         src << wide;
     }
     QString s = src.join(" · ");
-    if (!hdr && wide.isEmpty()) return s;
-
     const VideoEngine::HdrOut out = engine_ ? engine_->hdrOut() : VideoEngine::HdrOut();
+    if (!hdr && wide.isEmpty() && !out.on()) return s;
+    if (s.isEmpty()) s = "SDR";
     if (!out.on()) return s + (hdr ? " → SDR" : " → BT.709");
     s += " → HDR";
-    if (out.maxNit > 0) s += QString(" %1 nit").arg(qRound(out.maxNit));   // 「モニターに合わせる」の最大
+    if (out.maxNit > 0) s += QString(" %1 nit").arg(qRound(out.maxNit));   // 「モニターに合わせる」・HDR 化の最大
     return s;
 }
 

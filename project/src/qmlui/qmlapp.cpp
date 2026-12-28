@@ -148,6 +148,7 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     auto applyHdrMode = [&host, &player] {
         host.setHdrMaxNit(player.hdrMaxManual() ? player.hdrMaxSet() : 0);
         host.setHdrMode(player.hdrMode());
+        host.setSdrExpand(player.sdrExpand() ? player.sdrExpandLevel() : 0);
     };
     auto applyHdrState = [&host, &player] { player.setHdrMonitor(host.hdrState().hdrOn, qRound(host.hdrState().maxNit)); };
     QObject::connect(&player, &PlayerController::hdrChanged, &host, applyHdrMode);

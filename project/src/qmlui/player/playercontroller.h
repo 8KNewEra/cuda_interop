@@ -132,6 +132,8 @@ class PlayerController : public QObject
     Q_PROPERTY(int  hdrMaxNit   READ hdrMaxNit   NOTIFY hdrChanged)
     Q_PROPERTY(bool hdrMaxManual READ hdrMaxManual WRITE setHdrMaxManual NOTIFY hdrChanged)   // 「モニターに合わせる」の最大を手で決める
     Q_PROPERTY(int  hdrMaxSet    READ hdrMaxSet    WRITE setHdrMaxSet    NOTIFY hdrChanged)   //   その値（nit。100..4000）
+    Q_PROPERTY(bool sdrExpand      READ sdrExpand      WRITE setSdrExpand      NOTIFY hdrChanged)   // HDR 化（SDR 素材。hdrMonitor のときだけ効く）
+    Q_PROPERTY(int  sdrExpandLevel READ sdrExpandLevel WRITE setSdrExpandLevel NOTIFY hdrChanged)   //   強さ（%。10..100）
     Q_PROPERTY(int  screenGamma  READ screenGamma  WRITE setScreenGamma  NOTIFY hdrChanged)   // 画面のガンマ: 0 そのまま / 22 / 24
     Q_PROPERTY(int  sourceKind   READ sourceKind   WRITE setSourceKind   NOTIFY hdrChanged)   // 素材の種類（SourceKind。今のファイルだけ）
     Q_PROPERTY(QString sourceTag READ sourceTag    NOTIFY stateChanged)                       // 素材に書いてある種類（"SDR"・"PQ"・"HLG"）
@@ -298,6 +300,10 @@ public:
     bool logKeep() const { return g_AppSettings.log_keep; }
     void setLogKeep(bool on);
     Q_INVOKABLE void pickLogLut();          // .cube を選ぶ窓を出す
+    bool sdrExpand() const { return g_AppSettings.sdr_expand; }
+    void setSdrExpand(bool on);
+    int  sdrExpandLevel() const { return g_AppSettings.sdr_expand_level; }
+    void setSdrExpandLevel(int percent);
     int  hdrCurve() const { return g_AppSettings.hdr_curve; }
     void setHdrCurve(int curve);
     bool gamutSoft() const { return g_AppSettings.gamut_soft; }

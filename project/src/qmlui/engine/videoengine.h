@@ -135,12 +135,13 @@ public:
     //   次に描くコマから使い、止まっていれば今のコマを描き直す
     struct HdrOut {
         float whiteNit = 0;   // HDR で出すときの UI の白。0 = SDR に圧縮して出す
-        float maxNit   = 0;   // この明るさに収まるように圧縮する（モニターの最大）。0 = 圧縮しない
+        float maxNit   = 0;   // この明るさに収まるように圧縮する（モニターの最大）。0 = 圧縮しない。HDR 化では、白をこの明るさまで伸ばす
+        float expand   = 0;   // SDR 素材の HDR 化の強さ（0..1。0 = しない）
         bool  on() const { return whiteNit > 0; }
-        bool  operator==(const HdrOut& o) const { return whiteNit == o.whiteNit && maxNit == o.maxNit; }
+        bool  operator==(const HdrOut& o) const { return whiteNit == o.whiteNit && maxNit == o.maxNit && expand == o.expand; }
     };
-    //   wide: 原色が BT.709 でない SDR 素材の出し方（モニターの HDR がオンなら、表示モードによらず広い色のまま出す。1.8）
-    void    setHdrOut(const HdrOut& out, const HdrOut& wide);
+    //   sdr: SDR 素材の出し方。モニターの HDR がオンなら、HDR 化（1.10）か、原色が BT.709 でなければ広い色のまま（1.8）。表示モードにはよらない
+    void    setHdrOut(const HdrOut& out, const HdrOut& sdr);
     // 画面のガンマ（AppSettings::screen_gamma10。SDR で出すときの見え方だけ）。設定かモニターの HDR の状態が変わったら呼ぶ
     void    updateScreenGamma(bool monitorHdr);
     // 素材の種類・色の範囲を変えた（decode_thread::apply_source_kind の後）: 次のコマから。止まっていれば今のコマを変換からやり直す（rerender）
@@ -149,7 +150,7 @@ public:
     void    setLogLut(std::shared_ptr<const CubeLut> lut) { logLut_ = std::move(lut); }
     bool    hasLogLut()       const { return logLut_ != nullptr; }
     bool    logSource()       const { return log_; }   // 今の素材を Log として読んでいる
-    HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : wideSdr() ? wideOut_ : HdrOut(); }   // 今の素材の出し方（普通の SDR 素材なら off）
+    HdrOut  hdrOut()          const { return hdr_ ? hdrOut_ : sdrOut_.expand > 0 || wideSdr() ? sdrOut_ : HdrOut(); }   // 今の素材の出し方（普通の SDR 素材なら off）
     bool    wideSdr()         const { return !hdr_ && VideoInfo.color.sdrPrim != HDR_PRIM_BT709; }   // 原色が BT.709 でない SDR 素材
     static HdrLook hdrLook() { return { g_AppSettings.hdr_curve, g_AppSettings.gamut_soft ? 1 : 0 }; }
     // スポイト: 位置（左上原点、-1 で停止）を指定すると、描いたコマごとにその画素（補正後・補正前）を拾う。
@@ -383,7 +384,7 @@ private:
     };
     ViewRequest view_;                    // VideoItem が最後に頼んだもの（setView。空なら全体を組のテクスチャに収める）
     ViewRequest renderedView_;            // 最後に描いたコマが使ったもの（描き直しが要るか）
-    HdrOut hdrOut_, wideOut_;             // setHdrOut の値
+    HdrOut hdrOut_, sdrOut_;              // setHdrOut の値
     struct ScreenGamma {
         float power = 0;   // 0 = そのまま
         bool  srgb = false;

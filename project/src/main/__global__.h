@@ -107,6 +107,8 @@ struct AppSettings
     int  hdr_peak_down10 = 5;           //   場面が暗くなるときに追いかける時間（0.1 秒単位。1..50）
     bool hdr_max_manual = false;        // 「モニターに合わせる」の最大の明るさ: false = Windows の値、true = hdr_max_nit
     int  hdr_max_nit = 0;               //   手で決めた値（100..4000。0 = まだ決めていない）
+    bool sdr_expand = false;            // HDR 化: SDR の動画を、HDR のモニターで明るい所だけ伸ばして出す（docs/RENDER_CORE.md 1.10）
+    int  sdr_expand_level = 100;        //   強さ（%。10..100）
     int  screen_gamma10 = 0;            // 画面のガンマ（SDR で出すとき）: 0 = そのまま、22、24（docs/RENDER_CORE.md 1.7）
     int  hdr_curve = 0;                 // 明るい所の縮め方（HdrCurve）: 0 = BT.2390、1 = Spline（docs/RENDER_CORE.md 1.9）
     bool gamut_soft = true;             // BT.709 からはみ出す色: true = 色合いを保って収める、false = 切る（同上）

@@ -28,6 +28,8 @@ void logfile_control::load_inifile()
     g_AppSettings.hdr_max_manual = settings.value("Info/hdr_max_manual", g_AppSettings.hdr_max_manual).toBool();
     if (const int nit = settings.value("Info/hdr_max_nit", g_AppSettings.hdr_max_nit).toInt(); nit > 0) g_AppSettings.hdr_max_nit = std::clamp(nit, 100, 4000);
     else g_AppSettings.hdr_max_manual = false;
+    g_AppSettings.sdr_expand = settings.value("Info/sdr_expand", g_AppSettings.sdr_expand).toBool();
+    g_AppSettings.sdr_expand_level = std::clamp(settings.value("Info/sdr_expand_level", g_AppSettings.sdr_expand_level).toInt(), 10, 100);
     g_AppSettings.screen_gamma10 = settings.value("Info/screen_gamma10", g_AppSettings.screen_gamma10).toInt();
     g_AppSettings.hdr_curve = settings.value("Info/hdr_curve", g_AppSettings.hdr_curve).toInt() == 1 ? 1 : 0;
     g_AppSettings.gamut_soft = settings.value("Info/gamut_soft", g_AppSettings.gamut_soft).toBool();
@@ -210,6 +212,8 @@ void logfile_control::save_inifile(){
     settings.setValue("Info/hdr_peak_down10", g_AppSettings.hdr_peak_down10);
     settings.setValue("Info/hdr_max_manual", g_AppSettings.hdr_max_manual);
     settings.setValue("Info/hdr_max_nit", g_AppSettings.hdr_max_nit);
+    settings.setValue("Info/sdr_expand", g_AppSettings.sdr_expand);
+    settings.setValue("Info/sdr_expand_level", g_AppSettings.sdr_expand_level);
     settings.setValue("Info/screen_gamma10", g_AppSettings.screen_gamma10);
     settings.setValue("Info/hdr_curve", g_AppSettings.hdr_curve);
     settings.setValue("Info/gamut_soft", g_AppSettings.gamut_soft);

@@ -12,6 +12,7 @@ ColumnLayout {
     id: root
     spacing: 12
     readonly property bool hdrOut: player.hdrSource && player.hdrMonitor && player.hdrMode !== 0   // HDR で出している
+    readonly property bool expand: !player.hdrSource && player.hdrMonitor && player.sdrExpand          // HDR 化している
     readonly property bool wide: player.wideSdr !== ""
     readonly property int  maxNit: player.hdrMaxManual ? player.hdrMaxSet : player.hdrMaxNit   // 合わせる先のモニターの最大
 
@@ -202,17 +203,41 @@ ColumnLayout {
     Warn { visible: player.hdrSource && !player.hdrMonitor; text: "モニターの HDR がオフのため、SDR で表示中" }
 
     Choice {
-        visible: root.hdrOut && player.hdrMode === 2
+        visible: !player.hdrSource
+        title: "HDR 化"
+        status: player.hdrMonitor ? "D キーで切り替え" : "モニターの HDR がオフ"
+        pickable: player.hdrMonitor
+        tip: "SDR 映像の明るい部分をモニターの最大輝度まで拡張\n表示のみに適用"
+        options: [{ text: "オフ", value: false, tip: "SDR のまま表示" }, { text: "オン", value: true, tip: "ハイライトを HDR の明るさで表示" }]
+        value: player.sdrExpand && player.hdrMonitor
+        onPicked: (v) => player.sdrExpand = v
+    }
+    MiniSlider {
+        visible: root.expand
+        Layout.fillWidth: true
+        Layout.topMargin: -6
+        labelWidth: 40
+        fieldWidth: 78
+        label: "強さ"
+        unit: "%"
+        from: 10; to: 100; defaultValue: 100
+        value: player.sdrExpandLevel
+        onMoved: (v) => player.sdrExpandLevel = v
+    }
+
+    readonly property bool fits: (root.hdrOut && player.hdrMode === 2) || root.expand   // モニターの最大輝度を使う
+    Choice {
+        visible: root.fits
         title: "モニターの最大輝度"
         status: root.maxNit > 0 ? root.maxNit + " nit" : ""
         warn: player.hdrMaxManual
-        tip: "トーンマッピングの目標輝度"
+        tip: root.expand ? "HDR 化の目標輝度" : "トーンマッピングの目標輝度"
         options: [{ text: "自動", value: false, tip: "Windows から取得した値を使用" }, { text: "手動", value: true, tip: "輝度を手動で指定" }]
         value: player.hdrMaxManual
         onPicked: (v) => player.hdrMaxManual = v
     }
     MiniSlider {
-        visible: root.hdrOut && player.hdrMode === 2 && player.hdrMaxManual
+        visible: root.fits && player.hdrMaxManual
         Layout.fillWidth: true
         Layout.topMargin: -6
         labelWidth: 40

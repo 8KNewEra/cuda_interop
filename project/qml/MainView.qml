@@ -127,7 +127,8 @@ Page {
     Shortcut { sequence: "H";       enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("mirrorH") }
     Shortcut { sequence: "V";       enabled: win.canOperate && player.fileOpen && !player.vrOn; onActivated: player.turnView("mirrorV") }
     // HDR 素材の表示の切り替え（モニターに合わせる → そのまま → SDR で表示。全画面ではパネルが出ないので、これで変える）
-    Shortcut { sequence: "D";       enabled: win.canOperate && player.hdrSource; onActivated: { player.hdrMode = (player.hdrMode + 2) % 3; hdrNotice.show() } }
+    Shortcut { sequence: "D";       enabled: win.canOperate && (player.hdrSource || player.hdrMonitor)
+               onActivated: { if (player.hdrSource) player.hdrMode = (player.hdrMode + 2) % 3; else player.sdrExpand = !player.sdrExpand; hdrNotice.show() } }
     Shortcut { sequence: "F11";   enabled: win.canOperate; onActivated: win.toggleFullscreenVideo() }
     Shortcut {
         sequence: "Esc"
@@ -853,7 +854,7 @@ Page {
                     }
                 }
 
-                // D キーで切り替えた HDR の表示モード（少しの間だけ）
+                // D キーで切り替えた HDR の表示モード・HDR 化（少しの間だけ）
                 Rectangle {
                     id: hdrNotice
                     z: 5
@@ -871,7 +872,8 @@ Page {
                     Text {
                         id: hdrText
                         anchors.centerIn: parent
-                        text: "HDR: " + (player.hdrMode === 2 ? "モニターに合わせる" : player.hdrMode === 1 ? "そのまま" : "SDR で表示")
+                        text: !player.hdrSource ? "HDR 化: " + (player.sdrExpand ? "オン" : "オフ")
+                              : "HDR: " + (player.hdrMode === 2 ? "モニターに合わせる" : player.hdrMode === 1 ? "そのまま" : "SDR で表示")
                               + (player.hdrMonitor || player.hdrMode === 0 ? "" : "（モニターの HDR がオフなので SDR で表示中）")
                         color: Theme.text; font.family: Theme.font; font.pixelSize: 13
                     }
@@ -961,7 +963,7 @@ Page {
                     hideSource: true     // 本体は描かない
                     smooth: true
                     // HDR で出しているときは 1.0 を超える値を持てる形式で撮る（8bit だと明るい所が UI の白で切れる）
-                    format: player.hdrSource && player.hdrMode !== 0 && player.hdrMonitor ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
+                    format: player.hdrMonitor && (player.hdrSource ? player.hdrMode !== 0 : player.sdrExpand) ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
                 }
             }
         }

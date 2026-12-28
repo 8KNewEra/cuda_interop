@@ -220,6 +220,23 @@ void PlayerController::setHdrMaxSet(int nit)
     emit hdrChanged();
 }
 
+// HDR 化（docs/RENDER_CORE.md 1.10）。PresentHost が hdrChanged を受けて出し方を決め直す（qmlapp.cpp）
+void PlayerController::setSdrExpand(bool on)
+{
+    if (g_AppSettings.sdr_expand == on) return;
+    g_AppSettings.sdr_expand = on;
+    emit hdrChanged();
+    emit infoChanged();
+}
+
+void PlayerController::setSdrExpandLevel(int percent)
+{
+    percent = std::clamp(percent, 10, 100);
+    if (g_AppSettings.sdr_expand_level == percent) return;
+    g_AppSettings.sdr_expand_level = percent;
+    emit hdrChanged();
+}
+
 void PlayerController::setScreenGamma(int v)
 {
     if (v != 22 && v != 24) v = 0;

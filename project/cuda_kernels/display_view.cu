@@ -12,6 +12,7 @@
 // ==============================================================
 #include "display_view.h"
 #include "hdr_color.h"
+#include "sdr_expand.h"
 #include "half4.cuh"
 #include <stdint.h>
 
@@ -152,15 +153,22 @@ template <> __device__ __forceinline__ F3 toSdr<float4>(const ViewArgs& a, float
     return { s.r, s.g, s.b };
 }
 // 読んだ値 → 画面に出す色。SDR の色と違うのは、HDR で出すとき（hdrOutScale。hdrToExt の値で、1.0 を超える・負になる）と、
-//   原色が BT.709 でない SDR 素材（BT.709 に直すか、HDR の canvas に広いまま出す。広いまま出すときの画面のガンマは sdrToExt の中でかける）
+//   原色が BT.709 でない SDR 素材（BT.709 に直すか、HDR の canvas に広いまま出す）、HDR 化する SDR 素材（expand）
+//   SDR 素材を HDR の canvas の値にするとき（toExt）の画面のガンマは、sdrToExt・sdrExpand の中でかける
 __device__ __forceinline__ bool convertsPrim(const ViewArgs& a) { return a.sdrPrim != HDR_PRIM_BT709 && a.channel < 0; }
-template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, float, F3 c)
+__device__ __forceinline__ bool expands(const ViewArgs& a, bool orig) { return a.expand > 0.0f && a.channel < 0 && !orig; }
+__device__ __forceinline__ bool toExt(const ViewArgs& a, bool orig) { return a.hdrOutScale > 0.0f && (convertsPrim(a) || expands(a, orig)); }
+template <typename P> __device__ __forceinline__ F3 toDisplay(const ViewArgs& a, bool orig, float, F3 c)
 {
+    if (expands(a, orig)) {
+        const HdrRgb v = sdrExpand({ c.r, c.g, c.b }, a.sdrPrim, a.outGamma, a.expand, a.expandPeak);
+        return { v.r, v.g, v.b };
+    }
     if (!convertsPrim(a)) return c;
     const HdrRgb v = a.hdrOutScale > 0.0f ? sdrToExt({ c.r, c.g, c.b }, a.sdrPrim, a.outGamma) : sdrTo709({ c.r, c.g, c.b }, a.sdrPrim, a.look);
     return { v.r, v.g, v.b };
 }
-template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, float peak, F3 c)
+template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, bool, float peak, F3 c)
 {
     if (a.hdrOutScale <= 0.0f) return toSdr<float4>(a, peak, c);
     HdrRgb v = { c.r, c.g, c.b };
@@ -171,7 +179,7 @@ template <> __device__ __forceinline__ F3 toDisplay<float4>(const ViewArgs& a, f
 // ゼブラの判定に使う輝度。shown は画面に出す色の輝度
 template <typename P> __device__ __forceinline__ float judgeLuma(const ViewArgs& a, float, F3 src, float shown)
 {
-    return convertsPrim(a) ? 0.2126f * src.r + 0.7152f * src.g + 0.0722f * src.b : shown;
+    return convertsPrim(a) || a.expand > 0.0f ? 0.2126f * src.r + 0.7152f * src.g + 0.0722f * src.b : shown;
 }
 template <> __device__ __forceinline__ float judgeLuma<float4>(const ViewArgs& a, float peak, F3 src, float shown)
 {
@@ -283,6 +291,29 @@ __device__ F3 vrFiltered(const ViewArgs& a, bool orig, int ox, int oy, float& u,
     return { r * inv, g * inv, b * inv };
 }
 
+// HDR 化の前に平らな所をならす。(u, v): 元画像の位置（見回す形式は片目の絵の位置）、step: 出力 1 画素が覆う元画像の画素数。
+//   ならし方は元画像の画素ごとに決める（1 画素を大きく見せる拡大でも、画素の中は同じ値になる）
+template <typename P> __device__ __forceinline__ float debandLimit() { return 4.0f / 255.0f; }
+template <> __device__ __forceinline__ float debandLimit<ushort4>() { return 2.0f / 255.0f; }   // 10bit 以上は段が細かい
+template <typename P>
+__device__ F3 debanded(const ViewArgs& a, bool sphere, float u, float v, float step, F3 c)
+{
+    const int ix = int(floorf(u)), iy = int(floorf(v));
+    if (a.nearest) { u = float(ix) + 0.5f; v = float(iy) + 0.5f; }
+    auto at = [&](float dx, float dy) -> HdrRgb {
+        if (!sphere && a.small.ptr) {
+            const F3 s = smallAt<P>(a.small, u + dx, v + dy);
+            return { s.r, s.g, s.b };
+        }
+        const float4 q = sphere ? vrLinear(a, a.procLinear, u + dx, v + dy) : splitLinear(a.procLinear, u + dx, v + dy);
+        return { q.x, q.y, q.z };
+    };
+    const float radius = fminf(kDebandRadius, float(min(a.srcW, a.srcH)) / 45.0f) * fmaxf(step, 1.0f);
+    const HdrRgb o = debandPixel(at, { c.r, c.g, c.b }, ix, iy, radius, debandLimit<P>());
+    return { o.r, o.g, o.b };
+}
+template <> __device__ __forceinline__ F3 debanded<float4>(const ViewArgs&, bool, float, float, float, F3 c) { return c; }
+
 // VR = false は普通の表示（VR の分岐を持たない）
 template <typename P, bool VR = false>
 __device__ void viewBody(const ViewArgs& a)
@@ -333,7 +364,8 @@ __device__ void viewBody(const ViewArgs& a)
     }
     const F3 src = c;
     const float peak = peakOf<P>(a, useOrig);
-    c = toDisplay<P>(a, peak, c);
+    if (expands(a, useOrig)) c = sphere ? debanded<P>(a, true, eu, ev, 1.0f, c) : debanded<P>(a, false, cu, cv, fmaxf(u1 - u0, v1 - v0), c);
+    c = toDisplay<P>(a, useOrig, peak, c);
     const float luma = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
     const float zl = judgeLuma<P>(a, peak, src, luma);
 
@@ -385,7 +417,7 @@ __device__ void viewBody(const ViewArgs& a)
     }
 
     // 5) 画面のガンマ（見え方だけ。ゼブラなどの判定はかける前の値）
-    if (a.outGamma > 0.0f && !(a.hdrOutScale > 0.0f && convertsPrim(a))) {
+    if (a.outGamma > 0.0f && !toExt(a, useOrig)) {
         c = { powf(clamp01(c.r), a.outGamma), powf(clamp01(c.g), a.outGamma), powf(clamp01(c.b), a.outGamma) };
         if (a.outSrgb) c = { hdrSrgbCurve(c.r), hdrSrgbCurve(c.g), hdrSrgbCurve(c.b) };
     }

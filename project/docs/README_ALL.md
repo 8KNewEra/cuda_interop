@@ -223,12 +223,13 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 - 表示用 GPU は PCIe x16 のスロットに挿す（x4 だと CPU で読む 8K の連番が転送で頭打ち）。
 - 画面を直したとき、映像の上に `Canvas` を重ねない（GUI スレッドで動いて、カクつく。`QML_UI_CORE.md` 8）。
 
-## 7. 今の状態（2026-12-28）
+## 7. 今の状態（2026-12-29）
 
 動くもの（1 節）はすべて PC で確かめてある。予定していた機能は大体そろい、HDR の次は 8 節の順に進める。
 
 | 日付 | したこと | 詳しくは |
 |---|---|---|
+| 12-29 | SDR 素材の HDR 化（明るい所を伸ばす・縞をならす）。16K 60fps まで実機で確認 | `RENDER_CORE.md` 1.10 |
 | 12-28 | VR（360° / 180°・魚眼・キューブマップ・EAC）と立体の 2D 表示、MV-HEVC（空間ビデオ）の片目。MV-HEVC（素材待ち）のほかは実機で確認済み | `IMG_PROCESS_CORE.md` 8.2、`DECODE_CORE.md` 4.2 |
 | 12-28 | 波形モニター（CUDA。輝度・RGB・パレード、SDR は %、HDR は nit）。16K60 の SDR・Log ＋ LUT で 60fps（Log ＋ LUT でヒストグラムも出すとぎりぎり） | `IMG_PROCESS_CORE.md` 9.2 |
 | 12-27 | Log 素材（S-Log3）: 露出、`.cube` の LUT、Log のままの書き出し。16K 60fps まで実機で確認（12-28） | `PLAN_HDR.md` 8 |
@@ -258,7 +259,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 
 ## 8. 今後の予定
 
-順番に進めるもの（2026-12-27 に決めた）: Log ＋ LUT（済み）→ 波形モニター（CUDA。済み）→ VR 素材の 2D 表示（済み。MV-HEVC と HDR の VR 素材は、素材があれば確かめる）→ RTX Video SDK（超解像・AI HDR。まず小さく試す）→ HMD（PICO 4 Ultra）。
+順番に進めるもの（2026-12-27 に決めた）: Log ＋ LUT（済み）→ 波形モニター（CUDA。済み）→ VR 素材の 2D 表示（済み。MV-HEVC と HDR の VR 素材は、素材があれば確かめる）→ RTX Video SDK（試した。超解像は差が小さく見送り、AI HDR の代わりに自前の HDR 化を入れた: `tools/rtx_video_proto`）→ HMD（PICO 4 Ultra）。
 Log は、S-Log3 を確かめた後に V-Log・C-Log3・Apple Log を足す。ほかの候補:
 
 | 候補 | 要る場面 | 手間の見込み |
