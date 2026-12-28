@@ -113,7 +113,7 @@ cuda_interop/                 git のルート
         player/               QML の窓口 PlayerController（1 クラスを役割ごとに 9 ファイル）
         engine/               変換・処理・表示用の絵（VideoEngine を 5 ファイル）、VideoItem
         present/              画面に出す（窓・スワップチェーン・vblank）
-        hmd/                  HMD に出す（OpenXR）と、HMD の中の操作パネル
+        hmd/                  HMD に出す（OpenXR）と、HMD の中の操作パネル・ファイル一覧
         settings/             書き出し・デコード・画像保存・フィルタの設定
         diag/                 性能 HUD・診断
       videoprocess/           decode_thread（再生の土台）・audio_decode

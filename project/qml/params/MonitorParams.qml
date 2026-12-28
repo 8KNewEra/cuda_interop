@@ -337,4 +337,33 @@ ColumnLayout {
             onMoved: (v) => hmd.rayDown = v
         }
     }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        Text { Layout.fillWidth: true; text: "HMD の登録フォルダ"; color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+        ChipButton { implicitHeight: 30; text: "追加…"; onClicked: hmdLibrary.addFolder() }
+    }
+    Repeater {
+        model: hmdLibrary.folders
+        RowLayout {
+            id: folderRow
+            required property string modelData
+            required property int index
+            Layout.fillWidth: true
+            Layout.topMargin: -4
+            spacing: 6
+            Text {
+                Layout.fillWidth: true
+                text: folderRow.modelData
+                elide: Text.ElideMiddle
+                color: Theme.text2; font.family: Theme.font; font.pixelSize: 12
+            }
+            IconButton {
+                implicitWidth: 28; implicitHeight: 28; iconSize: 12
+                paths: ["M6 6l12 12M18 6L6 18"]
+                tip: "一覧から外す（フォルダは消えない）"
+                onClicked: hmdLibrary.removeFolder(folderRow.index)
+            }
+        }
+    }
 }

@@ -39,6 +39,7 @@ public:
     void    setRayDown(int degrees);
     bool    showing() const { return showing_; }   // HMD に映っている（つながるのを待っている間は false）
     void    setPlayer(const HmdPlayer& p);         // 操作パネルに出す再生の状態
+    void    setFiles(const HmdFiles& f);           // ファイル一覧の 1 ページ分
 
 signals:
     void changed();
@@ -51,12 +52,16 @@ signals:
     void setVolume(int value);
     void setVrProj(int value);
     void setVrStereo(int value);
+    void openFiles();                              // ファイル一覧（HmdLibrary）
+    void setFileTab(int tab);
+    void turnFilePage(int step);
+    void pickFile(quint64 serial, int index);
     void failed(QString text);
 
 private:
     void run();                              // スレッドの中身
     void loop(class HmdSession& session);
-    void act(const HmdPanel::Action& a);     // スレッドから: パネルで押されたもの（正面合わせは loop）
+    void act(const HmdPanel::Action& a, quint64 listSerial);   // スレッドから: パネルで押されたもの（正面合わせは loop）
     void saveScreen();                       // スレッドから: スクリーンの大きさと距離を設定に覚える
     void postShowing();                      // スレッドから: 映り始めた
     void finished(const QString& error);     // スレッドが終わる直前に、GUI スレッドで
@@ -68,6 +73,8 @@ private:
     bool    on_ = false, showing_ = false;
     std::mutex playerMutex_;
     HmdPlayer  player_;                      // playerMutex_
+    HmdFiles   files_;                       // 同上
+    std::atomic<int> filesRev_{0};           // files_ を替えるたびに増える
     QString status_;
     float   screenW_, screenDist_;           // スクリーンの幅（16:9 のとき）と距離（m）。スレッドだけが触る
 };

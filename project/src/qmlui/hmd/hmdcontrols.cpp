@@ -10,7 +10,7 @@ constexpr float  kMeter = kWidth / HmdPanel::kW;                    // 絵の 1 
 constexpr float  kBelow = 0.40f;                                    // 正面より下げる角度（ラジアン。約 23°）
 constexpr float  kLevel = 0.6f;                                     // 頭の上下がこれより小さければ、水平を正面とみなす（大きければ、寝て見ている）
 constexpr float  kRay = 0.6f;                                       // 何にも当たらないレーザーの長さ（m）
-constexpr qint64 kHideNs = 4'000'000'000, kSettingHideNs = 10'000'000'000;
+constexpr qint64 kHideNs = 4'000'000'000, kSettingHideNs = 10'000'000'000, kFilesHideNs = 20'000'000'000;
 constexpr double kStill = 8;                                        // これより小さい動き（画素）は、置いてあるコントローラーのぶれとみなす
 
 XrVector3f add(const XrVector3f& a, const XrVector3f& b, float k) { return { a.x + b.x * k, a.y + b.y * k, a.z + b.z * k }; }
@@ -60,7 +60,7 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
 {
     HmdPanel::Action act;
     overlay_.ray = overlay_.dot = false;
-    const qint64 stay = panel.setting() ? kSettingHideNs : kHideNs;
+    const qint64 stay = panel.files() ? kFilesHideNs : panel.setting() ? kSettingHideNs : kHideNs;
     if (!session.visible()) close();
     else if (f.draw) {
         bool pressed = session.hand(hand_).pressed;

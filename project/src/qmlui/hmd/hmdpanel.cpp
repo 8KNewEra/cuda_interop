@@ -4,6 +4,7 @@
 #include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTextOption>
 #include <algorithm>
 #include <cmath>
 
@@ -37,12 +38,23 @@ QPainterPath triangle(QPointF c, double w, double h)   // w が負なら左向�
     p.closeSubpath();
     return p;
 }
+
+void drawFolder(QPainter& p, QPointF c, double k, const QColor& color)
+{
+    QPainterPath f(c + QPointF(-34, -24) * k);
+    for (const QPointF& q : { QPointF(-10, -24), QPointF(0, -14), QPointF(34, -14), QPointF(34, 26), QPointF(-34, 26) }) f.lineTo(c + q * k);
+    f.closeSubpath();
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(color, 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(f);
+}
 } // namespace
 
 QRectF HmdPanel::rect(Item item)
 {
     auto box = [](double cx, double w, double h) { return QRectF(cx - w / 2, 272 - h / 2, w, h); };
     const double m = kW / 2.0;
+    if (item >= File0 && item <= FileLast) return QRectF(34 + 285 * ((item - File0) % 4), 120 + 256 * ((item - File0) / 4), 277, 250);
     switch (item) {
     case Prev:    return box(m - 290, 110, 110);
     case Back:    return box(m - 160, 110, 110);
@@ -50,7 +62,12 @@ QRectF HmdPanel::rect(Item item)
     case Forward: return box(m + 160, 110, 110);
     case Next:    return box(m + 290, 110, 110);
     case Audio:   return QRectF(kW - 226, 232, 194, 80);
-    case Setting: return QRectF(32, 232, 150, 80);
+    case Setting: return QRectF(24, 226, 108, 92);
+    case Files:   return QRectF(134, 226, 108, 92);
+    case Return:  return QRectF(24, 20, 124, 60);
+    case Tab0: case Tab1: case Tab2: return QRectF(172 + 190 * (item - Tab0), 20, 184, 60);
+    case PageBack: return QRectF(912, 20, 64, 60);
+    case PageNext: return QRectF(1112, 20, 64, 60);
     case Volume:  return QRectF(kBarL - 24, kVolumeY - 32, kBarR - kBarL + 48, 64);
     case Vr0: case Vr1: case Vr2: case Vr3:                 return QRectF(130 + 110 * (item - Vr0), kVrY - 32, 106, 64);
     case Stereo0: case Stereo1: case Stereo2: case Stereo3: return QRectF(724 + 110 * (item - Stereo0), kVrY - 32, 106, 64);
@@ -67,7 +84,9 @@ QRectF HmdPanel::rect(Item item)
 
 bool HmdPanel::enabled(Item item) const
 {
-    if (item >= Volume && !setting_) return false;
+    if (item == None || (item >= Return) != files_) return false;   // 一覧を出している間は、ほかのボタンは無い
+    if (item >= File0) return item - File0 < int(list_.entries.size());
+    if (item >= Volume && item <= Quit && !setting_) return false;
     if (item >= Vr0 && item <= Stereo3) return !player_.name.isEmpty();
     if (item >= Smaller && item <= Farther && player_.vrView) return false;   // スクリーンは普通の映像だけ
     switch (item) {
@@ -77,16 +96,18 @@ bool HmdPanel::enabled(Item item) const
     case Farther: return screenD_ < int(kDistMax * 10);
     case Prev:  return player_.prev;
     case Next:  return player_.next;
+    case PageBack: return list_.page > 0;
+    case PageNext: return list_.page + 1 < list_.pages;
+    case Return: case Tab0: case Tab1: case Tab2: case Files:
     case Audio: case Setting: case Volume: case Recenter: case Quit: return true;
     case Seek:  return player_.seekable && player_.last > player_.first;
-    case None:  return false;
     default:    return player_.seekable;
     }
 }
 
 HmdPanel::Item HmdPanel::hit(QPointF at) const
 {
-    for (int i = Prev; i <= Quit; ++i) if (enabled(Item(i)) && rect(Item(i)).contains(at)) return Item(i);
+    for (int i = Prev; i <= FileLast; ++i) if (enabled(Item(i)) && rect(Item(i)).contains(at)) return Item(i);
     return None;
 }
 
@@ -138,8 +159,14 @@ HmdPanel::Action HmdPanel::pointer(bool on, QPointF at, bool down, bool pressed,
         setting_ = !setting_;
         return {};
     case Quit: return quit ? Action{ Quit } : Action{};
-    default:   return { hover_ };
+    case Files:  files_ = true;  return { Files };
+    case Return: files_ = false; return {};
+    default: break;
     }
+    if (hover_ < File0) return { hover_ };
+    const int i = hover_ - File0;
+    if (list_.entries[size_t(i)].kind == HmdFiles::File) files_ = false;   // 開いたら、再生の操作に戻る
+    return { File0, i };
 }
 
 bool HmdPanel::paint(QImage& image, qint64 nowNs)
@@ -151,6 +178,8 @@ bool HmdPanel::paint(QImage& image, qint64 nowNs)
     k.volume = held_ == Volume && (drag_ == Volume || nowNs < holdUntil_) ? heldValue_ : player_.volume;
     k.setting = setting_;
     k.quit = nowNs < quitUntil_;
+    k.files = files_;
+    k.listRev = files_ ? listRev_ : 0;
     k.screenW = screenW_;
     k.screenD = screenD_;
     k.hover = hover_;
@@ -183,6 +212,8 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
     p.setPen(QPen(kBorder, 2));
     p.setBrush(kPanel);
     p.drawRoundedRect(QRectF(3, 3, kW - 6, h - 6), 32, 32);
+
+    if (k.files) { drawFiles(p, k); return; }
 
     // 上の段: 速さ（右）、ファイル名（左）
     p.setFont(font(24));
@@ -224,7 +255,7 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
 
     // ボタン
     auto ink = [&](Item i) { return enabled(i) ? kText : kFaint; };
-    for (Item i : { Prev, Back, Forward, Next, Audio, Setting }) {
+    for (Item i : { Prev, Back, Forward, Next, Audio, Setting, Files }) {
         if (k.hover != i && !(i == Setting && k.setting)) continue;
         p.setPen(Qt::NoPen);
         p.setBrush(kHover);
@@ -287,19 +318,24 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
         p.drawText(t, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, name);
         p.setClipping(false);
     }
+    auto caption = [&](Item i, const QString& t, const QColor& c) {
+        const QRectF b = rect(i);
+        p.setFont(font(20));
+        p.setPen(c);
+        p.drawText(QRectF(b.left(), b.bottom() - 40, b.width(), 34), Qt::AlignCenter, t);
+        return QPointF(b.center().x(), b.top() + 32);   // 絵のまん中
+    };
     {   // 設定（つまみ 2 本の絵）
-        const QRectF b = rect(Setting);
-        const double x = b.left() + 34, y = b.center().y();
-        p.setPen(QPen(k.setting ? kAccent : kMuted, 3, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(x - 14, y - 8), QPointF(x + 14, y - 8));
-        p.drawLine(QPointF(x - 14, y + 8), QPointF(x + 14, y + 8));
+        const QColor c = k.setting ? kAccent : kText;
+        const QPointF o = caption(Setting, QStringLiteral("設定"), c);
+        p.setPen(QPen(c, 3, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(o + QPointF(-16, -8), o + QPointF(16, -8));
+        p.drawLine(o + QPointF(-16, 8), o + QPointF(16, 8));
         p.setBrush(kPanel);
-        p.drawEllipse(QPointF(x + 5, y - 8), 5, 5);
-        p.drawEllipse(QPointF(x - 5, y + 8), 5, 5);
-        p.setFont(font(22));
-        p.setPen(k.setting ? kAccent : kText);
-        p.drawText(QRectF(b.left() + 62, b.top(), b.width() - 62, b.height()), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("設定"));
+        p.drawEllipse(o + QPointF(6, -8), 5.5, 5.5);
+        p.drawEllipse(o + QPointF(-6, 8), 5.5, 5.5);
     }
+    drawFolder(p, caption(Files, QStringLiteral("ファイル"), kText), 0.5, kText);
     if (k.setting) drawSetting(p, k);
 }
 
@@ -362,4 +398,78 @@ void HmdPanel::drawSetting(QPainter& p, const Look& k) const
         p.setPen(kSlow);
         p.drawText(rect(Quit), Qt::AlignCenter, QStringLiteral("もう一度で終了"));
     } else button(Quit, QStringLiteral("HMD を終了"));
+}
+
+void HmdPanel::drawFiles(QPainter& p, const Look& k) const
+{
+    auto fill = [&](Item i, const QColor& c, double radius) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(c);
+        p.drawRoundedRect(rect(i), radius, radius);
+    };
+    // 上の段: 戻る、タブ、ページ
+    p.setFont(font(24));
+    if (k.hover == Return) fill(Return, kHover, 14);
+    p.setPen(kText);
+    p.drawText(rect(Return), Qt::AlignCenter, QStringLiteral("‹  戻る"));
+    const QString tabs[] = { QStringLiteral("今のフォルダ"), QStringLiteral("最近"), QStringLiteral("登録フォルダ") };
+    for (int i = 0; i < HmdFiles::kTabs; ++i) {
+        const Item t = Item(Tab0 + i);
+        const bool on = list_.tab == i;
+        if (on || k.hover == t) fill(t, kHover, 14);
+        p.setPen(on ? kAccent : kText);
+        p.drawText(rect(t), Qt::AlignCenter, tabs[i]);
+    }
+    for (Item i : { PageBack, PageNext }) {
+        if (k.hover == i) fill(i, kHover, 14);
+        p.setPen(Qt::NoPen);
+        p.setBrush(enabled(i) ? kText : kFaint);
+        p.drawPath(triangle(rect(i).center(), i == PageNext ? 18 : -18, 26));
+    }
+    p.setPen(kText);
+    p.drawText(QRectF(rect(PageBack).right(), 20, rect(PageNext).left() - rect(PageBack).right(), 60), Qt::AlignCenter, QStringLiteral("%1 / %2").arg(list_.page + 1).arg(list_.pages));
+
+    p.setFont(font(20));
+    p.setPen(kMuted);
+    p.drawText(QRectF(42, 84, kW - 84, 32), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(list_.title, Qt::ElideMiddle, kW - 84));
+    if (!list_.note.isEmpty()) {
+        p.setFont(font(26));
+        p.drawText(QRectF(40, 120, kW - 80, kTall - 160), Qt::AlignCenter, list_.note);
+    }
+
+    for (int i = 0; i < int(list_.entries.size()) && i < HmdFiles::kPerPage; ++i) {
+        const HmdFiles::Entry& e = list_.entries[size_t(i)];
+        const Item item = Item(File0 + i);
+        if (k.hover == item) fill(item, kHover, 14);
+        const QRectF b = rect(item), t(b.left() + (b.width() - kThumbW) / 2, b.top() + 9, kThumbW, kThumbH);
+        p.setPen(Qt::NoPen);
+        p.setBrush(e.kind == HmdFiles::File ? QColor(0x0B, 0x0C, 0x0E) : QColor(0x1B, 0x1E, 0x22));
+        p.drawRoundedRect(t, 8, 8);
+        if (e.kind == HmdFiles::Folder) drawFolder(p, t.center(), 1, kMuted);
+        else if (e.kind == HmdFiles::Up) {
+            p.setPen(QPen(kMuted, 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const QPointF c = t.center();
+            p.drawPolyline(QPolygonF({ c + QPointF(-18, -4), c + QPointF(0, -22), c + QPointF(18, -4) }));
+            p.drawLine(c + QPointF(0, -22), c + QPointF(0, 24));
+        } else if (!e.thumb.isNull()) {
+            const QSizeF s = QSizeF(e.thumb.size()).scaled(t.size(), Qt::KeepAspectRatio);
+            p.drawImage(QRectF(t.center() - QPointF(s.width() / 2, s.height() / 2), s), e.thumb);
+        } else {
+            p.setFont(font(20));
+            p.setPen(kFaint);
+            p.drawText(t, Qt::AlignCenter, e.waiting ? QStringLiteral("…") : QStringLiteral("プレビューなし"));
+        }
+        if (e.current) {
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(kAccent, 4));
+            p.drawRoundedRect(t, 8, 8);
+        }
+        // 名前は 2 行まで。空白の無い長い名前もあるので、どこでも折る
+        p.setFont(font(20));
+        p.setPen(e.current ? kAccent : kText);
+        const QRectF n(t.left(), t.bottom() + 6, t.width(), 62);
+        QTextOption wrap(Qt::AlignLeft | Qt::AlignTop);
+        wrap.setWrapMode(QTextOption::WrapAnywhere);
+        p.drawText(n, p.fontMetrics().elidedText(e.name, Qt::ElideMiddle, int(n.width() * 1.85)), wrap);
+    }
 }

@@ -10,6 +10,7 @@
 #include <QPointF>
 #include <QRectF>
 #include <QString>
+#include <vector>
 
 // 再生の状態（GUI スレッドが作って渡す）
 struct HmdPlayer
@@ -34,31 +35,57 @@ struct HmdPlayer
     }
 };
 
+// ファイル一覧の 1 ページ分（HmdLibrary が作って渡す）
+struct HmdFiles
+{
+    enum Tab  { Here = 0, Recent, Folders, kTabs };   // 今のフォルダ、最近開いたファイル、登録フォルダ
+    enum Kind { File, Folder, Up };
+    static constexpr int kPerPage = 8;
+    struct Entry
+    {
+        Kind    kind = File;
+        QString name;
+        QImage  thumb;             // 空 = 作っている途中（waiting）か、作れなかった
+        bool    waiting = false;
+        bool    current = false;   // 今開いている
+    };
+    quint64 serial = 0;            // 並びが変わるたびに増える
+    int     tab = Here, page = 0, pages = 1;
+    QString title, note;           // 開いている所、空のときに出す文
+    std::vector<Entry> entries;    // kPerPage まで
+};
+
 class HmdPanel
 {
 public:
     static constexpr int kW = 1200, kH = 370, kTall = 640;   // kTall = 設定を開いたときの高さ（下に伸びる）
     static constexpr float kScreenMin = 1.0f, kScreenMax = 10.0f;   // スクリーンの幅（m）
     static constexpr float kDistMin = 1.5f, kDistMax = 8.0f;        //   距離（m）。パネル（1.3 m）より遠く
+    static constexpr int kThumbW = 260, kThumbH = 146;              // 一覧の絵
     enum Item {
-        None, Prev, Back, Play, Forward, Next, Audio, Setting, Seek,
-        Volume, Vr0, Vr1, Vr2, Vr3, Stereo0, Stereo1, Stereo2, Stereo3, Smaller, Larger, Nearer, Farther, Recenter, Quit   // 設定の中
+        None, Prev, Back, Play, Forward, Next, Audio, Setting, Files, Seek,
+        Volume, Vr0, Vr1, Vr2, Vr3, Stereo0, Stereo1, Stereo2, Stereo3, Smaller, Larger, Nearer, Farther, Recenter, Quit,   // 設定の中
+        Return, Tab0, Tab1, Tab2, PageBack, PageNext, File0, FileLast = File0 + HmdFiles::kPerPage - 1   // ファイル一覧の中
     };
-    struct Action { Item item = None; int value = 0; };   // value: Seek の行き先のコマ、Volume の音量
+    struct Action { Item item = None; int value = 0; };   // value: Seek の行き先のコマ、Volume の音量、File0 の何番目か
 
     void setPlayer(const HmdPlayer& p) { player_ = p; }
     // 1 秒ごとの速さ。video は HMD に出た動画の新しいコマ（負 = 出さない）。slow = 間に合っていない
     void setRate(int hmd, bool hmdSlow, int video, bool videoSlow);
 
     void setScreen(float width, float dist) { screenW_ = int(width * 10 + 0.5f); screenD_ = int(dist * 10 + 0.5f); }   // スクリーンの幅と距離（m）
-    int  height() const { return setting_ ? kTall : kH; }
+    int  height() const { return setting_ || files_ ? kTall : kH; }
     bool setting() const { return setting_; }
+    bool files() const { return files_; }         // ファイル一覧を出している
+    void setFiles(const HmdFiles& f) { list_ = f; ++listRev_; }
+    const HmdFiles& list() const { return list_; }
+    Action turnPage(int step) const { const Item i = step < 0 ? PageBack : PageNext; return { enabled(i) ? i : None }; }   // スティックで
 
     // レーザーの当たっている所。on = 板の上、down = トリガーを引いている、pressed = 今引いた
     //   つまみは、つかんでいる間は板の外でも動く。シークは離したとき、音量は動くたびに返す
     Action pointer(bool on, QPointF at, bool down, bool pressed, qint64 nowNs);
     bool   dragging() const { return drag_ != None; }
-    void   release() { drag_ = hover_ = None; setting_ = false; quitUntil_ = 0; }   // 板を閉じた
+    void   release() { drag_ = hover_ = None; setting_ = files_ = false; quitUntil_ = 0; }   // 板を閉じた
 
     // 前に描いたときから見た目が変わっていれば描いて true。動きだけの描き直しは 0.1 秒に 1 回まで
     bool   paint(QImage& image, qint64 nowNs);
@@ -71,14 +98,15 @@ private:
         int  knob = 0;             // つまみの位置（画素）
         int  second = 0;
         bool dragging = false;
-        bool setting = false, quit = false;
+        bool setting = false, quit = false, files = false;
+        int  listRev = 0;
         int  volume = 0, screenW = 0, screenD = 0;
         int  hmd = 0, video = -1;
         bool hmdSlow = false, videoSlow = false;
         bool operator==(const Look& o) const
         {
             return player == o.player && hover == o.hover && knob == o.knob && second == o.second && dragging == o.dragging
-                && setting == o.setting && quit == o.quit && volume == o.volume && screenW == o.screenW && screenD == o.screenD
+                && setting == o.setting && files == o.files && listRev == o.listRev && quit == o.quit && volume == o.volume && screenW == o.screenW && screenD == o.screenD
                 && hmd == o.hmd && video == o.video && hmdSlow == o.hmdSlow && videoSlow == o.videoSlow;
         }
     };
@@ -89,6 +117,7 @@ private:
     int    shownFrame(qint64 nowNs) const;
     void   draw(QImage& image, const Look& k, int frame) const;
     void   drawSetting(class QPainter& p, const Look& k) const;
+    void   drawFiles(class QPainter& p, const Look& k) const;
 
     HmdPlayer player_;
     Look   drawn_;
@@ -99,6 +128,9 @@ private:
     int    heldValue_ = 0;
     qint64 holdUntil_ = 0;         // 離した直後は、player の値が追いつくまで離した所を出す
     bool   setting_ = false;       // 設定を開いている
+    bool   files_ = false;         // ファイル一覧を出している
+    HmdFiles list_;
+    int    listRev_ = 0;
     qint64 quitUntil_ = 0;         // この時刻までにもう一度押すと終わる
     int    screenW_ = 26, screenD_ = 20;   // 0.1 m 単位
     int    hmd_ = 0, video_ = -1;

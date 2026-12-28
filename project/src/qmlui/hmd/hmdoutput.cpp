@@ -138,7 +138,14 @@ void HmdOutput::setPlayer(const HmdPlayer& p)
     player_ = p;
 }
 
-void HmdOutput::act(const HmdPanel::Action& a)
+void HmdOutput::setFiles(const HmdFiles& f)
+{
+    std::lock_guard<std::mutex> lock(playerMutex_);
+    files_ = f;
+    ++filesRev_;
+}
+
+void HmdOutput::act(const HmdPanel::Action& a, quint64 listSerial)
 {
     switch (a.item) {
     case HmdPanel::Play:    emit playPause(); break;
@@ -156,6 +163,11 @@ void HmdOutput::act(const HmdPanel::Action& a)
     case HmdPanel::Nearer:  screenDist_ = std::max(screenDist_ - kDistStep, kDistMin); break;
     case HmdPanel::Farther: screenDist_ = std::min(screenDist_ + kDistStep, kDistMax); break;
     case HmdPanel::Quit:    QMetaObject::invokeMethod(this, [this] { setOn(false); }, Qt::QueuedConnection); break;
+    case HmdPanel::Files:    emit openFiles(); break;
+    case HmdPanel::Tab0: case HmdPanel::Tab1: case HmdPanel::Tab2: emit setFileTab(a.item - HmdPanel::Tab0); break;
+    case HmdPanel::PageBack: emit turnFilePage(-1); break;
+    case HmdPanel::PageNext: emit turnFilePage(1); break;
+    case HmdPanel::File0:    emit pickFile(listSerial, a.value); break;
     default:                break;
     }
 }
@@ -232,6 +244,7 @@ void HmdOutput::loop(HmdSession& session)
     int errors = 0;
     HmdControls controls;
     HmdPlayer player;
+    int filesRev = 0;
     Rate rate;
 
     while (session.poll()) {
@@ -255,16 +268,21 @@ void HmdOutput::loop(HmdSession& session)
         {
             std::lock_guard<std::mutex> lock(playerMutex_);
             player = player_;
+            if (filesRev != filesRev_) { filesRev = filesRev_; controls.panel.setFiles(files_); }
         }
         controls.panel.setPlayer(player);
         controls.rayDown = rayDown_;
         controls.panel.setScreen(screenW_, screenDist_);
         const HmdPanel::Action pushed = controls.update(session, f, recenter, now);
         if (pushed.item == HmdPanel::Recenter) centered = false;   // 次のコマで合わせる
-        else act(pushed);
+        else act(pushed, controls.panel.list().serial);
         if (session.playPressed()) emit playPause();
         const float sx = session.stickX(), sy = session.stickY();
-        if (!stickUsed && std::fabs(sx) > 0.7f) { stickUsed = true; emit seek(sx > 0 ? kSeekSeconds : -kSeekSeconds); }
+        if (!stickUsed && std::fabs(sx) > 0.7f) {
+            stickUsed = true;
+            if (controls.panel.files()) act(controls.panel.turnPage(sx > 0 ? 1 : -1), 0);   // 一覧ではページを送る
+            else emit seek(sx > 0 ? kSeekSeconds : -kSeekSeconds);
+        }
         else if (std::fabs(sx) < 0.4f) stickUsed = false;
         if (std::fabs(sy) > 0.5f && std::fabs(sy) > std::fabs(sx)) screenW_ = std::clamp(screenW_ * (1.0f + sy * 0.012f), kScreenMin, kScreenMax);
 

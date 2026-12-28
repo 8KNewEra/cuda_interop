@@ -116,6 +116,8 @@ SOURCES += \
     $$PWD/src/qmlui/hmd/hmdoutput.cpp \
     $$PWD/src/qmlui/hmd/hmdcontrols.cpp \
     $$PWD/src/qmlui/hmd/hmdpanel.cpp \
+    $$PWD/src/qmlui/hmd/hmdlibrary.cpp \
+    $$PWD/src/videoprocess/common/thumbnail.cpp \
     $$PWD/src/qmlui/hmd/hmdsession.cpp \
     $$PWD/src/qmlui/hmd/xrruntime.cpp \
     $$PWD/src/qmlui/engine/videoengine_hmd.cpp \
@@ -192,6 +194,8 @@ HEADERS += \
     $$PWD/src/qmlui/hmd/hmdoutput.h \
     $$PWD/src/qmlui/hmd/hmdcontrols.h \
     $$PWD/src/qmlui/hmd/hmdpanel.h \
+    $$PWD/src/qmlui/hmd/hmdlibrary.h \
+    $$PWD/src/videoprocess/common/thumbnail.h \
     $$PWD/src/qmlui/hmd/hmdsession.h \
     $$PWD/src/qmlui/hmd/xrruntime.h \
     $$PWD/src/qmlui/engine/hmdfeed.h \

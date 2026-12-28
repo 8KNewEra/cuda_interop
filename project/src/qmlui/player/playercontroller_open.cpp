@@ -39,8 +39,8 @@ bool PlayerController::isSupportedFile(const QUrl& url) const
     return url.isLocalFile() && fi.isFile();
 }
 
-// 動画とみなす拡張子（ファイル選択の絞り込みと、前後の動画の一覧）
-static const QStringList& videoPatterns()
+// 動画とみなす拡張子（ファイル選択の絞り込み、前後の動画と HMD の一覧）
+const QStringList& PlayerController::videoPatterns()
 {
     static const QStringList list = QStringLiteral("*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.mxf *.ts *.m2ts *.mts *.mpg *.mpeg *.wmv *.flv *.nut *.y4m *.ivf").split(' ');
     return list;
@@ -49,7 +49,7 @@ static const QStringList& videoPatterns()
 // フォルダの中の動画のファイル名を名前順で。current（今のファイル）は拡張子によらず入れる
 static QStringList videosIn(const QString& dir, const QString& current)
 {
-    QStringList list = QDir(dir).entryList(videoPatterns(), QDir::Files, QDir::Unsorted);
+    QStringList list = QDir(dir).entryList(PlayerController::videoPatterns(), QDir::Files, QDir::Unsorted);
     if (!list.contains(current, Qt::CaseInsensitive)) list << current;
     ImageSequence::sortByName(list);
     return list;

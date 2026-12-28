@@ -380,6 +380,7 @@ public:
     // ほかの起動から渡されたファイルを開く（openrequest.h）。書き出し中・GPU のエラーの後は断る（false。渡した側が新しい窓で開く）。
     //   開いている途中・重い処理の途中なら、終わってから開く（続けて来たら最後のものだけ）
     bool requestOpen(const QString& filePath);
+    static const QStringList& videoPatterns();   // 動画とみなす拡張子（"*.mp4" など）
     // 連番 → この 1 枚だけ。selected = 開くときに選んだ画像（false = 今出ている画像）。この並びは次からも 1 枚で開く
     Q_INVOKABLE void setImageLayer(int index);
     Q_INVOKABLE void openAsStill(bool selected);
