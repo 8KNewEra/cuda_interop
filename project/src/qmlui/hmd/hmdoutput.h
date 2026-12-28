@@ -48,12 +48,16 @@ signals:
     void seekTo(int frame);
     void openNeighbor(int step);
     void nextAudio();
+    void setVolume(int value);
+    void setVrProj(int value);
+    void setVrStereo(int value);
     void failed(QString text);
 
 private:
     void run();                              // スレッドの中身
     void loop(class HmdSession& session);
-    void act(const HmdPanel::Action& a);     // スレッドから: パネルで押されたもの
+    void act(const HmdPanel::Action& a);     // スレッドから: パネルで押されたもの（正面合わせは loop）
+    void saveScreen();                       // スレッドから: スクリーンの大きさと距離を設定に覚える
     void postShowing();                      // スレッドから: 映り始めた
     void finished(const QString& error);     // スレッドが終わる直前に、GUI スレッドで
 
@@ -65,7 +69,7 @@ private:
     std::mutex playerMutex_;
     HmdPlayer  player_;                      // playerMutex_
     QString status_;
-    float   screenW_ = 2.6f;                 // スクリーンの幅（m。16:9 のとき）。スレッドだけが触る。終えても覚えておく
+    float   screenW_, screenDist_;           // スクリーンの幅（16:9 のとき）と距離（m）。スレッドだけが触る
 };
 
 #endif // HMDOUTPUT_H

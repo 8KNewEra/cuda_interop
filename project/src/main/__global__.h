@@ -122,7 +122,8 @@ struct AppSettings
     QString log_lut_path = "";          //   .cube のファイル
     int  log_lut_out = LOG_OUT_LUT_SDR; //   LUT の結果（LogOut の LUT_SDR / LUT_PQ / LUT_HLG）
     bool log_lut_full = false;          //   LUT の 0..1 の意味: false = 64..940（ビデオ）、true = 0..1023（フル）
-    int  hmd_ray_down = 30;             // HMD: レーザーを下げる角度（度。0..60）
+    int  hmd_screen_w10 = 26, hmd_screen_d10 = 20;   // HMD: 普通の映像を映すスクリーンの幅（16:9 のとき）と距離（0.1 m 単位）
+    int  hmd_ray_down = 50;             // HMD: レーザーを下げる角度（度。0..60）
     QString hmd_audio = "";             // HMD に映している間の音の出力先（ID、"default" = Windows の既定、空 = 選んでいない）
     QString hmd_audio_name = "";        //   その名前（つながっていないときに出す）
     bool perf_hud = false;              // 性能 HUD（QML 版。映像の左下に処理段ごとの時間）

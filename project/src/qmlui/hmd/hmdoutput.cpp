@@ -10,8 +10,8 @@
 #include <cmath>
 
 namespace {
-constexpr float  kScreenDist = 2.0f;                          // スクリーンまで（m）
-constexpr float  kScreenMin = 1.0f, kScreenMax = 5.5f;        // 幅（m）。2 m 先で約 28°〜108°
+constexpr float  kScreenMin = HmdPanel::kScreenMin, kScreenMax = HmdPanel::kScreenMax, kDistMin = HmdPanel::kDistMin, kDistMax = HmdPanel::kDistMax;
+constexpr float  kDistStep = 0.5f;                            // 距離のボタン 1 回分（m）
 constexpr double kSeekSeconds = 10.0;
 constexpr qint64 kReportNs = 10'000'000'000;                  // ログに出す間隔
 
@@ -85,7 +85,8 @@ struct Rate
 };
 } // namespace
 
-HmdOutput::HmdOutput(VideoEngine* engine, QObject* parent) : QObject(parent), engine_(engine), rayDown_(g_AppSettings.hmd_ray_down) {}
+HmdOutput::HmdOutput(VideoEngine* engine, QObject* parent) : QObject(parent), engine_(engine), rayDown_(g_AppSettings.hmd_ray_down),
+      screenW_(std::clamp(g_AppSettings.hmd_screen_w10 / 10.0f, kScreenMin, kScreenMax)), screenDist_(std::clamp(g_AppSettings.hmd_screen_d10 / 10.0f, kDistMin, kDistMax)) {}
 
 void HmdOutput::setRayDown(int degrees)
 {
@@ -146,9 +147,23 @@ void HmdOutput::act(const HmdPanel::Action& a)
     case HmdPanel::Prev:    emit openNeighbor(-1); break;
     case HmdPanel::Next:    emit openNeighbor(1); break;
     case HmdPanel::Audio:   emit nextAudio(); break;
-    case HmdPanel::Seek:    emit seekTo(a.frame); break;
-    case HmdPanel::None:    break;
+    case HmdPanel::Seek:    emit seekTo(a.value); break;
+    case HmdPanel::Volume:  emit setVolume(a.value); break;
+    case HmdPanel::Vr0: case HmdPanel::Vr1: case HmdPanel::Vr2: case HmdPanel::Vr3: emit setVrProj(a.item - HmdPanel::Vr0); break;
+    case HmdPanel::Stereo0: case HmdPanel::Stereo1: case HmdPanel::Stereo2: case HmdPanel::Stereo3: emit setVrStereo(a.item - HmdPanel::Stereo0); break;
+    case HmdPanel::Smaller: screenW_ = std::max(screenW_ / 1.1f, kScreenMin); break;
+    case HmdPanel::Larger:  screenW_ = std::min(screenW_ * 1.1f, kScreenMax); break;
+    case HmdPanel::Nearer:  screenDist_ = std::max(screenDist_ - kDistStep, kDistMin); break;
+    case HmdPanel::Farther: screenDist_ = std::min(screenDist_ + kDistStep, kDistMax); break;
+    case HmdPanel::Quit:    QMetaObject::invokeMethod(this, [this] { setOn(false); }, Qt::QueuedConnection); break;
+    default:                break;
     }
+}
+
+void HmdOutput::saveScreen()
+{
+    const int w = int(std::lround(screenW_ * 10)), d = int(std::lround(screenDist_ * 10));
+    QMetaObject::invokeMethod(this, [w, d] { g_AppSettings.hmd_screen_w10 = w; g_AppSettings.hmd_screen_d10 = d; }, Qt::QueuedConnection);
 }
 
 void HmdOutput::finished(const QString& error)
@@ -243,7 +258,10 @@ void HmdOutput::loop(HmdSession& session)
         }
         controls.panel.setPlayer(player);
         controls.rayDown = rayDown_;
-        act(controls.update(session, f, recenter, now));
+        controls.panel.setScreen(screenW_, screenDist_);
+        const HmdPanel::Action pushed = controls.update(session, f, recenter, now);
+        if (pushed.item == HmdPanel::Recenter) centered = false;   // 次のコマで合わせる
+        else act(pushed);
         if (session.playPressed()) emit playPause();
         const float sx = session.stickX(), sy = session.stickY();
         if (!stickUsed && std::fabs(sx) > 0.7f) { stickUsed = true; emit seek(sx > 0 ? kSeekSeconds : -kSeekSeconds); }
@@ -258,7 +276,7 @@ void HmdOutput::loop(HmdSession& session)
             d.out = w.tex.surf;
             d.eyeW = session.eyeW();
             d.eyeH = session.eyeH();
-            d.screenDist = kScreenDist;
+            d.screenDist = screenDist_;
             d.screenW = screenW_;
             for (int i = 0; i < 2; ++i) {
                 const HmdSession::Eye& v = f.eye[i];
@@ -315,9 +333,11 @@ void HmdOutput::loop(HmdSession& session)
         if (now > reportAt) {
             st.report();
             st = Stats();
+            saveScreen();
             reportAt = now + kReportNs;
         }
     }
     st.report();
+    saveScreen();
     if (!stop_ && session.lost()) throw tr("HMD との接続が切れました。");   // HMD の中のメニューから終えたときは、静かにオフにする
 }

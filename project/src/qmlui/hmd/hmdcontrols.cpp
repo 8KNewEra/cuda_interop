@@ -6,11 +6,11 @@
 
 namespace {
 constexpr float  kDist = 1.3f, kWidth = 1.0f;                       // パネルまでと幅（m）。約 42°
-constexpr float  kHeight = kWidth * HmdPanel::kH / HmdPanel::kW;
+constexpr float  kMeter = kWidth / HmdPanel::kW;                    // 絵の 1 画素の大きさ（m）
 constexpr float  kBelow = 0.40f;                                    // 正面より下げる角度（ラジアン。約 23°）
 constexpr float  kLevel = 0.6f;                                     // 頭の上下がこれより小さければ、水平を正面とみなす（大きければ、寝て見ている）
 constexpr float  kRay = 0.6f;                                       // 何にも当たらないレーザーの長さ（m）
-constexpr qint64 kHideNs = 4'000'000'000;
+constexpr qint64 kHideNs = 4'000'000'000, kSettingHideNs = 10'000'000'000;
 constexpr double kStill = 8;                                        // これより小さい動き（画素）は、置いてあるコントローラーのぶれとみなす
 
 XrVector3f add(const XrVector3f& a, const XrVector3f& b, float k) { return { a.x + b.x * k, a.y + b.y * k, a.z + b.z * k }; }
@@ -37,8 +37,17 @@ void HmdControls::place(const HmdSession::Frame& f)
     // 縦軸で yaw、その後に横軸で pitch だけ回す（板の表は +z で、頭を向く）
     const float a = -0.5f * yaw, b = 0.5f * pitch;
     overlay_.pose.orientation = { std::cos(a) * std::sin(b), std::sin(a) * std::cos(b), -std::sin(a) * std::sin(b), std::cos(a) * std::cos(b) };
+    top_ = add(overlay_.pose.position, basisOf(overlay_.pose.orientation).up, 0.5f * HmdPanel::kH * kMeter);
+    resize(overlay_.pixels ? overlay_.pixels : HmdPanel::kH);
+}
+
+// 板の大きさを、渡してある絵に合わせる
+void HmdControls::resize(int pixels)
+{
+    overlay_.pixels = pixels;
     overlay_.w = kWidth;
-    overlay_.h = kHeight;
+    overlay_.h = pixels * kMeter;
+    overlay_.pose.position = add(top_, basisOf(overlay_.pose.orientation).up, -0.5f * overlay_.h);
 }
 
 void HmdControls::close()
@@ -51,13 +60,14 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
 {
     HmdPanel::Action act;
     overlay_.ray = overlay_.dot = false;
+    const qint64 stay = panel.setting() ? kSettingHideNs : kHideNs;
     if (!session.visible()) close();
     else if (f.draw) {
         bool pressed = session.hand(hand_).pressed;
         if (session.hand(1 - hand_).pressed && !panel.dragging()) {   // もう片方で引いた: そちらへ持ち替える
             hand_ = 1 - hand_;
             pressed = !open_;                                         //   持ち替えただけでは押さない
-            hideAt_ = nowNs + kHideNs;
+            hideAt_ = nowNs + stay;
         }
         const HmdSession::Hand& h = session.hand(hand_);
         if (open_ && recentered) place(f);
@@ -65,7 +75,7 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
             place(f);
             open_ = true;
             pressed = false;
-            hideAt_ = nowNs + kHideNs;
+            hideAt_ = nowNs + stay;
         }
         if (open_) {
             bool on = false;
@@ -82,8 +92,8 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
                 overlay_.to = add(from, dir, kRay);
                 if (t > 0) {
                     const XrVector3f hit = add(from, dir, t), v = add(hit, overlay_.pose.position, -1);
-                    at = { (dot(v, b.right) / kWidth + 0.5) * HmdPanel::kW, (0.5 - dot(v, b.up) / kHeight) * HmdPanel::kH };
-                    on = QRectF(0, 0, HmdPanel::kW, HmdPanel::kH).contains(at);
+                    at = { (dot(v, b.right) / kWidth + 0.5) * HmdPanel::kW, (0.5 - dot(v, b.up) / overlay_.h) * overlay_.pixels };
+                    on = QRectF(0, 0, HmdPanel::kW, overlay_.pixels).contains(at);
                     if (on) { overlay_.dot = true; overlay_.to = hit; }
                 } else if (panel.dragging()) at = moved_;
             } else if (panel.dragging()) at = moved_;
@@ -92,7 +102,7 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
             if (pressed && !on) close();
             else if (grabbed || pressed || (on && std::hypot(at.x() - moved_.x(), at.y() - moved_.y()) > kStill)) {
                 moved_ = at;
-                hideAt_ = nowNs + kHideNs;
+                hideAt_ = nowNs + stay;
             }
             if (nowNs > hideAt_) close();
         }
@@ -106,7 +116,8 @@ bool HmdControls::paint(HmdSession& session, qint64 nowNs, std::string& error)
     if (!open_) return true;
     if (panel.paint(image_, nowNs)) {
         straight_ = image_.convertToFormat(QImage::Format_RGBA8888);
-        if (!session.submitPanel(straight_.constBits(), int(straight_.bytesPerLine()), error)) return false;
+        if (!session.submitPanel(straight_.constBits(), int(straight_.bytesPerLine()), straight_.height(), error)) return false;
+        resize(straight_.height());
     }
     ready_ = true;
     return true;

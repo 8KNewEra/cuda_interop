@@ -180,7 +180,6 @@ bool audio_decode::openFile()
     // ---- フィルタ（出力は常にインターリーブ float。音量を掛けるため）----
     av_channel_layout_copy(&in_ch_, &ctx_->ch_layout);
     av_channel_layout_default(&out_ch_, kOutChannels);
-    out_rate_ = ctx_->sample_rate;
     src_rate_ = ctx_->sample_rate;
     src_fmt_  = ctx_->sample_fmt;
 
@@ -200,26 +199,55 @@ void audio_decode::openSink()
     if (sink_) { sink_->stop(); delete sink_; sink_ = nullptr; dev_ = nullptr; }
     carry_.clear();          // 前の出力先の形式の残り
 
-    QAudioFormat afmt;
-    afmt.setSampleRate(ctx_->sample_rate);
-    afmt.setChannelCount(kOutChannels);
-    afmt.setSampleFormat(QAudioFormat::Float);
-
     QAudioDevice adev;
     route_serial_ = AudioRoute::current(adev);
-    sink_float_ = adev.isFormatSupported(afmt);
-    if (!sink_float_) {
-        afmt.setSampleFormat(QAudioFormat::Int16);
-        qWarning() << "[audio] float 出力が使えないので Int16 で開きます";
+
+    // 素材のレートのまま → 機器のレート（フィルタが変換する）→ Int16 の順に、使えるものを選ぶ
+    QAudioFormat afmt;
+    afmt.setChannelCount(kOutChannels);
+    const int rates[] = { ctx_->sample_rate, adev.preferredFormat().sampleRate() };
+    bool found = false;
+    for (const QAudioFormat::SampleFormat sf : { QAudioFormat::Float, QAudioFormat::Int16 })
+        for (const int rate : rates) {
+            if (found || rate <= 0) continue;
+            afmt.setSampleFormat(sf);
+            afmt.setSampleRate(rate);
+            found = adev.isFormatSupported(afmt);
+        }
+    if (!found) {
+        afmt.setSampleRate(ctx_->sample_rate);
+        qWarning() << "[audio] 出力先が対応する形式が見つかりません:" << adev.description();
     }
 
-    const int bps = sink_float_ ? 4 : 2;
-    frame_bytes_  = kOutChannels * bps;
-    byte_per_sec_ = ctx_->sample_rate * frame_bytes_;
+    sink_float_   = afmt.sampleFormat() == QAudioFormat::Float;
+    out_rate_     = afmt.sampleRate();
+    frame_bytes_  = kOutChannels * (sink_float_ ? 4 : 2);
+    byte_per_sec_ = out_rate_ * frame_bytes_;
 
     sink_ = new QAudioSink(adev, afmt);
     sink_->setBufferSize(byte_per_sec_ * kBufferMs / 1000);
     dev_  = sink_->start();
+    if (!dev_ || int(sink_->error()) != 0)
+        qWarning() << "[audio] 出力先を開けません:" << adev.description() << "エラー" << int(sink_->error());
+
+    sink_name_   = adev.description();
+    check_peak_  = 0.0f;
+    check_bytes_ = 0;
+    check_clock_.invalidate();
+    checked_     = false;
+}
+
+// 出力先を開いてから 2 秒鳴らしたところで、音を渡せているかを 1 行だけログに出す。
+//   ここが正常なのに聞こえなければ、原因は出力先の側（ミュート・転送の設定）にある
+void audio_decode::reportSink()
+{
+    if (!check_clock_.isValid()) { check_clock_.start(); return; }
+    if (checked_ || check_clock_.elapsed() < 2000) return;
+    checked_ = true;
+    qInfo().noquote() << QString("[audio] %1 へ %2 Hz %3 で出力中: 渡した量 %4 秒分、最大の大きさ %5 %（音量 %6）、状態 %7、エラー %8")
+                             .arg(sink_name_).arg(out_rate_).arg(sink_float_ ? "float" : "Int16")
+                             .arg(double(check_bytes_) / byte_per_sec_, 0, 'f', 1).arg(check_peak_ * 100.0f, 0, 'f', 1)
+                             .arg(g_AppSettings.audio_volume).arg(int(sink_->state())).arg(int(sink_->error()));
 }
 
 // =============================================================================
@@ -650,6 +678,7 @@ void audio_decode::pump()
     // ---- 出力先が変わった（AudioRoute）----
     if (sink_ && AudioRoute::serial() != route_serial_) {
         openSink();
+        buildFilter(speed_, false);         // レートが変わったかもしれない
         const double at = was_playing_ && !probing_ ? videoSeconds() : -1.0;
         if (at >= 0.0) seekToSeconds(at);   // 前の出力先に積んであった分を、新しい方で鳴らし直す
     }
@@ -800,6 +829,8 @@ void audio_decode::pump()
         return f - (f % frame_bytes_);
     };
 
+    reportSink();
+
     // ---- 前の周の端数を先に吐く ----
     if (!carry_.isEmpty()) {
         const int n = writable(carry_.size());
@@ -826,6 +857,11 @@ void audio_decode::pump()
         }
 
         const QByteArray out = apply_volume(pcm, volume, sink_float_);
+        if (!checked_) {
+            const float* f = reinterpret_cast<const float*>(pcm.constData());
+            for (qsizetype i = 0; i < pcm.size() / qsizetype(sizeof(float)); ++i) check_peak_ = std::max(check_peak_, std::fabs(f[i]) * volume);
+            check_bytes_ += out.size();
+        }
 
         const int n = writable(out.size());
         if (n > 0) dev_->write(out.constData(), n);

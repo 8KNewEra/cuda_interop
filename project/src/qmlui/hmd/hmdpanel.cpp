@@ -12,7 +12,8 @@ namespace {
 const QColor kPanel(20, 22, 25, 240), kBorder(0x2A, 0x2E, 0x35), kHover(0x2E, 0x33, 0x3A), kTrack(0x3A, 0x3F, 0x47);
 const QColor kText(0xE8, 0xEA, 0xED), kMuted(0x9B, 0xA3, 0xAE), kFaint(0x4A, 0x50, 0x59), kAccent(0x4F, 0xD1, 0xC5), kInk(0x06, 0x20, 0x1D), kSlow(0xF2, 0xA5, 0x41);
 constexpr double kBarL = 160, kBarR = HmdPanel::kW - 160, kBarY = 140;   // シークバー
-constexpr qint64 kMoveNs = 100'000'000, kHoldNs = 500'000'000;
+constexpr qint64 kMoveNs = 100'000'000, kHoldNs = 500'000'000, kQuitNs = 3'000'000'000;
+constexpr double kVolumeY = 420, kVrY = 500, kScreenY = 586;               // 設定の行
 
 QFont font(int px, bool bold = false)
 {
@@ -49,6 +50,16 @@ QRectF HmdPanel::rect(Item item)
     case Forward: return box(m + 160, 110, 110);
     case Next:    return box(m + 290, 110, 110);
     case Audio:   return QRectF(kW - 226, 232, 194, 80);
+    case Setting: return QRectF(32, 232, 150, 80);
+    case Volume:  return QRectF(kBarL - 24, kVolumeY - 32, kBarR - kBarL + 48, 64);
+    case Vr0: case Vr1: case Vr2: case Vr3:                 return QRectF(130 + 110 * (item - Vr0), kVrY - 32, 106, 64);
+    case Stereo0: case Stereo1: case Stereo2: case Stereo3: return QRectF(724 + 110 * (item - Stereo0), kVrY - 32, 106, 64);
+    case Smaller:  return QRectF(130, kScreenY - 32, 64, 64);
+    case Larger:   return QRectF(290, kScreenY - 32, 64, 64);
+    case Nearer:   return QRectF(464, kScreenY - 32, 64, 64);
+    case Farther:  return QRectF(624, kScreenY - 32, 64, 64);
+    case Recenter: return QRectF(724, kScreenY - 32, 212, 64);
+    case Quit:     return QRectF(948, kScreenY - 32, 212, 64);
     case Seek:    return QRectF(kBarL - 24, kBarY - 36, kBarR - kBarL + 48, 72);
     default:      return QRectF();
     }
@@ -56,10 +67,17 @@ QRectF HmdPanel::rect(Item item)
 
 bool HmdPanel::enabled(Item item) const
 {
+    if (item >= Volume && !setting_) return false;
+    if (item >= Vr0 && item <= Stereo3) return !player_.name.isEmpty();
+    if (item >= Smaller && item <= Farther && player_.vrView) return false;   // スクリーンは普通の映像だけ
     switch (item) {
+    case Smaller: return screenW_ > int(kScreenMin * 10);
+    case Larger:  return screenW_ < int(kScreenMax * 10);
+    case Nearer:  return screenD_ > int(kDistMin * 10);
+    case Farther: return screenD_ < int(kDistMax * 10);
     case Prev:  return player_.prev;
     case Next:  return player_.next;
-    case Audio: return true;
+    case Audio: case Setting: case Volume: case Recenter: case Quit: return true;
     case Seek:  return player_.seekable && player_.last > player_.first;
     case None:  return false;
     default:    return player_.seekable;
@@ -68,19 +86,19 @@ bool HmdPanel::enabled(Item item) const
 
 HmdPanel::Item HmdPanel::hit(QPointF at) const
 {
-    for (Item i : { Prev, Back, Play, Forward, Next, Audio, Seek }) if (enabled(i) && rect(i).contains(at)) return i;
+    for (int i = Prev; i <= Quit; ++i) if (enabled(Item(i)) && rect(Item(i)).contains(at)) return Item(i);
     return None;
 }
 
-int HmdPanel::frameAt(double x) const
+int HmdPanel::valueAt(Item slider, double x) const
 {
     const double t = std::clamp((x - kBarL) / (kBarR - kBarL), 0.0, 1.0);
-    return player_.first + int(std::lround(t * (player_.last - player_.first)));
+    return slider == Volume ? int(std::lround(t * 100)) : player_.first + int(std::lround(t * (player_.last - player_.first)));
 }
 
 int HmdPanel::shownFrame(qint64 nowNs) const
 {
-    return dragging_ || nowNs < holdUntil_ ? dragFrame_ : player_.frame;
+    return held_ == Seek && (drag_ == Seek || nowNs < holdUntil_) ? heldValue_ : player_.frame;
 }
 
 void HmdPanel::setRate(int hmd, bool hmdSlow, int video, bool videoSlow)
@@ -93,18 +111,35 @@ void HmdPanel::setRate(int hmd, bool hmdSlow, int video, bool videoSlow)
 
 HmdPanel::Action HmdPanel::pointer(bool on, QPointF at, bool down, bool pressed, qint64 nowNs)
 {
-    if (dragging_ && !enabled(Seek)) dragging_ = false;   // つかんでいる間にファイルが変わった
-    if (dragging_) {
-        hover_ = Seek;
-        if (down) { dragFrame_ = frameAt(at.x()); return {}; }   // 離したコマの位置は使わない（離すときに手がぶれる）
-        dragging_ = false;
+    if (drag_ != None && !enabled(drag_)) drag_ = None;   // つかんでいる間にファイルが変わった
+    if (drag_ != None) {
+        const Item d = drag_;
+        hover_ = d;
+        if (down) {   // 離したコマの位置は使わない（離すときに手がぶれる）
+            const int v = valueAt(d, at.x());
+            const bool moved = v != heldValue_;
+            heldValue_ = v;
+            return d == Volume && moved ? Action{ Volume, v } : Action{};
+        }
+        drag_ = None;
         holdUntil_ = nowNs + kHoldNs;
-        return { Seek, dragFrame_ };
+        return { d, heldValue_ };
     }
     hover_ = on ? hit(at) : None;
     if (!pressed || hover_ == None) return {};
-    if (hover_ == Seek) { dragging_ = true; dragFrame_ = frameAt(at.x()); return {}; }
-    return { hover_ };
+    const bool quit = hover_ == Quit && nowNs < quitUntil_;
+    quitUntil_ = hover_ == Quit && !quit ? nowNs + kQuitNs : 0;
+    switch (hover_) {
+    case Seek: case Volume:
+        drag_ = held_ = hover_;
+        heldValue_ = valueAt(hover_, at.x());
+        return hover_ == Volume ? Action{ Volume, heldValue_ } : Action{};
+    case Setting:
+        setting_ = !setting_;
+        return {};
+    case Quit: return quit ? Action{ Quit } : Action{};
+    default:   return { hover_ };
+    }
 }
 
 bool HmdPanel::paint(QImage& image, qint64 nowNs)
@@ -112,8 +147,14 @@ bool HmdPanel::paint(QImage& image, qint64 nowNs)
     Look k;
     k.player = player_;
     k.player.frame = 0;   // 位置は、つまみと秒で見る
+    k.player.volume = 0;
+    k.volume = held_ == Volume && (drag_ == Volume || nowNs < holdUntil_) ? heldValue_ : player_.volume;
+    k.setting = setting_;
+    k.quit = nowNs < quitUntil_;
+    k.screenW = screenW_;
+    k.screenD = screenD_;
     k.hover = hover_;
-    k.dragging = dragging_;
+    k.dragging = drag_ == Seek;
     k.hmd = hmd_;
     k.hmdSlow = hmdSlow_;
     k.video = video_;
@@ -125,7 +166,7 @@ bool HmdPanel::paint(QImage& image, qint64 nowNs)
     Look still = k;   // 再生で動く分だけの違いか
     still.knob = drawn_.knob;
     still.second = drawn_.second;
-    if (drawnNs_ && !dragging_ && still == drawn_ && nowNs - drawnNs_ < kMoveNs) return false;
+    if (drawnNs_ && drag_ == None && still == drawn_ && nowNs - drawnNs_ < kMoveNs) return false;
     draw(image, k, frame);
     drawn_ = k;
     drawnNs_ = nowNs;
@@ -134,13 +175,14 @@ bool HmdPanel::paint(QImage& image, qint64 nowNs)
 
 void HmdPanel::draw(QImage& image, const Look& k, int frame) const
 {
-    if (image.size() != QSize(kW, kH) || image.format() != QImage::Format_RGBA8888_Premultiplied) image = QImage(kW, kH, QImage::Format_RGBA8888_Premultiplied);
+    const int h = height();
+    if (image.size() != QSize(kW, h)) image = QImage(kW, h, QImage::Format_RGBA8888_Premultiplied);
     image.fill(Qt::transparent);
     QPainter p(&image);
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
     p.setPen(QPen(kBorder, 2));
     p.setBrush(kPanel);
-    p.drawRoundedRect(QRectF(3, 3, kW - 6, kH - 6), 32, 32);
+    p.drawRoundedRect(QRectF(3, 3, kW - 6, h - 6), 32, 32);
 
     // 上の段: 速さ（右）、ファイル名（左）
     p.setFont(font(24));
@@ -162,12 +204,12 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
     // シークバーと時刻
     if (enabled(Seek)) {
         const bool hot = k.hover == Seek;
-        const double h = hot ? 12 : 8;
+        const double bar = hot ? 12 : 8;
         p.setPen(Qt::NoPen);
         p.setBrush(kTrack);
-        p.drawRoundedRect(QRectF(kBarL, kBarY - h / 2, kBarR - kBarL, h), h / 2, h / 2);
+        p.drawRoundedRect(QRectF(kBarL, kBarY - bar / 2, kBarR - kBarL, bar), bar / 2, bar / 2);
         p.setBrush(kAccent);
-        if (k.knob > 0) p.drawRoundedRect(QRectF(kBarL, kBarY - h / 2, k.knob, h), h / 2, h / 2);
+        if (k.knob > 0) p.drawRoundedRect(QRectF(kBarL, kBarY - bar / 2, k.knob, bar), bar / 2, bar / 2);
         p.setBrush(kText);
         const double r = hot ? 17 : 12;
         p.drawEllipse(QPointF(kBarL + k.knob, kBarY), r, r);
@@ -182,8 +224,8 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
 
     // ボタン
     auto ink = [&](Item i) { return enabled(i) ? kText : kFaint; };
-    for (Item i : { Prev, Back, Forward, Next, Audio }) {
-        if (k.hover != i) continue;
+    for (Item i : { Prev, Back, Forward, Next, Audio, Setting }) {
+        if (k.hover != i && !(i == Setting && k.setting)) continue;
         p.setPen(Qt::NoPen);
         p.setBrush(kHover);
         p.drawRoundedRect(rect(i), 22, 22);
@@ -243,5 +285,81 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
         const QRectF t(b.left() + 58, b.top() + 8, b.width() - 64, b.height() - 16);
         p.setClipRect(t);
         p.drawText(t, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, name);
+        p.setClipping(false);
     }
+    {   // 設定（つまみ 2 本の絵）
+        const QRectF b = rect(Setting);
+        const double x = b.left() + 34, y = b.center().y();
+        p.setPen(QPen(k.setting ? kAccent : kMuted, 3, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(x - 14, y - 8), QPointF(x + 14, y - 8));
+        p.drawLine(QPointF(x - 14, y + 8), QPointF(x + 14, y + 8));
+        p.setBrush(kPanel);
+        p.drawEllipse(QPointF(x + 5, y - 8), 5, 5);
+        p.drawEllipse(QPointF(x - 5, y + 8), 5, 5);
+        p.setFont(font(22));
+        p.setPen(k.setting ? kAccent : kText);
+        p.drawText(QRectF(b.left() + 62, b.top(), b.width() - 62, b.height()), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("設定"));
+    }
+    if (k.setting) drawSetting(p, k);
+}
+
+void HmdPanel::drawSetting(QPainter& p, const Look& k) const
+{
+    p.setPen(QPen(kBorder, 2));
+    p.drawLine(QPointF(40, kH - 4), QPointF(kW - 40, kH - 4));
+    p.setFont(font(24));
+    auto label = [&](double x, double y, const QString& s, bool on = true) {
+        p.setPen(on ? kMuted : kFaint);
+        p.drawText(QRectF(x, y - 30, 200, 60), Qt::AlignLeft | Qt::AlignVCenter, s);
+    };
+    // 押せるもの。chosen = 選んでいる
+    auto button = [&](Item i, const QString& s, bool chosen = false) {
+        const bool can = enabled(i);
+        p.setPen(can ? QPen(chosen ? kAccent : kTrack, 2) : QPen(Qt::NoPen));   // 押せないものは枠も出さない
+        p.setBrush(k.hover == i || (chosen && can) ? QBrush(kHover) : Qt::NoBrush);
+        p.drawRoundedRect(rect(i).adjusted(1, 1, -1, -1), 14, 14);
+        p.setPen(!can ? kFaint : chosen ? kAccent : kText);
+        p.drawText(rect(i), Qt::AlignCenter, s);
+    };
+
+    label(40, kVolumeY, QStringLiteral("音量"));
+    const double h = k.hover == Volume ? 12 : 8, r = k.hover == Volume ? 17 : 12, w = (kBarR - kBarL) * k.volume / 100.0;
+    p.setPen(Qt::NoPen);
+    p.setBrush(kTrack);
+    p.drawRoundedRect(QRectF(kBarL, kVolumeY - h / 2, kBarR - kBarL, h), h / 2, h / 2);
+    p.setBrush(kAccent);
+    if (w > 0) p.drawRoundedRect(QRectF(kBarL, kVolumeY - h / 2, w, h), h / 2, h / 2);
+    p.setBrush(kText);
+    p.drawEllipse(QPointF(kBarL + w, kVolumeY), r, r);
+    p.setPen(kText);
+    p.drawText(QRectF(kBarR + 28, kVolumeY - 24, 120, 48), Qt::AlignLeft | Qt::AlignVCenter, QString::number(k.volume));
+
+    const QString proj[] = { QStringLiteral("自動"), QStringLiteral("オフ"), QStringLiteral("360°"), QStringLiteral("180°") };
+    const QString stereo[] = { QStringLiteral("自動"), QStringLiteral("なし"), QStringLiteral("左右"), QStringLiteral("上下") };
+    label(40, kVrY, QStringLiteral("VR"));
+    label(624, kVrY, QStringLiteral("立体"));
+    for (int i = 0; i < 4; ++i) {
+        button(Item(Vr0 + i), proj[i], player_.vrProj == i);
+        button(Item(Stereo0 + i), stereo[i], player_.vrStereo == i);
+    }
+
+    const bool screen = !player_.vrView;
+    auto meters = [&](Item minus, Item plus, int v) {
+        button(minus, QStringLiteral("−"));
+        button(plus, QStringLiteral("＋"));
+        p.setPen(screen ? kText : kFaint);
+        p.drawText(QRectF(rect(minus).right(), kScreenY - 32, rect(plus).left() - rect(minus).right(), 64), Qt::AlignCenter, QStringLiteral("%1 m").arg(v / 10.0, 0, 'f', 1));
+    };
+    label(40, kScreenY, QStringLiteral("画面"), screen);
+    label(400, kScreenY, QStringLiteral("距離"), screen);
+    meters(Smaller, Larger, k.screenW);
+    meters(Nearer, Farther, k.screenD);
+    button(Recenter, QStringLiteral("正面を合わせる"));
+    if (k.quit) {   // 押し間違えると、HMD を外さないと戻せない
+        p.setPen(QPen(kSlow, 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(rect(Quit).adjusted(1, 1, -1, -1), 14, 14);
+        p.setPen(kSlow);
+        p.drawText(rect(Quit), Qt::AlignCenter, QStringLiteral("もう一度で終了"));
+    } else button(Quit, QStringLiteral("HMD を終了"));
 }

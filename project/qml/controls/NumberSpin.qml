@@ -51,7 +51,7 @@ Rectangle {
                 anchors.centerIn: parent
                 size: 13
                 paths: sb.paths
-                color: sb.enabled ? Theme.text2 : Theme.faint
+                color: sb.enabled ? Theme.text2 : Theme.dashed   // 上限・下限では、はっきり暗く
             }
         }
     }

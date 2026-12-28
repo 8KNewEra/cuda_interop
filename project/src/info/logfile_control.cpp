@@ -32,6 +32,8 @@ void logfile_control::load_inifile()
     g_AppSettings.sdr_expand_level = std::clamp(settings.value("Info/sdr_expand_level", g_AppSettings.sdr_expand_level).toInt(), 10, 100);
     g_AppSettings.screen_gamma10 = settings.value("Info/screen_gamma10", g_AppSettings.screen_gamma10).toInt();
     g_AppSettings.hmd_ray_down = std::clamp(settings.value("Info/hmd_ray_down", g_AppSettings.hmd_ray_down).toInt(), 0, 60);
+    g_AppSettings.hmd_screen_w10 = settings.value("Info/hmd_screen_w10", g_AppSettings.hmd_screen_w10).toInt();   // 範囲は HmdOutput が見る
+    g_AppSettings.hmd_screen_d10 = settings.value("Info/hmd_screen_d10", g_AppSettings.hmd_screen_d10).toInt();
     g_AppSettings.hmd_audio = settings.value("Info/hmd_audio", g_AppSettings.hmd_audio).toString();
     g_AppSettings.hmd_audio_name = settings.value("Info/hmd_audio_name", g_AppSettings.hmd_audio_name).toString();
     g_AppSettings.hdr_curve = settings.value("Info/hdr_curve", g_AppSettings.hdr_curve).toInt() == 1 ? 1 : 0;
@@ -219,6 +221,8 @@ void logfile_control::save_inifile(){
     settings.setValue("Info/sdr_expand_level", g_AppSettings.sdr_expand_level);
     settings.setValue("Info/screen_gamma10", g_AppSettings.screen_gamma10);
     settings.setValue("Info/hmd_ray_down", g_AppSettings.hmd_ray_down);
+    settings.setValue("Info/hmd_screen_w10", g_AppSettings.hmd_screen_w10);
+    settings.setValue("Info/hmd_screen_d10", g_AppSettings.hmd_screen_d10);
     settings.setValue("Info/hmd_audio", g_AppSettings.hmd_audio);
     settings.setValue("Info/hmd_audio_name", g_AppSettings.hmd_audio_name);
     settings.setValue("Info/hdr_curve", g_AppSettings.hdr_curve);

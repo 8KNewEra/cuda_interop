@@ -35,13 +35,11 @@ QVariantList AudioRoute::options() const
     return list;
 }
 
-// 選んでいなければ、PICO Connect の出力先を探す
+// 選んでいなければ Windows の既定。HMD の転送ソフトは、自分で既定を替えるか（PICO Connect の「ヘッドセット」）、
+//   既定から出る音を写す（「ヘッドセットと PC の両方」）ので、どちらでも既定のままで届く
 QString AudioRoute::hmdOutput() const
 {
-    if (!g_AppSettings.hmd_audio.isEmpty()) return g_AppSettings.hmd_audio;
-    for (const QAudioDevice& d : QMediaDevices::audioOutputs())
-        if (d.description().contains(QLatin1String("pico"), Qt::CaseInsensitive)) return idOf(d);
-    return kDefault;
+    return g_AppSettings.hmd_audio.isEmpty() ? kDefault : g_AppSettings.hmd_audio;
 }
 
 void AudioRoute::setHmdOutput(const QString& id)

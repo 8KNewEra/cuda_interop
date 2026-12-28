@@ -254,6 +254,7 @@ sequenceDiagram
 
 - 再生の音声は `audio_decode`（別スレッド。`audio_decode.h` の先頭に設計理由）。映像の位置（`play_pos_`、pts を秒にしたもの）に合わせる。
   出力先は `AudioRoute` が GUI スレッドで決める。変わったら `audio_decode` が出力だけを開き直し、映像の今の位置から鳴らす（ファイルは開き直さない）。Windows の既定の変更と、機器の抜き差しにも付いていく。
+  形式は、素材のレートの float → 機器のレートの float → Int16 の順に選ぶ。開いて 2 秒鳴らすと、渡した量と大きさを `[audio]` の 1 行でログに出す（正常なのに聞こえなければ、出力先の側の問題）。
   音を出すのは順方向の通常再生中だけ。
 - `decode_thread::get_decode_audio` はエンコードの入力（`Frame.audio_pcm`）を作るだけ（エンコード中だけ動く）。
 - 音声のデコーダは `open_audio_decoder`（3 経路共通）。開けなければ音声なしで続ける（ファイルを開く失敗にはしない）。

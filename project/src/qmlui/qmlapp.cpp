@@ -80,6 +80,9 @@ void connectHmd(HmdOutput& hmd, PlayerController& player, AudioRoute& audio)
     QObject::connect(&hmd, &HmdOutput::seek, &player, &PlayerController::seekBy);
     QObject::connect(&hmd, &HmdOutput::seekTo, &player, &PlayerController::seekTo);
     QObject::connect(&hmd, &HmdOutput::openNeighbor, &player, &PlayerController::openNeighbor);
+    QObject::connect(&hmd, &HmdOutput::setVolume, &player, &PlayerController::setVolume);
+    QObject::connect(&hmd, &HmdOutput::setVrProj, &player, &PlayerController::setVrProj);
+    QObject::connect(&hmd, &HmdOutput::setVrStereo, &player, &PlayerController::setVrStereo);
     QObject::connect(&hmd, &HmdOutput::nextAudio, &audio, &AudioRoute::nextHmdOutput);
     QObject::connect(&hmd, &HmdOutput::failed, &player, [&player](const QString& text) {
         emit player.alertRequested(QStringLiteral("warning"), QObject::tr("HMD に表示できません"), text);
@@ -90,6 +93,7 @@ void connectHmd(HmdOutput& hmd, PlayerController& player, AudioRoute& audio)
         if (!hmd.on() || (player.opening() && !player.fileOpen())) return;   // 開いている途中は、前の表示のまま
         HmdPlayer p;
         p.audio = audio.hmdOutputName();
+        p.volume = player.volume();
         if (player.fileOpen()) {
             const DecodeInfo& info = DecodeInfoManager::getInstance().getSettings();
             p.name = QFileInfo(QString::fromStdString(info.Path)).fileName();
@@ -102,12 +106,16 @@ void connectHmd(HmdOutput& hmd, PlayerController& player, AudioRoute& audio)
             p.last = player.rangeEnd();
             p.fps = info.fps;
             p.speed = player.speed();
+            p.vrProj = player.vrProj();
+            p.vrStereo = player.vrStereo();
+            p.vrView = player.vrProjected();
         }
         hmd.setPlayer(p);
     };
     QObject::connect(&hmd, &HmdOutput::changed, &hmd, show);
     QObject::connect(&audio, &AudioRoute::changed, &hmd, show);
-    for (auto signal : { &PlayerController::stateChanged, &PlayerController::frameChanged, &PlayerController::rangeChanged, &PlayerController::speedChanged })
+    for (auto signal : { &PlayerController::stateChanged, &PlayerController::frameChanged, &PlayerController::rangeChanged, &PlayerController::speedChanged,
+                         &PlayerController::volumeChanged, &PlayerController::vrChanged })
         QObject::connect(&player, signal, &hmd, show);
 }
 

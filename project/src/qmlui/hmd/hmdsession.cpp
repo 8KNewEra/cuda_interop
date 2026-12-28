@@ -58,7 +58,7 @@ bool HmdSession::open(const std::atomic<bool>& stop, std::string& error)
 {
     if (!xr_.load(error)) return false;
     logLine("ランタイム: %s", xr_.json.c_str());
-    if (!createInstance(stop, error) || !createDevice(error)) return false;
+    if (!createInstance(stop, error) || !createDevice(stop, error)) return false;
 
     XrGraphicsBindingD3D11KHR gfx{ XR_TYPE_GRAPHICS_BINDING_D3D11_KHR };
     gfx.device = dev_.Get();
@@ -132,19 +132,25 @@ bool HmdSession::createInstance(const std::atomic<bool>& stop, std::string& erro
 }
 
 // ランタイムが指定する GPU で D3D11 を用意する
-bool HmdSession::createDevice(std::string& error)
+bool HmdSession::createDevice(const std::atomic<bool>& stop, std::string& error)
 {
-    XrGraphicsRequirementsD3D11KHR need{ XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR };
-    if (!ok(xr_.GetD3D11GraphicsRequirementsKHR(instance_, system_, &need), "xrGetD3D11GraphicsRequirementsKHR", error)) return false;
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) { error = "DXGI を使えない"; return false; }
     DXGI_ADAPTER_DESC1 desc{};
-    for (UINT i = 0; factory->EnumAdapters1(i, adapter_.ReleaseAndGetAddressOf()) == S_OK; ++i) {
-        adapter_->GetDesc1(&desc);
-        if (desc.AdapterLuid.LowPart == need.adapterLuid.LowPart && desc.AdapterLuid.HighPart == need.adapterLuid.HighPart) break;
-        adapter_.Reset();
+    // HMD をつないだ直後は、GPU がまだ決まっていない（どの GPU とも合わない番号が返る）ことがあるので、30 秒まで聞き直す
+    for (int t = 0; t < 60 && !stop; ++t) {
+        if (t) Sleep(500);
+        XrGraphicsRequirementsD3D11KHR need{ XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR };
+        if (!ok(xr_.GetD3D11GraphicsRequirementsKHR(instance_, system_, &need), "xrGetD3D11GraphicsRequirementsKHR", error)) return false;
+        for (UINT i = 0; factory->EnumAdapters1(i, adapter_.ReleaseAndGetAddressOf()) == S_OK; ++i) {
+            adapter_->GetDesc1(&desc);
+            if (desc.AdapterLuid.LowPart == need.adapterLuid.LowPart && desc.AdapterLuid.HighPart == need.adapterLuid.HighPart) break;
+            adapter_.Reset();
+        }
+        if (adapter_) break;
+        if (t == 0) logLine("HMD の GPU が決まるのを待つ（30 秒まで）。返ってきた番号: %08lx:%08lx", (unsigned long)need.adapterLuid.HighPart, (unsigned long)need.adapterLuid.LowPart);
     }
-    if (!adapter_) { error = "HMD の GPU が見つからない"; return false; }
+    if (!adapter_) { error = "HMD の準備ができていません。HMD の中に SteamVR の部屋が見える状態にしてから、もう一度オンにしてください。"; return false; }
     logLine("GPU: %s", toUtf8(desc.Description).c_str());
     const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     const HRESULT hr = D3D11CreateDevice(adapter_.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, &dev_, nullptr, &ctx_);
@@ -172,7 +178,7 @@ bool HmdSession::createPictures(std::string& error)
 
     if (!createChain(picture_, DXGI_FORMAT_R16G16B16A16_FLOAT, eyeW_ * 2, eyeH_, error)) return false;
     if (std::find(formats.begin(), formats.end(), int64_t(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) == formats.end()) { error = "RGBA8 sRGB の絵に対応していない"; return false; }
-    if (!createChain(panel_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, HmdPanel::kW, HmdPanel::kH, error)) return false;
+    if (!createChain(panel_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, HmdPanel::kW, HmdPanel::kTall, error)) return false;
 
     // レーザーと点の絵は変わらないので、ここで 1 回だけ書く。点は白い丸に暗い縁、レーザーは左右の端がぼけた帯
     if (!createChain(pointer_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, kDot, kDot * 2, error)) return false;
@@ -417,9 +423,12 @@ bool HmdSession::submit(const Frame& f, ID3D11Texture2D* picture, std::string& e
     return true;
 }
 
-bool HmdSession::submitPanel(const void* rgba, int bytesPerLine, std::string& error)
+bool HmdSession::submitPanel(const void* rgba, int bytesPerLine, int height, std::string& error)
 {
-    return writeChain(panel_, error, [&](ID3D11Texture2D* t) { ctx_->UpdateSubresource(t, 0, nullptr, rgba, UINT(bytesPerLine), 0); });
+    return writeChain(panel_, error, [&](ID3D11Texture2D* t) {
+        const D3D11_BOX box = { 0, 0, 0, UINT(panel_.w), UINT(height), 1 };
+        ctx_->UpdateSubresource(t, 0, &box, rgba, UINT(bytesPerLine), 0);
+    });
 }
 
 // 手から当たった所までの細い板。長い辺がレーザーに沿い、面が目を向く
@@ -481,7 +490,7 @@ bool HmdSession::endFrame(const Frame& f, bool show, const Overlay& o, std::stri
         layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
     };
     if (o.show && f.draw) {
-        add(panel_, { { 0, 0 }, { panel_.w, panel_.h } }, o.pose, o.w, o.h);
+        add(panel_, { { 0, 0 }, { panel_.w, o.pixels } }, o.pose, o.w, o.h);
         if (o.ray) {
             const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
             float length = 0;

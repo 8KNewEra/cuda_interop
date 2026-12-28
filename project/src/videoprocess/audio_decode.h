@@ -65,6 +65,7 @@ private slots:
 private:
     bool openFile();
     void openSink();
+    void reportSink();
 
     // ★ 再生速度。libavfilter の atempo で音程を保ったまま伸縮する。
     //     abuffer -> atempo(xN) -> aformat(flt/stereo/実レート) -> abuffersink
@@ -138,7 +139,7 @@ private:
     AVChannelLayout  in_ch_{};
     AVChannelLayout  out_ch_{};
     int              stream_index_ = -1;
-    int              out_rate_ = 0;   // デバイスのレート（実レート）
+    int              out_rate_ = 0;   // 出力のレート（素材と同じ。機器が対応しなければ機器のレート）
     double           speed_    = 1.0; // いまグラフに入れてある再生速度
     AVRational       stream_tb_{0, 1};
 
@@ -153,6 +154,11 @@ private:
     QAudioSink* sink_ = nullptr;
     QIODevice*  dev_  = nullptr;
     quint64     route_serial_ = 0;     // 開いたときの AudioRoute::serial()
+    QString     sink_name_;            // ここから 5 つは reportSink（1 行のログ）
+    QElapsedTimer check_clock_;
+    float       check_peak_ = 0.0f;
+    qint64      check_bytes_ = 0;
+    bool        checked_ = true;
     bool        sink_float_ = false;
     int         frame_bytes_ = 4;      // ch * bps（ここで切らないと左右が入れ替わる）
     int         byte_per_sec_ = 0;

@@ -257,6 +257,7 @@ public:
     void setVrStereo(int v);
     void setVrEye(int v);
     bool vrOn() const      { return vrNow_.source.on(); }
+    bool vrProjected() const { return vrNow_.source.proj != VR_FLAT; }   // 展開している（立体だけの映像は false）
     bool vrTwoEyes() const { return vrNow_.source.stereo != VR_MONO; }
     QString vrProjFrom() const   { return vrNow_.projFrom; }
     QString vrStereoFrom() const { return vrNow_.stereoFrom; }
