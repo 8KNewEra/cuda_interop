@@ -29,6 +29,12 @@ public:
     bool visible() const { return state_ == XR_SESSION_STATE_VISIBLE || state_ == XR_SESSION_STATE_FOCUSED; }
     void requestExit();
 
+    struct SteamVr   // 動いている SteamVR のプロセス（0 = 動いていない）
+    {
+        DWORD server = 0, compositor = 0;
+        bool operator==(const SteamVr& o) const { return server == o.server && compositor == o.compositor; }
+    };
+
     struct Eye { XrPosef pose{}; XrFovf fov{}; };
     struct Frame
     {
@@ -77,8 +83,11 @@ private:
     struct Chain  { XrSwapchain chain = XR_NULL_HANDLE; std::vector<XrSwapchainImageD3D11KHR> images; int w = 0, h = 0; };
     bool ok(XrResult r, const char* what, std::string& error);
     std::string text(XrResult r) const;
+    bool connect(const std::atomic<bool>& stop, std::string& error);
+    bool makeInstance(std::string& error);
+    void dropInstance();
     bool createInstance(const std::atomic<bool>& stop, std::string& error);
-    bool createDevice(const std::atomic<bool>& stop, std::string& error);
+    bool createDevice(const std::atomic<bool>& stop, bool& restarted, std::string& error);   // restarted: 待つ間に SteamVR が起動し直した
     bool createSpace(std::string& error);
     bool createPictures(std::string& error);
     bool createActions(std::string& error);
@@ -91,6 +100,8 @@ private:
     XrRuntime  xr_;
     XrInstance instance_ = XR_NULL_HANDLE;
     XrSystemId system_ = XR_NULL_SYSTEM_ID;
+    bool    steam_ = false;     // ランタイムは SteamVR
+    SteamVr steamVr_;           // instance_ を作ったときの（待っている間は、最後に見た）SteamVR
     XrSession  session_ = XR_NULL_HANDLE;
     XrSpace    space_ = XR_NULL_HANDLE;   // 頭の位置の基準（部屋に固定）
     XrSessionState state_ = XR_SESSION_STATE_UNKNOWN;

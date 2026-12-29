@@ -2,6 +2,7 @@
 #include "src/qmlui/hmd/hmdpanel.h"
 
 #include <QDebug>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -37,6 +38,21 @@ const char* stateName(XrSessionState s)
     default:                            return "不明";
     }
 }
+// SteamVR のプロセス。vrcompositor は HMD がつながってから動く
+HmdSession::SteamVr findSteamVr()
+{
+    HmdSession::SteamVr s;
+    const HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (h == INVALID_HANDLE_VALUE) return s;
+    PROCESSENTRY32W e{};
+    e.dwSize = sizeof(e);
+    for (BOOL more = Process32FirstW(h, &e); more; more = Process32NextW(h, &e)) {
+        if      (!_wcsicmp(e.szExeFile, L"vrserver.exe"))     s.server = e.th32ProcessID;
+        else if (!_wcsicmp(e.szExeFile, L"vrcompositor.exe")) s.compositor = e.th32ProcessID;
+    }
+    CloseHandle(h);
+    return s;
+}
 template <size_t N> void copyText(char (&to)[N], const char* from) { snprintf(to, N, "%s", from); }
 } // namespace
 
@@ -58,7 +74,8 @@ bool HmdSession::open(const std::atomic<bool>& stop, std::string& error)
 {
     if (!xr_.load(error)) return false;
     logLine("ランタイム: %s", xr_.json.c_str());
-    if (!createInstance(stop, error) || !createDevice(stop, error)) return false;
+    steam_ = xr_.json.find("steamxr") != std::string::npos;
+    if (!connect(stop, error)) return false;
 
     XrGraphicsBindingD3D11KHR gfx{ XR_TYPE_GRAPHICS_BINDING_D3D11_KHR };
     gfx.device = dev_.Get();
@@ -84,7 +101,7 @@ bool HmdSession::createSpace(std::string& error)
     return ok(xr_.CreateReferenceSpace(session_, &rs, &space_), "xrCreateReferenceSpace", error);
 }
 
-bool HmdSession::createInstance(const std::atomic<bool>& stop, std::string& error)
+bool HmdSession::makeInstance(std::string& error)
 {
     uint32_t n = 0;
     if (!ok(xr_.EnumerateInstanceExtensionProperties(nullptr, 0, &n, nullptr), "拡張の一覧", error)) return false;
@@ -102,22 +119,80 @@ bool HmdSession::createInstance(const std::atomic<bool>& stop, std::string& erro
     ci.enabledExtensionCount = 1;
     ci.enabledExtensionNames = use;
     if (!ok(xr_.CreateInstance(&ci, &instance_), "xrCreateInstance", error)) return false;
-    if (!xr_.loadInstance(instance_, error)) return false;
+    return xr_.loadInstance(instance_, error);
+}
+
+void HmdSession::dropInstance()
+{
+    if (instance_ && xr_.DestroyInstance) xr_.DestroyInstance(instance_);
+    instance_ = XR_NULL_HANDLE;
+    system_ = XR_NULL_SYSTEM_ID;
+}
+
+// HMD が見つかり、GPU が決まるまで。途中で SteamVR が起動し直したら、始めからやり直す
+bool HmdSession::connect(const std::atomic<bool>& stop, std::string& error)
+{
+    for (;;) {
+        if (!createInstance(stop, error)) return false;
+        bool restarted = false;
+        if (createDevice(stop, restarted, error)) return true;
+        if (!restarted || stop) return false;
+        logLine("SteamVR が起動し直したので、つなぎ直す");
+        dropInstance();
+    }
+}
+
+bool HmdSession::createInstance(const std::atomic<bool>& stop, std::string& error)
+{
+    // HMD。つながるまで 3 分待つ
+    //   SteamVR は、インスタンスを作ると起動する。HMD の側（PICO Connect など）からの起動とぶつかると「ゲームはすでに実行されています」になり、
+    //   Steam ごと終了するまで直らない。そこで、こちらからは起動しない: SteamVR が HMD とつながって動き出すまで、インスタンスを作らずに待つ。
+    //   前の SteamVR のときに作ったインスタンスは「HMD がない」と答え続けるので、プロセスが変わったら捨てる
+    XrSystemGetInfo gi{ XR_TYPE_SYSTEM_GET_INFO };
+    gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    XrResult r = XR_ERROR_FORM_FACTOR_UNAVAILABLE;
+    const ULONGLONG start = GetTickCount64();
+    ULONGLONG since = 0;   // steamVr_ になった時刻（0 = 始めから動いていた）
+    bool waited = false;
+    if (steam_) steamVr_ = findSteamVr();
+    while (!stop) {
+        const ULONGLONG now = GetTickCount64();
+        if (steam_)
+            if (const SteamVr p = findSteamVr(); !(p == steamVr_)) {
+                dropInstance();
+                steamVr_ = p;
+                since = now;
+            }
+        // 動き出した直後は待つ。vrcompositor が見つからない環境でも、20 秒たてば試す
+        const bool ready = !steam_ || (steamVr_.server && now - since >= (steamVr_.compositor ? 3000u : 20000u));
+        if (ready) {
+            if (!instance_ && !makeInstance(error)) {
+                if (!waited) return false;   // 待たずに失敗したのは、設定などの問題
+                logLine("つなげないので、やり直す: %s", error.c_str());
+                error.clear();
+                dropInstance();
+                since = now;
+            } else {
+                r = xr_.GetSystem(instance_, &gi, &system_);
+                if (r == XR_ERROR_INSTANCE_LOST || r == XR_ERROR_RUNTIME_FAILURE) {   // SteamVR が終わりかけている
+                    dropInstance();
+                    since = now;
+                    r = XR_ERROR_FORM_FACTOR_UNAVAILABLE;
+                } else if (r != XR_ERROR_FORM_FACTOR_UNAVAILABLE) break;
+            }
+        }
+        if (now - start >= 180000) break;
+        if (!waited) logLine("HMD がつながるのを待つ（3 分まで%s）", !steam_ ? "" : steamVr_.server ? "。SteamVR は起動している" : "。SteamVR は起動していない");
+        waited = true;
+        for (int i = 0; i < 5 && !stop; ++i) Sleep(200);
+    }
+    if (stop) return false;
+    if (waited && XR_SUCCEEDED(r)) logLine("HMD がつながった（%.0f 秒）", (GetTickCount64() - start) / 1000.0);
+    if (r == XR_ERROR_FORM_FACTOR_UNAVAILABLE) { error = "HMD が見つかりません。HMD を PC につなぎ、SteamVR の部屋が見える状態にしてください。"; return false; }
+    if (!ok(r, "xrGetSystem", error)) return false;
     XrInstanceProperties ip{ XR_TYPE_INSTANCE_PROPERTIES };
     if (XR_SUCCEEDED(xr_.GetInstanceProperties(instance_, &ip)))
         logLine("名前: %s %u.%u.%u", ip.runtimeName, unsigned(XR_VERSION_MAJOR(ip.runtimeVersion)), unsigned(XR_VERSION_MINOR(ip.runtimeVersion)), unsigned(XR_VERSION_PATCH(ip.runtimeVersion)));
-
-    // HMD。つながるまで 3 分待つ
-    XrSystemGetInfo gi{ XR_TYPE_SYSTEM_GET_INFO };
-    gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
-    XrResult r = xr_.GetSystem(instance_, &gi, &system_);
-    for (int i = 0; r == XR_ERROR_FORM_FACTOR_UNAVAILABLE && i < 900 && !stop; ++i) {
-        if (i == 0) logLine("HMD がつながるのを待つ（3 分まで）");
-        Sleep(200);
-        if (i % 5 == 4) r = xr_.GetSystem(instance_, &gi, &system_);
-    }
-    if (r == XR_ERROR_FORM_FACTOR_UNAVAILABLE) { error = "HMD が見つかりません。HMD を PC につなぎ、SteamVR の部屋が見える状態にしてください。"; return false; }
-    if (!ok(r, "xrGetSystem", error)) return false;
     XrSystemProperties sp{ XR_TYPE_SYSTEM_PROPERTIES };
     if (XR_SUCCEEDED(xr_.GetSystemProperties(instance_, system_, &sp)))
         logLine("HMD: %s（絵の上限 %u×%u、レイヤー %u 枚）", sp.systemName, sp.graphicsProperties.maxSwapchainImageWidth, sp.graphicsProperties.maxSwapchainImageHeight,
@@ -132,7 +207,7 @@ bool HmdSession::createInstance(const std::atomic<bool>& stop, std::string& erro
 }
 
 // ランタイムが指定する GPU で D3D11 を用意する
-bool HmdSession::createDevice(const std::atomic<bool>& stop, std::string& error)
+bool HmdSession::createDevice(const std::atomic<bool>& stop, bool& restarted, std::string& error)
 {
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) { error = "DXGI を使えない"; return false; }
@@ -140,6 +215,7 @@ bool HmdSession::createDevice(const std::atomic<bool>& stop, std::string& error)
     // HMD をつないだ直後は、GPU がまだ決まっていない（どの GPU とも合わない番号が返る）ことがあるので、30 秒まで聞き直す
     for (int t = 0; t < 60 && !stop; ++t) {
         if (t) Sleep(500);
+        if (steam_ && !(findSteamVr() == steamVr_)) { restarted = true; return false; }
         XrGraphicsRequirementsD3D11KHR need{ XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR };
         if (!ok(xr_.GetD3D11GraphicsRequirementsKHR(instance_, system_, &need), "xrGetD3D11GraphicsRequirementsKHR", error)) return false;
         for (UINT i = 0; factory->EnumAdapters1(i, adapter_.ReleaseAndGetAddressOf()) == S_OK; ++i) {
@@ -338,11 +414,10 @@ void HmdSession::close()
     if (space_) xr_.DestroySpace(space_);
     if (session_) xr_.DestroySession(session_);
     if (actions_) xr_.DestroyActionSet(actions_);
-    if (instance_ && xr_.DestroyInstance) xr_.DestroyInstance(instance_);
+    dropInstance();
     space_ = XR_NULL_HANDLE;
     session_ = XR_NULL_HANDLE;
     actions_ = XR_NULL_HANDLE;
-    instance_ = XR_NULL_HANDLE;
     running_ = hasPicture_ = false;
 }
 
