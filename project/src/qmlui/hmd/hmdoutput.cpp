@@ -1,6 +1,7 @@
 #include "src/qmlui/hmd/hmdoutput.h"
 #include "src/qmlui/engine/videoengine.h"
 #include "src/qmlui/present/d3d11framesync.h"
+#include "src/qmlui/diag/gpumemlog.h"
 #include "src/main/apicheck.h"
 #include "src/qmlui/hmd/hmdcontrols.h"  // windows.h を読む。small などの名前がマクロになるので、engine のヘッダーより後に
 
@@ -152,6 +153,7 @@ void HmdOutput::setOn(bool on)
         return;
     }
     if (!engine_->setHmdOn(true)) { emit failed(tr("CUDA の準備に失敗しました。")); return; }
+    qInfo().noquote() << "[mem] HMD を始める:" << gpuMemoryText();
     on_ = true;
     stop_ = false;
     status_ = tr("HMD を待っています…");
@@ -220,6 +222,7 @@ void HmdOutput::finished(const QString& error)
 {
     if (thread_.joinable()) thread_.join();
     engine_->setHmdOn(false);
+    qInfo().noquote() << "[mem] HMD を終えた:" << gpuMemoryText();
     on_ = showing_ = false;
     status_.clear();
     emit changed();
@@ -284,6 +287,7 @@ void HmdOutput::loop(HmdSession& session)
     float   yaw = 0;
     XrVector3f center{};
     bool centered = false, stickUsed = false, shown = false;
+    bool black = false;                 // 今渡してあるのは真っ黒の絵
     int errors = 0;
     HmdControls controls;
     HmdPlayer player;
@@ -366,12 +370,16 @@ void HmdOutput::loop(HmdSession& session)
                 w.sync.d3dWaitWrote(wrote);
                 if (session.submit(f, w.tex.tex, err)) errors = 0;
                 else if (++errors >= 10) throw QString::fromStdString(err);
+                black = false;
                 copied = w.sync.endDraw();
                 if (serial != lastSerial) { lastSerial = serial; ++st.video; fresh = true; }
+            } else if (!black && (drawn == HmdDrawn::None || !session.hasPicture())) {   // 映すコマが無い（ファイルを閉じた・替えている）
+                black = session.submitBlack(f, err);
+                if (!black && ++errors >= 10) throw QString::fromStdString(err);
             }
         }
         const qint64 t0 = mono_now_ns();
-        if (session.endFrame(f, drawn != HmdDrawn::None, controls.overlay(), err)) { if (!f.draw) errors = 0; }
+        if (session.endFrame(f, black || drawn != HmdDrawn::None, controls.overlay(), err)) { if (!f.draw) errors = 0; }
         else if (++errors >= 10) throw QString::fromStdString(err);
 
         // 計測

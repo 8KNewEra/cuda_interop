@@ -3,6 +3,13 @@
 #include <QStringList>
 #include <cuda_runtime.h>
 #include <nvml.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include <cstring>
 
 namespace {
 // NVML は参照を数えるので、ここで 1 回 init して持ったままにする（info_thread の init / shutdown とは独立）
@@ -10,6 +17,22 @@ bool nvmlReady()
 {
     static const bool ok = nvmlInit_v2() == NVML_SUCCESS;
     return ok;
+}
+
+// このアプリが使っている分（CUDA と D3D11 の合計。Windows が数えたもの）。分からなければ負
+double ownBytes(int cudaDevice)
+{
+    cudaDeviceProp prop{};
+    LUID id{};
+    if (cudaGetDeviceProperties(&prop, cudaDevice) != cudaSuccess) { cudaGetLastError(); return -1; }
+    static_assert(sizeof(prop.luid) == sizeof(LUID), "LUID");
+    std::memcpy(&id, prop.luid, sizeof(id));
+    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter)))
+        || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return -1;
+    return double(info.CurrentUsage);
 }
 }
 
@@ -44,7 +67,9 @@ QString gpuMemoryText()
             parts << QString("GPU%1 ?").arg(d);
             continue;
         }
-        parts << QString("GPU%1 使用 %2 / %3 GB").arg(d).arg(usedB / 1e9, 0, 'f', 2).arg(totalB / 1e9, 0, 'f', 1);
+        const double own = ownBytes(d);
+        parts << QString("GPU%1 使用 %2 / %3 GB").arg(d).arg(usedB / 1e9, 0, 'f', 2).arg(totalB / 1e9, 0, 'f', 1)
+                     + (own >= 0 ? QString("（このアプリ %1）").arg(own / 1e9, 0, 'f', 2) : QString());
     }
     return parts.join("・");
 }

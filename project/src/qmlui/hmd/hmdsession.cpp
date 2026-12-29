@@ -501,6 +501,24 @@ bool HmdSession::submit(const Frame& f, ID3D11Texture2D* picture, std::string& e
     return true;
 }
 
+bool HmdSession::submitBlack(const Frame& f, std::string& error)
+{
+    HRESULT hr = S_OK;
+    const bool done = writeChain(picture_, error, [&](ID3D11Texture2D* t) {
+        const CD3D11_RENDER_TARGET_VIEW_DESC desc(D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R16G16B16A16_FLOAT);   // ランタイムの絵は、型の決まっていない形式のことがある
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> view;
+        hr = dev_->CreateRenderTargetView(t, &desc, &view);
+        const float black[4] = { 0, 0, 0, 1 };
+        if (SUCCEEDED(hr)) ctx_->ClearRenderTargetView(view.Get(), black);
+    });
+    if (!done) return false;
+    if (FAILED(hr)) { error = "黒い絵を作れない（" + std::to_string(hr) + "）"; return false; }
+    shown_[0] = f.eye[0];
+    shown_[1] = f.eye[1];
+    hasPicture_ = true;
+    return true;
+}
+
 bool HmdSession::submitPanel(const void* rgba, int bytesPerLine, int height, std::string& error)
 {
     return writeChain(panel_, error, [&](ID3D11Texture2D* t) {

@@ -52,6 +52,10 @@ public:
     bool beginFrame(Frame& f, std::string& error);
     // 描いた絵（両目を横に並べた eyeW × 2 × eyeH）をランタイムの絵へ写す
     bool submit(const Frame& f, ID3D11Texture2D* picture, std::string& error);
+    // 何も映さない間の、真っ黒の絵。レイヤーを 1 枚も渡さないコマがあると、次に渡したとき SteamVR が約 0.4 GB の GPU のメモリを取り、
+    //   SteamVR を終えるまで放さない（ファイルを替えるたびに増えた）。そこで、いつも同じレイヤーを渡し続ける
+    bool submitBlack(const Frame& f, std::string& error);
+    bool hasPicture() const { return hasPicture_; }
     // 操作パネルの板と、コントローラーから伸びるレーザー（映像の手前に、ランタイムが重ねる）
     struct Overlay
     {
