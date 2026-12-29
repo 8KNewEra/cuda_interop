@@ -145,6 +145,7 @@ void logfile_control::load_inifile()
     g_AppSettings.screenshot_vr_view = settings.value("Screenshot/screenshot_vr_view", g_AppSettings.screenshot_vr_view).toBool();
 
     encodeSettings.encode_path = settings.value("Encodesetting/encode_path", encodeSettings.encode_path).toString();
+    encodeSettings.name_mark = settings.value("Encodesetting/name_mark", encodeSettings.name_mark).toString();
     encodeSettings.container = settings.value("Encodesetting/container", encodeSettings.container).toString();
     encodeSettings.separate_files = settings.value("Encodesetting/separate_files", encodeSettings.separate_files).toBool();
     encodeSettings.audio_enable = settings.value("Encodesetting/audio_enable", encodeSettings.audio_enable).toBool();
@@ -322,6 +323,7 @@ void logfile_control::save_inifile(){
     settings.setValue("Screenshot/screenshot_vr_view", g_AppSettings.screenshot_vr_view);
 
     settings.setValue("Encodesetting/encode_path", encodeSettings.encode_path);
+    settings.setValue("Encodesetting/name_mark", encodeSettings.name_mark);
     settings.setValue("Encodesetting/container", encodeSettings.container);
     settings.setValue("Encodesetting/separate_files", encodeSettings.separate_files);
     settings.setValue("Encodesetting/audio_enable", encodeSettings.audio_enable);

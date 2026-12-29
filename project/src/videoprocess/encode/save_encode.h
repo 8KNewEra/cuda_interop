@@ -169,6 +169,7 @@ private:
     void initialized_ffmpeg_codec_context(int i);
     void set_color_tags(AVCodecContext* c) const;   // 色の印（行列・レンジ・原色・伝達特性）と、HDR の明るさの情報
     void copy_light_info(const AVCodecContext* c, AVCodecParameters* par) const;   // 明るさの情報を入れ物にも書く
+    void write_vr_info(AVFormatContext* f, AVCodecParameters* par) const;          // VR・立体の記載（encodeSettings.vr）
     int height_,width_;          // 書き出す大きさ（偶数に切り下げ済み）
     int texW_ = 0, texH_ = 0;    // 入力（全解像度の画像）の大きさ。width_ / height_ は偶数に切り下げた書き出す大きさ
 

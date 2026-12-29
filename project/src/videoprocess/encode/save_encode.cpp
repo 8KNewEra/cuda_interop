@@ -7,6 +7,8 @@
 extern "C" {
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/spherical.h>
+#include <libavutil/stereo3d.h>
 }
 
 // ==============================================================
@@ -243,6 +245,7 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
             if (!sd) throw_text(QStringLiteral("メモリ不足（向きの印）"));
             turnToMatrix(turn_, reinterpret_cast<int*>(sd->data));
         }
+        write_vr_info(ve[i]->fmt, ve[i]->stream->codecpar);
 
         //Stream作成
         cuda_check(cudaStreamCreateWithFlags(&ve[i]->st, cudaStreamNonBlocking), "CUDA ストリームの作成");
@@ -598,6 +601,64 @@ void save_encode::copy_light_info(const AVCodecContext* c, AVCodecParameters* pa
         if (AVPacketSideData* dst = av_packet_side_data_new(&par->coded_side_data, &par->nb_coded_side_data, k.to, src->size, 0))
             std::memcpy(dst->data, src->data, src->size);
     }
+}
+
+// VR・立体の記載。書けない形式（魚眼・EAC など）は書かず、名前の目印（vrNameMark）に任せる
+//   タイル分割は 1 本ずつが絵の一部なので書かない（ほかのプレーヤーが 1 枚を全体と思って開く）。
+//   向きを直す印のある素材も書かない（mkv は両方を書けず、向きのほうが消える）
+void save_encode::write_vr_info(AVFormatContext* f, AVCodecParameters* par) const
+{
+    const VrSource& v = encodeSettings.vr;
+    if (!v.on() || turn_ || encodeSettings.encode_tile > 1) return;
+    const QByteArray mux(f->oformat->name);
+    const bool mp4 = mux == "mp4", mov = mux == "mov";
+    // FFmpeg がファイルに書けるものだけを付ける
+    AVSphericalMapping m{};
+    bool sphere = false;
+    if (v.proj == VR_EQUIRECT) {
+        // 全周に対する、絵の外側の割合
+        const double l = (v.lonLeft / kVrPi + 1.0) * 0.5, w = v.lonSpan / (2.0 * kVrPi);
+        const double t = 0.5 - v.latTop / kVrPi,          h = v.latSpan / kVrPi;
+        auto fixed = [](double x) { return x < 1e-6 ? 0u : uint32_t(std::llround(std::min(x, 0.999) * 4294967296.0)); };   // 0.32 の固定小数
+        m.bound_left = fixed(l);  m.bound_right  = fixed(1.0 - l - w);
+        m.bound_top  = fixed(t);  m.bound_bottom = fixed(1.0 - t - h);
+        const bool full = !(m.bound_left | m.bound_right | m.bound_top | m.bound_bottom);
+        const bool half = std::fabs(l - 0.25) < 1e-4 && std::fabs(w - 0.5) < 1e-4 && !m.bound_top && !m.bound_bottom;
+        m.projection = full ? AV_SPHERICAL_EQUIRECTANGULAR : mov ? AV_SPHERICAL_HALF_EQUIRECTANGULAR : AV_SPHERICAL_EQUIRECTANGULAR_TILE;
+        sphere = full || half || !mov;   // mov は 360° と 180° だけ
+    } else if (v.proj == VR_CUBE && v.poleTurn && !mov) {   // 記載の並びは Google のものだけ（VrSource::poleTurn）
+        m.projection = AV_SPHERICAL_CUBEMAP;
+        m.padding = uint32_t(v.facePad);
+        sphere = true;
+    }
+    // mov には並びの記載が無い。mp4 は右目が先のものを書けない
+    const bool stereo = !mov && !(mp4 && v.stereo != VR_MONO && v.swapEyes) && (sphere || v.stereo != VR_MONO);
+
+    if (sphere) {
+        size_t size = 0;
+        AVSphericalMapping* d = av_spherical_alloc(&size);
+        if (d) *d = m;
+        if (!d || !av_packet_side_data_add(&par->coded_side_data, &par->nb_coded_side_data, AV_PKT_DATA_SPHERICAL, d, size, 0)) {
+            av_free(d);
+            throw_text(QStringLiteral("メモリ不足（VR の記載）"));
+        }
+    }
+    if (stereo) {
+        size_t size = 0;
+        AVStereo3D* d = av_stereo3d_alloc_size(&size);
+        if (d) {
+            d->type  = v.stereo == VR_SBS ? AV_STEREO3D_SIDEBYSIDE : v.stereo == VR_TB ? AV_STEREO3D_TOPBOTTOM : AV_STEREO3D_2D;
+            d->flags = v.stereo != VR_MONO && v.swapEyes ? AV_STEREO3D_FLAG_INVERT : 0;
+            d->view  = AV_STEREO3D_VIEW_UNSPEC;   // 既定（PACKED）だと mp4 に Apple の記載（vexu の eyes）も書かれ、読むときに並びが「不明」で上書きされる
+        }
+        if (!d || !av_packet_side_data_add(&par->coded_side_data, &par->nb_coded_side_data, AV_PKT_DATA_STEREO3D, d, size, 0)) {
+            av_free(d);
+            throw_text(QStringLiteral("メモリ不足（立体の記載）"));
+        }
+    }
+    if (mp4 && (sphere || stereo)) f->strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL;   // 付けないと mp4 には書かれない
+    qInfo() << "[save_encode] VR の記載: 投影" << (sphere ? av_spherical_projection_name(m.projection) : "なし")
+            << " 立体" << (stereo ? (v.stereo == VR_SBS ? "左右" : v.stereo == VR_TB ? "上下" : "1 枚") : "なし");
 }
 
 //コーデックコンテキスト初期化

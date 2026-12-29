@@ -490,6 +490,8 @@ private:
     VrChoice vrPick_;                     // 手で選んだもの（別のファイルを開くと自動に戻る）
     VrResult vrNow_;                      // 今映している形式
     void applyVr();                       // 形式を決め直して engine へ
+    QSize vrSize() const;                 // 向きを直した映像の大きさ
+    VrSource exportVr() const;            // 書き出しに付ける形式
     void pickVr(int& field, int value);
     int  fileTurn_ = 0;                   // 今のファイルに書かれた向き
     std::optional<int> turnWanted_;       // 同じファイルを開き直すとき: 今の向きのままにする

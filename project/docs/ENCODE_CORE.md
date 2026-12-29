@@ -235,6 +235,21 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
 - **向き（回転・反転）**: 絵は元の向きのまま書き、見えている向きを表示行列（`AV_PKT_DATA_DISPLAYMATRIX`。mp4 / mov / mkv とも書ける）で付ける。
   再生する側が回す（ほとんどのプレーヤーとこのアプリ。見ないソフトでは横倒しに見える）。絵を回さないのは、幅と高さが入れ替わると
   タイルの分け方と NVENC の幅の上限に影響するため。
+- **VR・立体の形式**: 絵は元の並びのまま。形式は、設定画面を開くときに `PlayerController::exportVr` が決める（今映している形式。
+  オフなら元のファイルの記載だけ）。次の 2 つで残す。
+  - 記載（`save_encode::write_vr_info`）: `AV_PKT_DATA_SPHERICAL` / `STEREO3D`。FFmpeg が書けるものだけ付ける。
+    タイル分割（1 本ずつが絵の一部）と、向きを直す印のある素材には付けない。
+
+    | | mp4 | mkv | mov |
+    |---|---|---|---|
+    | 360° / 180° | ○ | ○ | ○ |
+    | 正距円筒の一部・キューブマップ（記載のあったもの） | ○ | ○ | － |
+    | 左右・上下の立体 | ○（右目が先は －） | ○ | － |
+    | 魚眼・EAC・記載のないキューブマップ | － | － | － |
+
+  - 名前の目印（`vrNameMark`）: 保存名の末尾に `_360_TB` などを足す。足した名前を `vrFromName` で読み戻し、同じ形式になるものだけを使う。
+    名前だけで読めるなら足さない。足した分は `name_mark` に覚えておき、次に設定画面を開いたとき外して付け直す。
+    足した名前のファイルがもうあれば `(1)` を付ける。
 
 ## 5. 1 フレームの流れ（save_encode::encode_video）
 
@@ -340,7 +355,7 @@ flowchart LR
 
 | 項目 | キー |
 |---|---|
-| 保存先・コンテナ・別ファイル | `encode_path` / `container` / `separate_files` |
+| 保存先・自動で足した目印・コンテナ・別ファイル | `encode_path` / `name_mark` / `container` / `separate_files` |
 | コーデック・プロファイル（深さ）・ディザ | `codec` / `output_depth` / `dither` |
 | プリセット・チューニング・B フレーム・GOP | `preset` / `tune` / `b_frames` / `gop_size` |
 | レート制御・ビットレート | `rc_mode` / `pass_mode` / `target_bit_rate` / `max_bit_rate` / `cq` / `bitrate_basis` |

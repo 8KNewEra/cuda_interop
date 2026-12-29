@@ -44,4 +44,7 @@ struct VrResult
 };
 VrResult vrResolve(const VrInfo& file, const VrInfo& name, const VrChoice& pick, const QSize& size);
 
+// 書き出すファイルの名前（base）に足す目印（"_360_TB" など）。足さなくても want と読めるとき・名前では表せないときは空
+QString vrNameMark(const QString& base, const VrSource& want, const QSize& size);
+
 #endif // VRSOURCE_H

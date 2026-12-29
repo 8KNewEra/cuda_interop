@@ -544,13 +544,14 @@ figure.shot figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; 
   <tr><td>360° / 180°</td><td><code>trip_360.mp4</code>、<code>live_VR180.mp4</code></td></tr>
   <tr><td>魚眼</td><td><code>_fisheye190</code>、<code>_MKX200</code>、<code>_VRCA220</code>、<code>_RF52</code></td></tr>
   <tr><td>キューブマップ / EAC</td><td><code>_cubemap</code>、<code>_360_eac</code></td></tr>
-  <tr><td>立体</td><td>左右は <code>_LR</code>・<code>_SBS</code>、上下は <code>_TB</code>・<code>_OU</code>（例 <code>live_180_LR.mp4</code>）。横を半分に縮めた左右は <code>_HSBS</code></td></tr>
+  <tr><td>立体</td><td>左右は <code>_LR</code>・<code>_SBS</code>、上下は <code>_TB</code>・<code>_OU</code>（例 <code>live_180_LR.mp4</code>）。横を半分に縮めた左右は <code>_HSBS</code>。立体でないものは <code>_mono</code>（例 <code>live_180_mono.mp4</code>）</td></tr>
 </table>
 <ul>
   <li>YouTube から保存した 360° の動画は EAC のことが多く、記載を読めないため自動では判定できません。「その他」から選んでください。</li>
   <li>魚眼は、レンズごとの細かい曲がりまでは直しません。</li>
   <li>空間ビデオ（MV-HEVC。iPhone など）は、片目の映像だけを再生します。</li>
-  <li>ヒストグラム・波形・画像処理・動画の書き出しは、展開する前の元の映像が対象です。書き出した動画に VR の記載は付かないので、上の目印を名前に付けてください。</li>
+  <li>ヒストグラム・波形・画像処理・動画の書き出しは、展開する前の元の映像が対象です。</li>
+  <li>書き出しの設定を開くと、保存名の末尾に上の目印が付きます。360°・180°・立体は、動画の中にも形式を記載します（タイル分割を除く。MOV は立体を記載できません）。</li>
 </ul>
 <h3>HMD に表示する</h3>
 <p>SteamVR で使える HMD（PICO 4 Ultra など）に映像を表示します。VR の映像は頭の向きに合わせて見回せ、立体は左右の目に分かれます。普通の映像は、正面のスクリーンに表示します。</p>

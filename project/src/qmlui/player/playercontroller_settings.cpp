@@ -81,11 +81,26 @@ QVariantList PlayerController::waveTicks() const
 }
 
 // ---- VR・立体（IMG_PROCESS_CORE.md 8.2）----
+QSize PlayerController::vrSize() const
+{
+    QSize size(VideoInfo.width * VideoInfo.width_scale, VideoInfo.height * VideoInfo.height_scale);
+    if (engine_->turn() & kTurnSwap) size.transpose();
+    return size;
+}
+
+VrSource PlayerController::exportVr() const
+{
+    // オフは「展開せずに見る」だけのことがあるので、元のファイルに記載があれば残す
+    VrSource s = vrPick_.proj == VR_PICK_OFF && vrPick_.stereo == VR_STEREO_AUTO
+                     ? vrResolve(vrFile_, VrInfo(), VrChoice(), vrSize()).source : vrNow_.source;
+    s.eye = 0;   // 見ている目は素材の形式ではない
+    return s;
+}
+
 void PlayerController::applyVr()
 {
     if (!engine_) return;
-    QSize size(VideoInfo.width * VideoInfo.width_scale, VideoInfo.height * VideoInfo.height_scale);
-    if (engine_->turn() & kTurnSwap) size.transpose();
+    const QSize size = vrSize();
     // 連番の番号は目印にしない
     const VrInfo name = openSeq_.valid() ? VrInfo() : vrFromName(QFileInfo(g_AppSettings.decode_path).completeBaseName(), size);
     vrNow_ = vrResolve(vrFile_, name, vrPick_, size);

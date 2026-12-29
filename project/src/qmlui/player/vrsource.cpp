@@ -84,6 +84,7 @@ VrInfo vrFromName(const QString& base, const QSize& size)
     else if (sure && any({"rl"}))                                                                         { r.stereo = VR_SBS; r.swapEyes = true; }
     else if (any({"htab", "ftab", "hou", "fou"}) || (sure && any({"tb", "ou", "tab", "3dv"})))              r.stereo = VR_TB;
     else if (sure && any({"bt"}))                                                                         { r.stereo = VR_TB; r.swapEyes = true; }
+    else if (sure && any({"mono"}))                                                                         r.stereo = VR_MONO;
     if (any({"hsbs", "halfsbs", "htab", "hou"}))                       r.packed = 1;
     else if (any({"fsbs", "fullsbs", "ftab", "fou", "lrf", "sbsf"}))   r.packed = 0;
     if (fish) return r;
@@ -265,4 +266,41 @@ VrResult vrResolve(const VrInfo& file, const VrInfo& name, const VrChoice& pick,
     if (file.multiview) info << QStringLiteral("MV-HEVC (base view)");
     r.text = info.join(QStringLiteral(" · "));
     return r;
+}
+
+// 名前だけから読める形式が want と同じか。面の向き・余白は名前に書けないので見ない
+static bool nameTells(const QString& base, const VrSource& want, const QSize& size)
+{
+    const VrSource s = vrResolve(VrInfo(), vrFromName(base, size), VrChoice(), size).source;
+    auto near1 = [](float a, float b) { return std::fabs(a - b) < 0.01f; };   // 約 0.5°
+    return s.proj == want.proj && s.stereo == want.stereo
+        && (s.stereo == VR_MONO || (s.swapEyes == want.swapEyes && s.packed == want.packed))
+        && near1(s.lonLeft, want.lonLeft) && near1(s.lonSpan, want.lonSpan)
+        && near1(s.latTop, want.latTop) && near1(s.latSpan, want.latSpan);
+}
+
+QString vrNameMark(const QString& base, const VrSource& want, const QSize& size)
+{
+    if (!want.on() || nameTells(base, want, size)) return QString();
+    QStringList projs;
+    switch (want.proj) {
+    case VR_EQUIRECT:
+        if (want.fullTurn()) projs << QStringLiteral("_360") << QStringLiteral("_VR360");   // 後のほうは、縦横比が普通と違うとき
+        else                 projs << QStringLiteral("_180") << QStringLiteral("_VR180");
+        break;
+    case VR_FISHEYE: projs << QStringLiteral("_fisheye%1").arg(qRound(want.lonSpan * 180.0 / kVrPi)); break;
+    case VR_CUBE:    projs << QStringLiteral("_cubemap") << QStringLiteral("_VR_cubemap"); break;   // 後のほうは、短い目印（_RL など）を効かせるとき
+    case VR_EAC:     projs << QStringLiteral("_360_EAC"); break;
+    default:         projs << QString() << QStringLiteral("_3D"); break;
+    }
+    QStringList stereos;
+    if (want.stereo == VR_MONO)     stereos << QString() << QStringLiteral("_mono");   // 縦横比から立体と読まれるとき
+    else if (want.stereo == VR_SBS) stereos << (want.swapEyes ? QStringLiteral("_RL") : QStringLiteral("_LR"))
+                                            << (want.packed ? QStringLiteral("_HSBS") : QStringLiteral("_FSBS"));
+    else                            stereos << (want.swapEyes ? QStringLiteral("_BT") : QStringLiteral("_TB"))
+                                            << (want.packed ? QStringLiteral("_HTAB") : QStringLiteral("_FTAB"));
+    for (const QString& p : projs)
+        for (const QString& s : stereos)
+            if (nameTells(base + p + s, want, size)) return p + s;
+    return QString();
 }

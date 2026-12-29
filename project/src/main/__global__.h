@@ -12,6 +12,7 @@
 #include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
 #include "src/videoprocess/common/source_color.h"   // SourceTag / SourceColor（素材の色）
 #include "cuda_kernels/dovi_color.h"    // DoviParams（Dolby Vision のコマごとの補正）
+#include "cuda_kernels/vr_view.h"       // VrSource（書き出しに付ける VR の形式）
 #include <algorithm>
 #include <atomic>
 #include <memory>
@@ -237,6 +238,7 @@ struct AppSettings
 struct EncodeSettings {
     // Encode setting
     QString encode_path = QCoreApplication::applicationDirPath()+"/output.mp4";
+    QString name_mark;   // encode_path の名前の末尾に自動で足した VR の目印（"_360" など。次に設定を開いたとき外す）
 
     // ★ 出力コンテナ。muxer は encode_path の拡張子から決まるので、
     //   ここはその拡張子をどれに揃えるかの指定。
@@ -296,6 +298,8 @@ struct EncodeSettings {
     bool    xfer_delta = true;
     // 待ち行列を短くして始める（VRAM が足りないとき。始めるたびに EncodeController::start が決める。保存しない）
     bool    compact_ring = false;
+    // 素材の VR・立体の形式（設定画面を開くときに PlayerController が渡す。保存しない）。ファイルの記載になる
+    VrSource vr;
 };
 
 // HDR のまま（BT.2020 の PQ / HLG）書き出すか。H.264 は 8bit だけなので使えない（設定画面が HEVC に替える）

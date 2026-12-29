@@ -1,5 +1,6 @@
 #include "src/qmlui/settings/encodecontroller.h"
 #include "src/qmlui/settings/decodesettings.h"   // 転送の圧縮の選択肢（共用）
+#include "src/qmlui/player/vrsource.h"   // vrNameMark
 #include "src/qmlui/diag/gpumemlog.h"        // 始める前の VRAM の空き
 #include "cuda_kernels/hdr_color.h"   // HdrTrc
 #include <map>
@@ -697,6 +698,23 @@ QString EncodeController::fileCheck(const QString& filePath)
     while (QFile::exists(newPath))
         newPath = qDir.filePath(QString("%1(%2).%3").arg(baseNameOnly).arg(counter++).arg(ext));
     return newPath;
+}
+
+void EncodeController::setSourceVr(const VrSource& vr, const QSize& size)
+{
+    EncodeSettings& s = es();
+    s.vr = vr;
+    const QFileInfo fi(s.encode_path);
+    QString base = fi.completeBaseName();
+    if (!s.name_mark.isEmpty() && base.endsWith(s.name_mark)) base.chop(s.name_mark.size());
+    s.name_mark.clear();
+    const QString mark = vrNameMark(base, vr, size);
+    QString path = QDir(fi.absolutePath()).filePath(base + mark + "." + (fi.suffix().isEmpty() ? s.container : fi.suffix()));
+    if (!mark.isEmpty()) {   // 自動で付けた名前で、前からあるファイルを上書きしない
+        path = fileCheck(path);
+        s.name_mark = QFileInfo(path).completeBaseName().mid(base.size());
+    }
+    if (path != fi.absoluteFilePath()) s.encode_path = path;
 }
 
 // ==============================================================

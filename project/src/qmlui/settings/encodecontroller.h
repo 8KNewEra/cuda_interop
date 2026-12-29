@@ -136,6 +136,8 @@ public:
     void setSourceHdr(int trc) { src_hdr_trc_ = trc; }
     // 元の Log に戻せる素材（LUT を使わない Log）なら、Log の名前。違えば空
     void setSourceLog(const QString& name) { src_log_ = name; }
+    // 素材の VR・立体の形式と、向きを直した大きさ。記載の元になり、保存名の末尾に目印を足す（前に足したものは外す）
+    void setSourceVr(const VrSource& vr, const QSize& size);
     void setProgress(int value);
     // 最後まで終わった
     void encodeEnded(const QString& elapsed, int framesWritten);   // framesWritten: 実際に書いたコマ数
