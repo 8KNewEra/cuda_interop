@@ -1,4 +1,5 @@
 #include "src/videoprocess/common/thumbnail.h"
+#include "src/videoprocess/common/stream_info.h"
 #include "cuda_kernels/tile_layout.h"
 
 #include <QTransform>
@@ -94,7 +95,7 @@ QImage videoThumbnail(const QString& path, QSize box, const std::atomic<bool>& s
     raw->interrupt_callback = { interrupted, const_cast<std::atomic<bool>*>(&stop) };
     if (avformat_open_input(&raw, path.toUtf8().constData(), nullptr, nullptr) < 0) return {};   // 失敗なら raw も解放される
     const std::unique_ptr<AVFormatContext, CloseFormat> fmt(raw);
-    if (avformat_find_stream_info(fmt.get(), nullptr) < 0) return {};
+    if (readStreamInfo(fmt.get()) < 0) return {};
 
     std::vector<AVStream*> tiles;
     for (unsigned i = 0; i < fmt->nb_streams; ++i) {

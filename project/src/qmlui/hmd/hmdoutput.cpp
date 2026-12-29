@@ -166,6 +166,7 @@ void HmdOutput::setFiles(const HmdFiles& f)
 
 void HmdOutput::act(const HmdPanel::Action& a, quint64 listSerial)
 {
+    if (a.item >= HmdPanel::Vr0 && a.item <= HmdPanel::VrLast) { emit setVrProj(a.item - HmdPanel::Vr0); return; }
     switch (a.item) {
     case HmdPanel::Play:    emit playPause(); break;
     case HmdPanel::Back:    emit seek(-kSeekSeconds); break;
@@ -176,7 +177,6 @@ void HmdOutput::act(const HmdPanel::Action& a, quint64 listSerial)
     case HmdPanel::Seek:    emit seekTo(a.value); break;
     case HmdPanel::Volume:  emit setVolume(a.value); break;
     case HmdPanel::Slower: case HmdPanel::Normal: case HmdPanel::Faster: emit setSpeed(a.speed); break;
-    case HmdPanel::Vr0: case HmdPanel::Vr1: case HmdPanel::Vr2: case HmdPanel::Vr3: emit setVrProj(a.item - HmdPanel::Vr0); break;
     case HmdPanel::Stereo0: case HmdPanel::Stereo1: case HmdPanel::Stereo2: case HmdPanel::Stereo3: emit setVrStereo(a.item - HmdPanel::Stereo0); break;
     case HmdPanel::Smaller: screenW_ = std::max(screenW_ / 1.1f, kScreenMin); break;
     case HmdPanel::Larger:  screenW_ = std::min(screenW_ * 1.1f, kScreenMax); break;
@@ -267,6 +267,7 @@ void HmdOutput::loop(HmdSession& session)
     int filesRev = 0;
     Rate rate;
     SteadyPeriod steady;
+    HmdTick tick;
     double drawMs = 0;                  // 両目の描画の GPU の時間（平均）
     qint64 allFrames = 0, allLate = 0, allFresh = 0;
 
@@ -274,11 +275,12 @@ void HmdOutput::loop(HmdSession& session)
         const qint64 now = mono_now_ns();
         if (stop_ && !exitBy) { session.requestExit(); exitBy = now + 2'000'000'000; }
         if (exitBy && now > exitBy) break;   // ランタイムが返事をしない
-        if (!session.running()) { Sleep(10); lastTime = 0; continue; }
+        if (!session.running()) { Sleep(10); lastTime = 0; tick.reset(); continue; }
 
         HmdSession::Frame f;
         if (!session.beginFrame(f, err)) throw QString::fromStdString(err);
         f.period = steady.add(f.period);
+        const qint64 tickNs = tick.add(f.time, f.period, mono_now_ns());
         if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
         const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
         const bool recenter = f.draw && session.visible() && (!centered || session.recenterPressed());
@@ -323,6 +325,7 @@ void HmdOutput::loop(HmdSession& session)
             d.screenDist = screenDist_;
             d.screenW = screenW_;
             d.periodNs = f.period;
+            d.tickNs = tickNs;
             d.drawNs = qint64(drawMs * 1e6);
             d.frames = allFrames;
             d.late = allLate;

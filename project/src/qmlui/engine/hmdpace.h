@@ -40,6 +40,7 @@ public:
         if (!useful) return set(false, "モニターの拍で足りる", in);
         if (in.workNs <= 0 || in.drawNs <= 0) return on_;   // 測れるまで待つ
         const double load = (in.workNs + in.drawNs) / in.hmdNs;
+        if (!on_) watchIdle(in);
         if (!on_) return in.nowNs >= notBefore_ && load < kEnter ? set(true, "収まる", in) : false;
         if (paused_) { paused_ = false; startCheck(in, true); }   // 止まっていた間の分は数えない
         if (load > kLeave) return giveUp("1 周期に収まらない", in);
@@ -48,7 +49,7 @@ public:
             const double  sec = double(in.nowNs - since_) / 1e9, got = double(in.fresh - fresh0_) / sec;
             const bool settled = !settling_;
             startCheck(in, false);
-            if (settled && f > 0 && double(l) > kLate * double(f + l)) return giveUp("HMD の描画が間に合わない", in);
+            if (settled && f > 0 && double(l) > (kLate + idleLate_) * double(f + l)) return giveUp("HMD の描画が間に合わない", in);
             // モニターの拍で作るより少なければ意味がない。ループや場面の切れ目でも一度は減るので、続いたときだけ
             const bool fewer = settled && in.monitorNs > in.hmdNs && got < 0.95 * std::min(in.fps, 1e9 / in.monitorNs);
             fewer_ = fewer ? fewer_ + 1 : 0;
@@ -60,9 +61,19 @@ public:
 private:
     // 残りは、ランタイムの合成と揺れの分
     static constexpr double  kEnter = 0.95, kLeave = 1.30;   // （仕事 ＋ HMD の描画）÷ HMD の 1 周期
-    static constexpr double  kLate = 0.10;                   // 間に合わないコマがこの割合を超えたらやめる
+    static constexpr double  kLate = 0.10;                   // 間に合わないコマが、もともとの割合よりこれだけ増えたらやめる
     static constexpr int64_t kCheck = 3'000'000'000, kHoldMin = 30'000'000'000, kHoldMax = 480'000'000'000;
 
+    // モニターの拍の間の、間に合わないコマの割合。ほかのソフトの負荷などでもともと遅れていれば、こちらのせいにしない
+    void watchIdle(const In& in)
+    {
+        if (in.nowNs < idleAt_) return;
+        const int64_t f = in.frames - idleFrames_, l = in.late - idleLateN_;
+        if (idleAt_ && f > 0 && l >= 0 && in.nowNs - idleAt_ < kCheck) idleLate_ = std::min(0.15, double(l) / double(f + l));
+        idleAt_ = in.nowNs + kCheck;
+        idleFrames_ = in.frames;
+        idleLateN_ = in.late;
+    }
     void startCheck(const In& in, bool settling)
     {
         settling_ = settling;   // 切り替えた直後の 3 秒は数えない
@@ -87,6 +98,8 @@ private:
 
     bool    on_ = false, settling_ = false, paused_ = false;
     int     fewer_ = 0;
+    double  idleLate_ = 0;
+    int64_t idleAt_ = 0, idleFrames_ = 0, idleLateN_ = 0;
     const char* why_ = "";
     double  fps_ = 0;
     int64_t notBefore_ = 0, hold_ = kHoldMin, checkAt_ = 0, since_ = 0, frames0_ = 0, late0_ = 0, fresh0_ = 0;

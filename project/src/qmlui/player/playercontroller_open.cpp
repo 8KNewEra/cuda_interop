@@ -5,6 +5,7 @@
 #include "src/main/renderdebug.h"
 #include "src/main/fps_thread.h"
 #include "src/videoprocess/decode_thread.h"
+#include "src/videoprocess/common/stream_info.h"
 #include "src/videoprocess/cpu/cpudecode.h"
 #include "src/videoprocess/cpu/pixfmt_layout.h"
 #include "src/videoprocess/nvgpu/nvgpudecode.h"
@@ -461,7 +462,7 @@ PlayerController::SourceProbe PlayerController::probeSource(const QString& filen
         r.why = tr("動画ファイルとして読み込めません。");
         return r;
     }
-    if (avformat_find_stream_info(fmt, nullptr) < 0) {
+    if (readStreamInfo(fmt) < 0) {
         avformat_close_input(&fmt);
         r.why = tr("動画ファイルとして読み込めません。");
         return r;

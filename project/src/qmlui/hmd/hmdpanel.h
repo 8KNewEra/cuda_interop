@@ -24,7 +24,7 @@ struct HmdPlayer
     double  fps = 0;                       // 素材の fps
     double  speed = 1;
     int     volume = 0;                    // 0..100
-    int     vrProj = 0, vrStereo = 0;      // 選んだもの（PlayerController と同じ値。vrProj の 4 以上は「その他」）
+    int     vrProj = 0, vrStereo = 0;      // 選んだもの（PlayerController と同じ値）
     bool    vrView = false;                // 展開して見ている（スクリーンに映していない）
 
     bool operator==(const HmdPlayer& o) const
@@ -58,13 +58,13 @@ struct HmdFiles
 class HmdPanel
 {
 public:
-    static constexpr int kW = 1200, kH = 370, kTall = 640;   // kTall = 設定を開いたときの高さ（下に伸びる）
+    static constexpr int kW = 1200, kH = 370, kTall = 640, kTallest = 726;   // ファイル一覧と、設定を開いたときの高さ（下に伸びる）
     static constexpr float kScreenMin = 1.0f, kScreenMax = 10.0f;   // スクリーンの幅（m）
     static constexpr float kDistMin = 1.5f, kDistMax = 8.0f;        //   距離（m）。パネル（1.3 m）より遠く
     static constexpr int kThumbW = 260, kThumbH = 146;              // 一覧の絵
     enum Item {
         None, Prev, Back, Play, Forward, Next, Audio, Setting, Files, Slower, Normal, Faster, Seek,   // Normal = 1 倍に戻す
-        Volume, Vr0, Vr1, Vr2, Vr3, Stereo0, Stereo1, Stereo2, Stereo3, Smaller, Larger, Nearer, Farther, Recenter, Quit,   // 設定の中
+        Volume, Vr0, VrLast = Vr0 + 9, Stereo0, Stereo1, Stereo2, Stereo3, Smaller, Larger, Nearer, Farther, Recenter, Quit,   // 設定の中
         Return, Tab0, Tab1, Tab2, PageBack, PageNext, File0, FileLast = File0 + HmdFiles::kPerPage - 1   // ファイル一覧の中
     };
     struct Action { Item item = None; int value = 0; double speed = 1; };   // value: Seek の行き先のコマ、Volume の音量、File0 の何番目か。speed: Slower / Normal / Faster の行き先
@@ -74,7 +74,7 @@ public:
     void setRate(int hmd, bool hmdSlow, int video, bool videoSlow);
 
     void setScreen(float width, float dist) { screenW_ = int(width * 10 + 0.5f); screenD_ = int(dist * 10 + 0.5f); }   // スクリーンの幅と距離（m）
-    int  height() const { return setting_ || files_ ? kTall : kH; }
+    int  height() const { return files_ ? kTall : setting_ ? kTallest : kH; }
     bool setting() const { return setting_; }
     bool files() const { return files_; }         // ファイル一覧を出している
     void setFiles(const HmdFiles& f) { list_ = f; ++listRev_; }

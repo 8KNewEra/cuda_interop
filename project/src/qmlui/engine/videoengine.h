@@ -260,6 +260,7 @@ public:
     quint64 frontSerial() const { return front_.valid ? front_.shown.serial : 0; }   // 表にあるコマ（診断。PresentTrace）
     // 次の upload / rerender で描くコマを出してよい時刻（mono_now_ns。0 = すぐ）。1 回の描画で使い捨て
     void   setNextRelease(qint64 releaseAtNs) { nextReleaseNs_ = releaseAtNs; }
+    void   setNextDue(qint64 dueNs) { nextDueNs_ = dueNs; }   // 同じコマの理想の時刻（vblank に合わせる前。HMD が出すコマを選ぶ。0 = すぐ）
     // upload にかかる CPU の時間の移動平均（ms。表示のペースが「今から間に合う vblank」を見積もる）
     double uploadCpuMs() const { return uploadCpuEmaMs_; }
     // upload の始めからそのコマの GPU の処理の終わりまで（ms。直近 32 枚の最大。-1 = 未測定）。CSV の ready_lat_ms
@@ -699,6 +700,7 @@ private:
     Slot   back_;                                  // 裏（書く組。tex.valid() でなければ無し）
     qint64 nextReleaseNs_ = 0;         // 次に描くコマの出してよい時刻（setNextRelease）
     quint64 nextReleaseGen_ = 0;       // 同・sync の回数（setNextReleaseGen）
+    qint64 nextDueNs_ = 0;             // 同・理想の時刻（setNextDue）
     // 輪の操作（videoengine_ring.cpp。GUI スレッド。syncFront だけは描画の sync）
     Slot   takeBack();                             // 裏の組を外して返す（裏は空になる）
     void   putBack(const Slot& s, quint64 freeAfter);   // 組を裏にする（freeAfter: 書く前に待つ描画の値。0 = 待たない）

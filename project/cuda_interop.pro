@@ -195,10 +195,12 @@ HEADERS += \
     $$PWD/src/qmlui/hmd/hmdcontrols.h \
     $$PWD/src/qmlui/hmd/hmdpanel.h \
     $$PWD/src/qmlui/hmd/hmdlibrary.h \
+    $$PWD/src/videoprocess/common/stream_info.h \
     $$PWD/src/videoprocess/common/thumbnail.h \
     $$PWD/src/qmlui/hmd/hmdsession.h \
     $$PWD/src/qmlui/hmd/xrruntime.h \
     $$PWD/src/qmlui/engine/hmdfeed.h \
+    $$PWD/src/qmlui/engine/hmdcadence.h \
     $$PWD/src/qmlui/engine/hmdpace.h \
     $$PWD/src/qmlui/present/dxgiswapchain.h \
     $$PWD/src/qmlui/present/hdrdisplay.h \

@@ -28,6 +28,7 @@ bool HmdSmall::create(int width, int height)
     if (!CUDA_OK(cudaCreateTextureObject(&tex, &rd, &td, nullptr)))   { tex = 0;  release(); return false; }
     if (!CUDA_OK(cudaEventCreateWithFlags(&wrote, cudaEventDisableTiming))) { wrote = nullptr; release(); return false; }
     if (!CUDA_OK(cudaEventCreateWithFlags(&read, cudaEventDisableTiming)))  { read = nullptr;  release(); return false; }
+    if (!CUDA_OK(cudaMalloc(&peaks, 2 * sizeof(float))))                    { peaks = nullptr; release(); return false; }
     w = width;
     h = height;
     return true;
@@ -38,6 +39,7 @@ void HmdSmall::release()
     if (tex)   CUDA_OK(cudaDestroyTextureObject(tex));
     if (surf)  CUDA_OK(cudaDestroySurfaceObject(surf));
     if (array) CUDA_OK(cudaFreeArray(array));
+    if (peaks) CUDA_OK(cudaFree(peaks));
     for (cudaEvent_t e : { wrote, read }) if (e) cudaEventDestroy(e);
     *this = HmdSmall{};
 }
@@ -71,7 +73,7 @@ bool VideoEngine::setHmdOn(bool on)
         for (cudaEvent_t* e : { &hmd_.wrote, &hmd_.read }) if (*e) { cudaEventDestroy(*e); *e = nullptr; }
         // HMD のスレッドはもう終わっている。画面の表示が読み終えてから放す
         hmd_.dropSmalls();
-        hmd_.smallFailed = false;
+        hmd_.smallFailed = hmd_.copyFailed = false;
         hmd_.floorK = 1;
         CUDA_OK(cudaStreamSynchronize(interop_stream));
         for (auto& set : hmd_.pool) for (HmdSmall& sm : set) sm.release();
@@ -147,6 +149,7 @@ void VideoEngine::hmdPublish()
     f.rgba16 = rgba16_;
     f.hdr = hdr_;
     f.serial = hmd_.frame.serial + 1;
+    f.dueNs = std::exchange(hmd_.nextDueNs, 0);
     hmd_.frame = f;
     hmdShrink();
     if (!CUDA_OK(cudaEventRecord(hmd_.wrote, interop_stream))) return;   // 書き終わりが分からないコマは見せない
@@ -155,7 +158,7 @@ void VideoEngine::hmdPublish()
     hmdEndWrite();
 }
 
-// 縮めた画像 3 枚分のメモリがあるか。Windows では足りなくても確保でき、PC のメモリに追い出されてとても遅くなるので、先に見る
+// 縮めた画像 1 組分のメモリがあるか。Windows では足りなくても確保でき、PC のメモリに追い出されてとても遅くなるので、先に見る
 static bool roomForSmalls(int w, int h)
 {
     size_t left = 0, total = 0;
@@ -163,15 +166,18 @@ static bool roomForSmalls(int w, int h)
     return left > size_t(w) * h * 8 * HmdFeed::kSmalls + total / 20;
 }
 
-// 縮めた画像を作る（3 枚を順に）。HMD が欲しい縮め方で割り切れない画像なら、割り切れる所まで
+// 縮めた画像を作る（kSmalls 枚を順に）。HMD が欲しい縮め方で割り切れない画像なら、割り切れる所まで
 void VideoEngine::hmdShrink()
 {
     hmd_.smallFresh = false;
     int k = hmd_.smallFailed ? 1 : hmd_.wantK.load();
     if (k > 1) k = std::max(k, hmd_.floorK);
     while (k > 1 && (width_ % (2 * k) || height_ % (2 * k))) k /= 2;
-    if (k <= 1 || k < hmd_.floorK) { hmd_.dropSmalls(); return; }
-    HmdSmall* const set = hmd_.pool[k == 2 ? 0 : 1];
+    // 縮めない: 時刻で選べるように写しを持つ。大きすぎる画像（8K×8K など）と、読むたびに補正する画像（engine のメモリも読む）は全解像度から
+    const bool copy = k <= 1 && hmd_.wantK.load() <= 1 && hmdWatching() && !hmd_.copyFailed && !hmd_.frame.view.gradeOn && qint64(width_) * height_ <= 40'000'000;
+    if (copy) k = 1;
+    else if (k <= 1 || k < hmd_.floorK) { hmd_.dropSmalls(); return; }
+    HmdSmall* const set = hmd_.pool[k == 2 ? 0 : k == 4 ? 1 : 2];
     if (hmd_.small != set) { hmd_.dropSmalls(); hmd_.small = set; }
     const int next = (hmd_.newest + 1) % HmdFeed::kSmalls, w = width_ / k, h = height_ / k;
     HmdSmall& s = set[next];
@@ -186,6 +192,11 @@ void VideoEngine::hmdShrink()
                 if (set[i].readUsed) CUDA_OK(cudaEventSynchronize(set[i].read));
                 set[i].release();
             }
+            if (copy) {
+                hmd_.copyFailed = true;
+                qInfo().noquote() << "[HMD] GPU のメモリが足りないので、写しを使わない: 全解像度から描く（出すコマを時刻で選べない）";
+                return;
+            }
             const bool half = k == 2 && width_ % 8 == 0 && height_ % 8 == 0;
             qInfo().noquote() << QString("[HMD] GPU のメモリが足りないので、縮めた画像（1/%1）を使わない: %2から描く").arg(k).arg(half ? "1/4 " : "全解像度");
             if (half) { hmd_.floorK = 4; hmdShrink(); }
@@ -196,11 +207,15 @@ void VideoEngine::hmdShrink()
     }
     // 前に HMD が読んだのは 1 コマ以上前なので、ふつうは待たない
     if (s.readUsed && !CUDA_OK(cudaStreamWaitEvent(interop_stream, s.read, 0))) CUDA_OK(cudaEventSynchronize(s.read));
+    // 場面の明るさは次のコマで書き換わるので、このコマの分を写しておく
+    if (hmd_.frame.view.hdrPeaks && !CUDA_OK(cudaMemcpyAsync(s.peaks, hmd_.frame.view.hdrPeaks, 2 * sizeof(float), cudaMemcpyDeviceToDevice, interop_stream))) { hmd_.dropSmalls(); return; }
     if (!CUDA_ImageProcess::hmd_shrink(hmd_.frame.view.procLinear, s.surf, w, h, k, hdr_, interop_stream)
         || !CUDA_OK(cudaEventRecord(s.wrote, interop_stream))) { hmd_.dropSmalls(); return; }
     s.k = k;
     s.frame = hmd_.frame;
-    s.valid = hmd_.smallFresh = true;
+    if (s.frame.view.hdrPeaks) s.frame.view.hdrPeaks = s.peaks;
+    s.valid = true;
+    hmd_.smallFresh = k > 1;
     hmd_.newest = next;
 }
 
@@ -220,7 +235,7 @@ void VideoEngine::hmdDrop()
     hmd_.valid = false;
     hmd_.gone = true;
     hmd_.dropSmalls();
-    hmd_.smallFailed = false;   // 次の動画は小さいかもしれない
+    hmd_.smallFailed = hmd_.copyFailed = false;   // 次の動画は小さいかもしれない
     hmd_.floorK = 1;
     if (hmd_.readUsed) CUDA_OK(cudaEventSynchronize(hmd_.read));
 }
@@ -282,13 +297,14 @@ HmdDrawn VideoEngine::drawHmd(const HmdDraw& d, quint64& serial)
 
     const int most = want > 1 ? std::max(want, hmd_.floorK) : 1;   // これより縮めたものは使わない（粗く見える）
     HmdSmall* small = hmd_.newest >= 0 && hmd_.small[hmd_.newest].k <= most ? &hmd_.small[hmd_.newest] : nullptr;
-    // HDR 素材の描画は、場面ごとの明るさと補正の表（engine のメモリ）も読む
-    const bool engineMem = hmd_.frame.view.hdrPeaks || hmd_.frame.view.gradeOn;
-    // できあがっている一番新しいものから描く（どれもまだなら、先にできる一番古いものを待つ）
-    for (int i = 1; small && !engineMem && i < HmdFeed::kSmalls && cudaEventQuery(small->wrote) == cudaErrorNotReady; ++i) {
-        HmdSmall& prev = hmd_.small[(hmd_.newest - i + HmdFeed::kSmalls) % HmdFeed::kSmalls];
-        if (!prev.valid || prev.k > most) break;
-        small = &prev;
+    const bool engineMem = hmd_.frame.view.gradeOn;   // 補正の表（engine のメモリ）も読む描画。書き換えと重ならないように、一番新しいコマから描く
+    if (small && !engineMem) {
+        const auto slot = [&](int i) -> HmdSmall& { return hmd_.small[(hmd_.newest - i + HmdFeed::kSmalls) % HmdFeed::kSmalls]; };
+        int n = 1;
+        while (n < HmdFeed::kSmalls && slot(n).valid && slot(n).k <= most && slot(n).frame.serial < slot(n - 1).frame.serial) ++n;
+        struct Due { quint64 serial; qint64 due; };
+        small = &slot(hmd_.cadence.choose(d.tickNs, serial, n, [&](int i) { return Due{ slot(i).frame.serial, slot(i).frame.dueNs }; },
+                                          [&](int i) { return cudaEventQuery(slot(i).wrote) != cudaErrorNotReady; }));
     }
     if (!CUDA_OK(cudaStreamWaitEvent(d.stream, small ? small->wrote : hmd_.wrote, 0))) return HmdDrawn::Keep;
     if (d.begin) CUDA_OK(cudaEventRecord(d.begin, d.stream));

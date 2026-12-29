@@ -203,6 +203,7 @@ void PlayerController::tryPresent(bool force)
     // 何 vblank ごとに出すか（1 コマの GPU の仕事から。重い処理で 1 周期に収まらないとき、毎回同じ間隔で出す）
     const int everyN = presentEveryVblanks(per, now);
     quint64 G = 0;
+    qint64 due = 0;   // このコマの理想の時刻（HMD 用。0 = すぐ）
     int dropped = 0;
     auto slipNs = [this](const VideoFrame& fr) { return qint64(double(fr.pts_slip) * double(pacedFrameDurNs_)); };   // 素材の間隔のずれ
     if (overRefresh_) {
@@ -249,6 +250,7 @@ void PlayerController::tryPresent(bool force)
             ideal = nextIdealNs_ + slipNs(presentQueue_.front());
             ++dropped;
         }
+        due = ideal;
     }
     // G が一番早い sync より後なら、この vblank の描画を積むまで待つ（vblankDrawIssued で戻る）。
     // 描画の後ろに処理を積むことで、描画が処理を待って vblank に遅れない。描画が終わるまで（drawPending）も待つ（RENDER_CORE.md 2.2）
@@ -271,6 +273,7 @@ void PlayerController::tryPresent(bool force)
     showFrame(f);
     engine_->setNextRelease(release);
     engine_->setNextReleaseGen(G);
+    engine_->setNextDue(due);
     engine_->upload(f);
     // リフレッシュより速い再生は次のデコードを促さない（刻みに任せる。促すと再生速度より速くデコードしてしまう）
     replyDecode(!overRefresh_);

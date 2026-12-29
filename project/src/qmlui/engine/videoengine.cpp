@@ -876,6 +876,7 @@ void VideoEngine::renderToBack(const VideoFrame& Frame)
     const quint64 releaseGen = nextReleaseGen_;
     nextReleaseNs_ = 0;
     nextReleaseGen_ = 0;
+    hmd_.nextDueNs = std::exchange(nextDueNs_, 0);
 
     // 書く組を用意する（裏 → 空き → 作る → 一番古い処理済みを上書き。videoengine_ring.cpp）。
     //   描画がこの組（前の表）を読み終えるのは、書く直前に GPU で待つ（renderDisplay）
@@ -1138,6 +1139,7 @@ void VideoEngine::reset()
     ringDecided_   = false;     // 組の数は次のファイルの最初のコマで決め直す
     nextReleaseNs_ = 0;
     nextReleaseGen_ = 0;
+    nextDueNs_ = 0;
     frontReset_.store(true);    // 表は次の sync で消す（front_ を書くのは sync だけ）
     if (releaseTimer_) releaseTimer_->stop();
     pendingUploadNs_  = -1;

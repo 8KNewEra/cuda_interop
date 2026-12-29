@@ -1,5 +1,6 @@
 #include "src/videoprocess/audio_decode.h"
 #include "src/videoprocess/audio_route.h"
+#include "src/videoprocess/common/stream_info.h"
 #include "src/main/apicheck.h"
 
 #include <QTimer>
@@ -111,7 +112,7 @@ bool audio_decode::openFile()
     int ret = avformat_open_input(&fmt_ctx_, path_.toUtf8().constData(), nullptr, nullptr);
     if (ret < 0) { qWarning() << "[audio] avformat_open_input failed"; return false; }
 
-    if (avformat_find_stream_info(fmt_ctx_, nullptr) < 0) {
+    if (readStreamInfo(fmt_ctx_) < 0) {
         qWarning() << "[audio] find_stream_info failed"; return false;
     }
 

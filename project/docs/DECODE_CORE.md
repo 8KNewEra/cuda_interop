@@ -585,6 +585,9 @@ sequenceDiagram
 
 - `avformat_find_stream_info` は画素形式を知るために 1 枚を丸ごと CPU でデコードする（8K の 16bit PNG で約 1.4 秒）。GPU で読める形式はヘッダだけ読む
   （`readImageHeader`。0.1ms）。PNG は IDAT の手前まで、JPEG は先頭 1MB、ほかはファイルを割り当てて（`QFile::map`）触った所だけ読む。
+- 動画でも AV1 は同じことが起きる（libaom で映像 1 本につき 1 コマ。16K の 4 タイルで GUI が約 0.8 秒止まり、デコーダと音声でも同じだけ待っていた）。
+  画素形式は av1C にあるので、`readStreamInfo`（`common/stream_info.h`）が先に入れて省かせる（4K × 4 本・libaom で 625 → 0.5 ms。2026-12-29）。
+  動画情報（`mediaprobe`）は別スレッドで、画素の縦横比まで出すので今までどおり調べる。
 - 大きさは `fill_missing_size` が埋める（`avcodec_open2` に FFmpeg の上限を超える大きさを渡すと失敗するので、デコーダを開いた後）。
 - GPU で開けなかったとき（VRAM 不足・途中の失敗）は `prepare_cpu` が後から FFmpeg で調べて CPU で開く。FFmpeg の上限を超える大きさなら、理由を出して開かない。
 

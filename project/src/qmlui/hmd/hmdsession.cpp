@@ -150,7 +150,9 @@ bool HmdSession::createDevice(const std::atomic<bool>& stop, std::string& error)
         if (adapter_) break;
         if (t == 0) logLine("HMD の GPU が決まるのを待つ（30 秒まで）。返ってきた番号: %08lx:%08lx", (unsigned long)need.adapterLuid.HighPart, (unsigned long)need.adapterLuid.LowPart);
     }
-    if (!adapter_) { error = "HMD の準備ができていません。HMD の中に SteamVR の部屋が見える状態にしてから、もう一度オンにしてください。"; return false; }
+    if (!adapter_) { error = "HMD の準備ができていません。HMD の中に SteamVR の部屋が見える状態にしてから、もう一度オンにしてください。\n\n"
+                             "部屋が見えないときや、SteamVR を閉じた後は、SteamVR・Steam・HMD の接続アプリ（PICO Connect など）をすべて終了し、"
+                             "HMD をつなぎ直してから SteamVR を起動してください。"; return false; }
     logLine("GPU: %s", toUtf8(desc.Description).c_str());
     const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     const HRESULT hr = D3D11CreateDevice(adapter_.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2, D3D11_SDK_VERSION, &dev_, nullptr, &ctx_);
@@ -178,7 +180,7 @@ bool HmdSession::createPictures(std::string& error)
 
     if (!createChain(picture_, DXGI_FORMAT_R16G16B16A16_FLOAT, eyeW_ * 2, eyeH_, error)) return false;
     if (std::find(formats.begin(), formats.end(), int64_t(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) == formats.end()) { error = "RGBA8 sRGB の絵に対応していない"; return false; }
-    if (!createChain(panel_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, HmdPanel::kW, HmdPanel::kTall, error)) return false;
+    if (!createChain(panel_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, HmdPanel::kW, HmdPanel::kTallest, error)) return false;
 
     // レーザーと点の絵は変わらないので、ここで 1 回だけ書く。点は白い丸に暗い縁、レーザーは左右の端がぼけた帯
     if (!createChain(pointer_, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, kDot, kDot * 2, error)) return false;

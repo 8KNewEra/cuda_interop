@@ -2,6 +2,7 @@
 #include "src/videoprocess/nvgpu/decode_gpu_map.h"
 #include "src/videoprocess/nvgpu/nvdec_probe.h"
 #include "src/videoprocess/cpu/pixfmt_layout.h"
+#include "src/videoprocess/common/stream_info.h"
 #include "src/main/gpuworklog.h"
 #include "src/main/apicheck.h"
 
@@ -44,7 +45,7 @@ bool nvgpudecode::initialized_ffmpeg()
 
     int ret = avformat_open_input(&fmt_ctx, input_filename, nullptr, nullptr);
     if (ret < 0) return fail_open(QStringLiteral("ファイルを開けません（%1）").arg(ffmpegErrStr(ret)));
-    ret = avformat_find_stream_info(fmt_ctx, nullptr);
+    ret = readStreamInfo(fmt_ctx);
     if (ret < 0) return fail_open(QStringLiteral("ファイルの情報を読み取れません（%1）").arg(ffmpegErrStr(ret)));
 
     // 映像ストリーム = タイル（左上から行ごとの順）。カバー画像（attached pic）は映像に数えない

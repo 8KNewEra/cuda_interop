@@ -1,5 +1,6 @@
 #include "src/videoprocess/cpu/cpudecode.h"
 #include "src/videoprocess/cpu/pixfmt_layout.h"
+#include "src/videoprocess/common/stream_info.h"
 extern "C" {
 #include <libavutil/cpu.h>
 #include <libavutil/imgutils.h>
@@ -39,7 +40,7 @@ int cpudecode::open_input()
 
 int cpudecode::read_stream_info()
 {
-    return avformat_find_stream_info(fmt_ctx, nullptr);
+    return readStreamInfo(fmt_ctx);
 }
 
 // ffmpeg初期化（CPU）

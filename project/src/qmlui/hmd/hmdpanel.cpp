@@ -16,7 +16,7 @@ constexpr double kBarL = 160, kBarR = HmdPanel::kW - 160, kBarY = 140;   // シ�
 constexpr qint64 kMoveNs = 100'000'000, kHoldNs = 500'000'000, kQuitNs = 3'000'000'000;
 constexpr double kSpeeds[] = { 0.25, 0.5, 0.75, 1, 1.5, 2, 4 };              // ControlPanel.qml と同じ
 constexpr double kVolR = 790;                                              // 音量のつまみの右端
-constexpr double kVolumeY = 420, kVrY = 500, kScreenY = 586;               // 設定の行
+constexpr double kVolumeY = 420, kVrY = 500, kFishY = 582, kScreenY = 668;   // 設定の行
 
 QFont font(int px, bool bold = false)
 {
@@ -57,6 +57,11 @@ QRectF HmdPanel::rect(Item item)
     auto box = [](double cx, double w, double h) { return QRectF(cx - w / 2, 272 - h / 2, w, h); };
     const double m = kW / 2.0;
     if (item >= File0 && item <= FileLast) return QRectF(34 + 285 * ((item - File0) % 4), 120 + 256 * ((item - File0) / 4), 277, 250);
+    if (item >= Vr0 && item <= VrLast) {   // 値の並び（VrPick）: 自動・オフ・360°・180°、魚眼 4 つ、キューブ・EAC
+        const int v = item - Vr0;
+        const bool fish = v >= 4 && v < 8;
+        return QRectF(130 + 110 * (fish || v >= 8 ? v - 4 : v), (fish ? kFishY : kVrY) - 32, 106, 64);
+    }
     switch (item) {
     case Prev:    return box(m - 290, 110, 110);
     case Back:    return box(m - 160, 110, 110);
@@ -74,8 +79,7 @@ QRectF HmdPanel::rect(Item item)
     case PageBack: return QRectF(912, 20, 64, 60);
     case PageNext: return QRectF(1112, 20, 64, 60);
     case Volume:  return QRectF(kBarL - 24, kVolumeY - 32, kVolR - kBarL + 48, 64);
-    case Vr0: case Vr1: case Vr2: case Vr3:                 return QRectF(130 + 110 * (item - Vr0), kVrY - 32, 106, 64);
-    case Stereo0: case Stereo1: case Stereo2: case Stereo3: return QRectF(724 + 110 * (item - Stereo0), kVrY - 32, 106, 64);
+    case Stereo0: case Stereo1: case Stereo2: case Stereo3: return QRectF(724 + 110 * (item - Stereo0), kFishY - 32, 106, 64);
     case Smaller:  return QRectF(130, kScreenY - 32, 64, 64);
     case Larger:   return QRectF(290, kScreenY - 32, 64, 64);
     case Nearer:   return QRectF(464, kScreenY - 32, 64, 64);
@@ -401,14 +405,14 @@ void HmdPanel::drawSetting(QPainter& p, const Look& k) const
         p.setFont(font(24));
     }
 
-    const QString proj[] = { QStringLiteral("自動"), QStringLiteral("オフ"), QStringLiteral("360°"), QStringLiteral("180°") };
+    const QString proj[] = { QStringLiteral("自動"), QStringLiteral("オフ"), QStringLiteral("360°"), QStringLiteral("180°"), QStringLiteral("180°"), QStringLiteral("190°"),
+                             QStringLiteral("200°"), QStringLiteral("220°"), QStringLiteral("キューブ"), QStringLiteral("EAC") };
     const QString stereo[] = { QStringLiteral("自動"), QStringLiteral("なし"), QStringLiteral("左右"), QStringLiteral("上下") };
     label(40, kVrY, QStringLiteral("VR"));
-    label(624, kVrY, QStringLiteral("立体"));
-    for (int i = 0; i < 4; ++i) {
-        button(Item(Vr0 + i), proj[i], player_.vrProj == i);
-        button(Item(Stereo0 + i), stereo[i], player_.vrStereo == i);
-    }
+    label(40, kFishY, QStringLiteral("魚眼"));
+    label(624, kFishY, QStringLiteral("立体"));
+    for (int i = 0; i <= VrLast - Vr0; ++i) button(Item(Vr0 + i), proj[i], player_.vrProj == i);
+    for (int i = 0; i < 4; ++i) button(Item(Stereo0 + i), stereo[i], player_.vrStereo == i);
 
     const bool screen = !player_.vrView;
     auto meters = [&](Item minus, Item plus, int v) {
