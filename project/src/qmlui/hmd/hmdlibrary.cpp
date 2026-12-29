@@ -134,6 +134,12 @@ void HmdLibrary::pick(quint64 serial, int index)
 
 int HmdLibrary::pages() const { return std::max(1, (int(now_.rows.size()) + HmdFiles::kPerPage - 1) / HmdFiles::kPerPage); }
 
+std::pair<size_t, size_t> HmdLibrary::pageRange() const
+{
+    const size_t from = size_t(page_) * HmdFiles::kPerPage;
+    return { from, std::min(now_.rows.size(), from + HmdFiles::kPerPage) };
+}
+
 // 裏のスレッドで読む（ネットワークのフォルダや、数の多いフォルダは時間がかかる）
 HmdLibrary::Listing HmdLibrary::list(int tab, const QString& folder, const QString& current, const QStringList& recent, const QStringList& folders)
 {
@@ -203,7 +209,7 @@ void HmdLibrary::publish()
     f.pages = pages();
     f.title = now_.title;
     f.note = loading_ ? tr("読み込み中…") : now_.note;
-    const size_t from = size_t(page_) * HmdFiles::kPerPage, to = std::min(now_.rows.size(), from + HmdFiles::kPerPage);
+    const auto [from, to] = pageRange();
     for (size_t i = from; i < to; ++i) {
         const Row& row = now_.rows[i];
         HmdFiles::Entry e;
@@ -224,7 +230,7 @@ void HmdLibrary::publish()
 void HmdLibrary::nextThumb()
 {
     if (making_ || loading_) return;
-    const size_t from = size_t(page_) * HmdFiles::kPerPage, to = std::min(now_.rows.size(), from + HmdFiles::kPerPage);
+    const auto [from, to] = pageRange();
     for (size_t i = from; i < to; ++i) {
         const Row& row = now_.rows[i];
         if (row.kind != HmdFiles::File || thumbs_.contains(row.path)) continue;

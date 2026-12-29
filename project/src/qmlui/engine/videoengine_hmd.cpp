@@ -40,8 +40,36 @@ void HmdSmall::release()
     if (surf)  CUDA_OK(cudaDestroySurfaceObject(surf));
     if (array) CUDA_OK(cudaFreeArray(array));
     if (peaks) CUDA_OK(cudaFree(peaks));
-    for (cudaEvent_t e : { wrote, read }) if (e) cudaEventDestroy(e);
+    for (cudaEvent_t e : { wrote, read }) if (e) CUDA_OK(cudaEventDestroy(e));
     *this = HmdSmall{};
+}
+
+bool HmdFeed::createEvents()
+{
+    for (cudaEvent_t* e : { &wrote, &read })
+        if (!CUDA_OK(cudaEventCreateWithFlags(e, cudaEventDisableTiming))) { *e = nullptr; destroyEvents(); return false; }
+    return true;
+}
+
+void HmdFeed::destroyEvents()
+{
+    for (cudaEvent_t* e : { &wrote, &read }) if (*e) { CUDA_OK(cudaEventDestroy(*e)); *e = nullptr; }
+}
+
+void HmdFeed::dropSmalls()
+{
+    newest = -1;
+    smallFresh = false;
+    for (auto& set : pool) for (HmdSmall& s : set) s.valid = false;
+}
+
+void HmdFeed::forget()
+{
+    valid = false;
+    gone = true;
+    dropSmalls();
+    smallFailed = copyFailed = false;
+    floorK = 1;
 }
 
 // HMD の 1 画素が、元の画像の何画素を覆うか（見えている所の、いちばん細かい所）。映像が見えていなければ 0
@@ -68,22 +96,15 @@ bool VideoEngine::setHmdOn(bool on)
         const auto hold = hmdHold();
         hmdOn_ = false;
         chooseHmdClock(0);   // モニターの拍に戻す
-        hmd_.valid = hmd_.readUsed = false;
-        hmd_.gone = true;
-        for (cudaEvent_t* e : { &hmd_.wrote, &hmd_.read }) if (*e) { cudaEventDestroy(*e); *e = nullptr; }
+        hmd_.forget();
+        hmd_.readUsed = false;
+        hmd_.destroyEvents();
         // HMD のスレッドはもう終わっている。画面の表示が読み終えてから放す
-        hmd_.dropSmalls();
-        hmd_.smallFailed = hmd_.copyFailed = false;
-        hmd_.floorK = 1;
         CUDA_OK(cudaStreamSynchronize(interop_stream));
         for (auto& set : hmd_.pool) for (HmdSmall& sm : set) sm.release();
         return true;
     }
-    if (!CUDA_OK(cudaGetDevice(&hmd_.device)) || !CUDA_OK(cudaEventCreateWithFlags(&hmd_.wrote, cudaEventDisableTiming))
-        || !CUDA_OK(cudaEventCreateWithFlags(&hmd_.read, cudaEventDisableTiming))) {
-        for (cudaEvent_t* e : { &hmd_.wrote, &hmd_.read }) if (*e) { cudaEventDestroy(*e); *e = nullptr; }
-        return false;
-    }
+    if (!CUDA_OK(cudaGetDevice(&hmd_.device)) || !hmd_.createEvents()) return false;
     hmd_.wantK = 1;
     hmd_.drawnNs = hmd_.drawNs = hmd_.periodNs = hmd_.frames = hmd_.late = hmd_.fresh = 0;
     hmdOn_ = true;
@@ -232,11 +253,7 @@ void VideoEngine::hmdDrop()
     hmdPace_.forget();   // 次の動画では、拍を決め直す
     if (!hmdOn_) return;
     const auto hold = hmdHold();
-    hmd_.valid = false;
-    hmd_.gone = true;
-    hmd_.dropSmalls();
-    hmd_.smallFailed = hmd_.copyFailed = false;   // 次の動画は小さいかもしれない
-    hmd_.floorK = 1;
+    hmd_.forget();
     if (hmd_.readUsed) CUDA_OK(cudaEventSynchronize(hmd_.read));
 }
 

@@ -66,6 +66,7 @@ std::string HmdSession::text(XrResult r) const
 bool HmdSession::ok(XrResult r, const char* what, std::string& error)
 {
     if (XR_SUCCEEDED(r)) return true;
+    if (r == XR_ERROR_INSTANCE_LOST || r == XR_ERROR_SESSION_LOST) lost_ = true;
     error = std::string(what) + ": " + text(r);
     return false;
 }
@@ -127,6 +128,7 @@ void HmdSession::dropInstance()
     if (instance_ && xr_.DestroyInstance) xr_.DestroyInstance(instance_);
     instance_ = XR_NULL_HANDLE;
     system_ = XR_NULL_SYSTEM_ID;
+    lost_ = false;
 }
 
 // HMD が見つかり、GPU が決まるまで。途中で SteamVR が起動し直したら、始めからやり直す
@@ -134,9 +136,8 @@ bool HmdSession::connect(const std::atomic<bool>& stop, std::string& error)
 {
     for (;;) {
         if (!createInstance(stop, error)) return false;
-        bool restarted = false;
-        if (createDevice(stop, restarted, error)) return true;
-        if (!restarted || stop) return false;
+        if (createDevice(stop, error)) return true;
+        if (stop || !steam_ || findSteamVr() == steamVr_) return false;
         logLine("SteamVR が起動し直したので、つなぎ直す");
         dropInstance();
     }
@@ -207,7 +208,7 @@ bool HmdSession::createInstance(const std::atomic<bool>& stop, std::string& erro
 }
 
 // ランタイムが指定する GPU で D3D11 を用意する
-bool HmdSession::createDevice(const std::atomic<bool>& stop, bool& restarted, std::string& error)
+bool HmdSession::createDevice(const std::atomic<bool>& stop, std::string& error)
 {
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) { error = "DXGI を使えない"; return false; }
@@ -215,7 +216,7 @@ bool HmdSession::createDevice(const std::atomic<bool>& stop, bool& restarted, st
     // HMD をつないだ直後は、GPU がまだ決まっていない（どの GPU とも合わない番号が返る）ことがあるので、30 秒まで聞き直す
     for (int t = 0; t < 60 && !stop; ++t) {
         if (t) Sleep(500);
-        if (steam_ && !(findSteamVr() == steamVr_)) { restarted = true; return false; }
+        if (steam_ && !(findSteamVr() == steamVr_)) { error = "SteamVR が起動し直した"; return false; }
         XrGraphicsRequirementsD3D11KHR need{ XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR };
         if (!ok(xr_.GetD3D11GraphicsRequirementsKHR(instance_, system_, &need), "xrGetD3D11GraphicsRequirementsKHR", error)) return false;
         for (UINT i = 0; factory->EnumAdapters1(i, adapter_.ReleaseAndGetAddressOf()) == S_OK; ++i) {
@@ -432,8 +433,8 @@ bool HmdSession::poll()
         XrEventDataBuffer e{ XR_TYPE_EVENT_DATA_BUFFER };
         const XrResult r = xr_.PollEvent(instance_, &e);
         if (r == XR_EVENT_UNAVAILABLE) break;
-        if (XR_FAILED(r)) { logLine("xrPollEvent: %s", text(r).c_str()); instanceLost_ = true; return false; }
-        if (e.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) { logLine("ランタイムが終了した"); instanceLost_ = true; return false; }
+        if (XR_FAILED(r)) { logLine("xrPollEvent: %s", text(r).c_str()); lost_ = true; return false; }
+        if (e.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) { logLine("ランタイムが終了した"); lost_ = true; return false; }
         if (e.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
         state_ = reinterpret_cast<const XrEventDataSessionStateChanged&>(e).state;
         logLine("[状態] %s", stateName(state_));
@@ -441,11 +442,11 @@ bool HmdSession::poll()
             XrSessionBeginInfo bi{ XR_TYPE_SESSION_BEGIN_INFO };
             bi.primaryViewConfigurationType = kStereo;
             const XrResult b = xr_.BeginSession(session_, &bi);
-            if (XR_FAILED(b)) { logLine("xrBeginSession: %s", text(b).c_str()); return false; }
+            if (XR_FAILED(b)) { logLine("xrBeginSession: %s", text(b).c_str()); lost_ = true; return false; }
             running_ = true;
         } else if (state_ == XR_SESSION_STATE_STOPPING) {
             running_ = false;
-            xr_.EndSession(session_);
+            if (const XrResult b = xr_.EndSession(session_); XR_FAILED(b)) logLine("xrEndSession: %s", text(b).c_str());   // この後 EXITING か LOSS_PENDING が来る
         } else if (state_ == XR_SESSION_STATE_EXITING || state_ == XR_SESSION_STATE_LOSS_PENDING) {
             running_ = false;
             return false;
@@ -569,9 +570,8 @@ bool HmdSession::endFrame(const Frame& f, bool show, const Overlay& o, std::stri
     if (o.show && f.draw) {
         add(panel_, { { 0, 0 }, { panel_.w, o.pixels } }, o.pose, o.w, o.h);
         if (o.ray) {
-            const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
             float length = 0;
-            const XrPosef pose = rayPose(o.from, o.to, { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) }, length);
+            const XrPosef pose = rayPose(o.from, o.to, f.head(), length);
             if (length > 0.01f) add(pointer_, { { 0, kDot }, { kDot, kDot } }, pose, 0.005f, length);
         }
         if (o.dot) add(pointer_, { { 0, 0 }, { kDot, kDot } }, { o.pose.orientation, o.to }, 0.022f, 0.022f);

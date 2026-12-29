@@ -152,7 +152,7 @@ private:
     VblankMeasure::Period period;            // 測った周期
     VblankMeasure::VrrFit fit;               // VRR の見分け
     int                   fitLogged = -1;    // ログに出した見分け（変わったときだけ出す）
-    bool                  vrr = false;       // VRR の間の自分で刻む拍を使っている
+    bool                  vrr = false;       // VRR なので、自分で刻む拍を使っている
     qint64                followNs = 0;      // follow で刻んでいる周期（0 = していない）
     bool                  seeded = false;    // follow から戻った直後: 測り終えるまで、モニターのリフレッシュの値で拍を続ける
     qint64                nextNs = 0;        // 自分で刻む拍の、次の時刻

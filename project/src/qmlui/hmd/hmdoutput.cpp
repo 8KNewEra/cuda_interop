@@ -63,6 +63,7 @@ struct Stats
                           + QString("、ランタイムへ渡す CPU 平均 %1 / 最大 %2 ms").arg(endMs / frames, 0, 'f', 2).arg(endMax, 0, 'f', 2);
     }
 };
+
 // HMD の 1 コマの長さ。SteamVR の知らせる値は、コマを落とすと一瞬 2 倍（22 ms）になり、HMD を外すと 56 ms ほどになる。
 //   20 ms（50 Hz）を超える値は使わず、新しい値は 1 秒ほど続いたときだけ替える（PICO Connect でリフレッシュを変えたとき）
 struct SteadyPeriod
@@ -102,6 +103,23 @@ struct Rate
         *this = Rate();
     }
 };
+
+// 正面（center・yaw）から見た片目
+HmdEye eyeFrom(const HmdSession::Eye& v, const XrVector3f& center, float yaw)
+{
+    const XrQuaternionf& q = v.pose.orientation;
+    const float dx = v.pose.position.x - center.x, dz = center.z - v.pose.position.z, c = std::cos(yaw), s = std::sin(yaw);
+    HmdEye e;
+    e.axes  = vrPoseAxes(q.x, q.y, q.z, q.w, yaw);
+    e.x     = c * dx - s * dz;
+    e.y     = v.pose.position.y - center.y;
+    e.z     = s * dx + c * dz;
+    e.left  = std::tan(v.fov.angleLeft);
+    e.right = std::tan(v.fov.angleRight);
+    e.up    = std::tan(v.fov.angleUp);
+    e.down  = std::tan(v.fov.angleDown);
+    return e;
+}
 } // namespace
 
 HmdOutput::HmdOutput(VideoEngine* engine, QObject* parent) : QObject(parent), engine_(engine), rayDown_(g_AppSettings.hmd_ray_down),
@@ -183,7 +201,7 @@ void HmdOutput::act(const HmdPanel::Action& a, quint64 listSerial)
     case HmdPanel::Nearer:  screenDist_ = std::max(screenDist_ - kDistStep, kDistMin); break;
     case HmdPanel::Farther: screenDist_ = std::min(screenDist_ + kDistStep, kDistMax); break;
     case HmdPanel::Quit:    QMetaObject::invokeMethod(this, [this] { setOn(false); }, Qt::QueuedConnection); break;
-    case HmdPanel::Files:    emit openFiles(); break;
+    case HmdPanel::Files:   emit openFiles(); break;
     case HmdPanel::Tab0: case HmdPanel::Tab1: case HmdPanel::Tab2: emit setFileTab(a.item - HmdPanel::Tab0); break;
     case HmdPanel::PageBack: emit turnFilePage(-1); break;
     case HmdPanel::PageNext: emit turnFilePage(1); break;
@@ -218,16 +236,21 @@ void HmdOutput::run()
         HmdSession session;
         std::string why;
         int device = -1;
-        if (!CUDA_OK(cudaSetDevice(engine_->hmdDevice()))) error = tr("CUDA の準備に失敗しました。");
-        else if (!session.open(stop_, why)) error = QString::fromStdString(why);
-        else if (!CUDA_OK(cudaD3D11GetDevice(&device, session.adapter())) || device != engine_->hmdDevice())
-            error = tr("HMD と画面の GPU が違うため表示できません。");   // 全解像度の画像は画面の GPU にある
-        else {
-            try { loop(session); }
-            catch (const QString& e) { error = e; }
+        try {
+            if (!CUDA_OK(cudaSetDevice(engine_->hmdDevice()))) error = tr("CUDA の準備に失敗しました。");
+            else if (!session.open(stop_, why)) error = QString::fromStdString(why);
+            else if (!CUDA_OK(cudaD3D11GetDevice(&device, session.adapter())) || device != engine_->hmdDevice())
+                error = tr("HMD と画面の GPU が違うため表示できません。");   // 全解像度の画像は画面の GPU にある
+            else loop(session);
+        }
+        catch (const QString& e)        { error = e; }
+        catch (const std::exception& e) { error = QString::fromLocal8Bit(e.what()); }   // メモリ不足など。スレッドの外へは出さない
+        if (session.lost()) {
+            if (!error.isEmpty()) qWarning().noquote() << "[HMD]" << error;
+            error = tr("HMD との接続が切れました。");
         }
     }
-    if (stop_) error.clear();   // 自分で止めた
+    if (stop_) error.clear();   // 自分で止めた。HMD の中のメニューから終えたときも、静かにオフにする（error は空）
     QMetaObject::invokeMethod(this, [this, error] { finished(error); }, Qt::QueuedConnection);
 }
 
@@ -282,13 +305,12 @@ void HmdOutput::loop(HmdSession& session)
         f.period = steady.add(f.period);
         const qint64 tickNs = tick.add(f.time, f.period, mono_now_ns());
         if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
-        const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
         const bool recenter = f.draw && session.visible() && (!centered || session.recenterPressed());
         if (recenter) {
             const XrQuaternionf& q = f.eye[0].pose.orientation;
             const VrAxes a = vrPoseAxes(q.x, q.y, q.z, q.w, 0);
             yaw = std::atan2(a.fx, a.fz);
-            center = { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) };
+            center = f.head();
             centered = true;
         }
         {
@@ -330,19 +352,7 @@ void HmdOutput::loop(HmdSession& session)
             d.frames = allFrames;
             d.late = allLate;
             d.fresh = allFresh;
-            for (int i = 0; i < 2; ++i) {
-                const HmdSession::Eye& v = f.eye[i];
-                HmdEye& e = d.eye[i];
-                e.axes = vrPoseAxes(v.pose.orientation.x, v.pose.orientation.y, v.pose.orientation.z, v.pose.orientation.w, yaw);
-                const float dx = v.pose.position.x - center.x, dz = center.z - v.pose.position.z, c = std::cos(yaw), s = std::sin(yaw);
-                e.x = c * dx - s * dz;
-                e.y = v.pose.position.y - center.y;
-                e.z = s * dx + c * dz;
-                e.left = std::tan(v.fov.angleLeft);
-                e.right = std::tan(v.fov.angleRight);
-                e.up = std::tan(v.fov.angleUp);
-                e.down = std::tan(v.fov.angleDown);
-            }
+            for (int i = 0; i < 2; ++i) d.eye[i] = eyeFrom(f.eye[i], center, yaw);
             GpuTimer::Marks* m = w.timer.next();
             quint64 serial = lastSerial;
             const bool free = w.sync.cudaWaitDrawn(copied, w.stream);   // 前の絵の写しが終わってから上書きする
@@ -396,5 +406,4 @@ void HmdOutput::loop(HmdSession& session)
     }
     st.report();
     saveScreen();
-    if (!stop_ && session.lost()) throw tr("HMD との接続が切れました。");   // HMD の中のメニューから終えたときは、静かにオフにする
 }

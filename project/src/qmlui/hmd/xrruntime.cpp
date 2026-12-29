@@ -76,6 +76,7 @@ bool XrRuntime::load(std::string& error)
     const DWORD n = GetFullPathNameW(lib.c_str(), 1024, full, nullptr);
     if (n > 0 && n < 1024 && lib.find_first_of(L"\\/") != std::wstring::npos) lib = full;
     dll = toUtf8(lib);
+    // 読み込んだ DLL は放さない（ランタイムのスレッドが残っていることがある。2 回目からは同じものが返る）
     const HMODULE m = lib.find_first_of(L"\\/") != std::wstring::npos ? LoadLibraryExW(lib.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)
                                                                       : LoadLibraryW(lib.c_str());
     if (!m) { error = "ランタイムの DLL を読み込めない（" + std::to_string(GetLastError()) + "）: " + dll; return false; }

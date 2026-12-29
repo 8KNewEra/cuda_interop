@@ -12,6 +12,11 @@ QAudioDevice g_device;              // g_mutex。空 = AudioRoute がまだ無�
 std::atomic<quint64> g_serial{0};
 
 QString idOf(const QAudioDevice& d) { return QString::fromLatin1(d.id()); }
+QAudioDevice find(const QString& id)   // つながっていなければ空
+{
+    for (const QAudioDevice& d : QMediaDevices::audioOutputs()) if (idOf(d) == id) return d;
+    return {};
+}
 } // namespace
 
 AudioRoute::AudioRoute(QObject* parent) : QObject(parent)
@@ -46,8 +51,7 @@ void AudioRoute::setHmdOutput(const QString& id)
 {
     if (id.isEmpty() || id == g_AppSettings.hmd_audio) return;
     g_AppSettings.hmd_audio = id;
-    g_AppSettings.hmd_audio_name.clear();
-    for (const QAudioDevice& d : QMediaDevices::audioOutputs()) if (idOf(d) == id) g_AppSettings.hmd_audio_name = d.description();
+    g_AppSettings.hmd_audio_name = find(id).description();
     apply();
     emit changed();
 }
@@ -63,8 +67,7 @@ void AudioRoute::nextHmdOutput()
 
 QString AudioRoute::hmdOutputName() const
 {
-    const QString id = hmdOutput();
-    for (const QAudioDevice& d : QMediaDevices::audioOutputs()) if (idOf(d) == id) return d.description();
+    if (const QAudioDevice d = find(hmdOutput()); !d.isNull()) return d.description();
     return tr("Windows\nの既定");   // パネルでは 2 行に出す。選んだ出力先がつながっていないときも、既定から出る
 }
 
@@ -78,10 +81,8 @@ void AudioRoute::setHmdOn(bool on)
 void AudioRoute::apply()
 {
     QAudioDevice device = QMediaDevices::defaultAudioOutput();
-    if (hmdOn_) {
-        const QString id = hmdOutput();
-        for (const QAudioDevice& d : QMediaDevices::audioOutputs()) if (idOf(d) == id) device = d;
-    }
+    if (hmdOn_)
+        if (const QAudioDevice d = find(hmdOutput()); !d.isNull()) device = d;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (device.id() == g_device.id()) return;

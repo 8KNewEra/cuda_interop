@@ -577,6 +577,6 @@ void VideoEngine::logGridChange(int src, double perNs) const
     loggedGridSrc_ = src;
     loggedGridPer_ = perNs;
     RENDER_LOG << QString("[VideoEngine] vblank の時刻: %1、周期 %2ms（%3Hz）")
-                          .arg(src == 2 ? "VRR の間の自分で刻む拍（VblankClock）" : src == 1 ? "ウィンドウのモニター（VblankClock）" : src == 0 ? "DWM（メインのモニター）" : "取れない")
+                          .arg(src == 2 ? "自分で刻む拍（VblankClock。VRR の間か、HMD に合わせている間）" : src == 1 ? "ウィンドウのモニター（VblankClock）" : src == 0 ? "DWM（メインのモニター）" : "取れない")
                           .arg(perNs / 1e6, 0, 'f', 3).arg(perNs > 0 ? 1e9 / perNs : 0.0, 0, 'f', 2);
 }

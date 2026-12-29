@@ -25,7 +25,7 @@ public:
     // 出来事を受け取る。false = 終わり（HMD が切れた・ランタイムが終了した・requestExit の後）
     bool poll();
     bool running() const { return running_; }
-    bool lost() const    { return state_ == XR_SESSION_STATE_LOSS_PENDING || instanceLost_; }   // 接続が切れて終わった
+    bool lost() const    { return state_ == XR_SESSION_STATE_LOSS_PENDING || lost_; }   // 接続が切れて終わった
     bool visible() const { return state_ == XR_SESSION_STATE_VISIBLE || state_ == XR_SESSION_STATE_FOCUSED; }
     void requestExit();
 
@@ -42,6 +42,11 @@ public:
         XrDuration period = 0;     // HMD の 1 コマの長さ（ns）
         bool       draw = false;   // 描く必要がある（かぶっていない間などは false）
         Eye        eye[2];
+        XrVector3f head() const    // 両目のまん中
+        {
+            const XrVector3f &l = eye[0].pose.position, &r = eye[1].pose.position;
+            return { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) };
+        }
     };
     // 次のコマの番まで待ち、頭の位置とボタンを読む。false = 失敗
     bool beginFrame(Frame& f, std::string& error);
@@ -83,11 +88,11 @@ private:
     struct Chain  { XrSwapchain chain = XR_NULL_HANDLE; std::vector<XrSwapchainImageD3D11KHR> images; int w = 0, h = 0; };
     bool ok(XrResult r, const char* what, std::string& error);
     std::string text(XrResult r) const;
-    bool connect(const std::atomic<bool>& stop, std::string& error);
+    bool connect(const std::atomic<bool>& stop, std::string& error);          // createInstance と createDevice
     bool makeInstance(std::string& error);
     void dropInstance();
     bool createInstance(const std::atomic<bool>& stop, std::string& error);
-    bool createDevice(const std::atomic<bool>& stop, bool& restarted, std::string& error);   // restarted: 待つ間に SteamVR が起動し直した
+    bool createDevice(const std::atomic<bool>& stop, std::string& error);
     bool createSpace(std::string& error);
     bool createPictures(std::string& error);
     bool createActions(std::string& error);
@@ -105,7 +110,7 @@ private:
     XrSession  session_ = XR_NULL_HANDLE;
     XrSpace    space_ = XR_NULL_HANDLE;   // 頭の位置の基準（部屋に固定）
     XrSessionState state_ = XR_SESSION_STATE_UNKNOWN;
-    bool running_ = false, ended_ = false, instanceLost_ = false;
+    bool running_ = false, ended_ = false, lost_ = false;
     Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter_;
     Microsoft::WRL::ComPtr<ID3D11Device> dev_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx_;

@@ -772,7 +772,7 @@ private:
     mutable int    loggedGridSrc_ = -2;   // ログに出した格子の出どころ・周期（logGridChange）
     mutable double loggedGridPer_ = 0;
     void logGridChange(int src, double perNs) const;
-    mutable int lastGridSrc_ = -1;      // vblankGrid の出どころ（2 = VRR の間の自分で刻む拍、1 = ウィンドウのモニター、0 = DWM、-1 = なし。CSV の vb_src）
+    mutable int lastGridSrc_ = -1;      // vblankGrid の出どころ（2 = 自分で刻む拍（VRR の間・HMD に合わせている間）、1 = ウィンドウのモニター、0 = DWM、-1 = なし。CSV の vb_src）
     QQuickWindow* presentWindow_ = nullptr;
     // swap の回数と時間（CSV の swaps / swap_ms / swap_max_ms。前に出たコマから今のコマが出るまで）
     std::atomic<qint64> afterRenderNs_{0};   // 描画が書く

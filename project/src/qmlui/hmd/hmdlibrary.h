@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QThreadPool>
 #include <atomic>
+#include <utility>
 #include <vector>
 
 class HmdLibrary : public QObject
@@ -49,6 +50,7 @@ private:
     void publish();                           // 今のページをパネルへ
     void nextThumb();                         // 今のページの、まだ無いサムネイルを 1 つ作り始める
     int  pages() const;
+    std::pair<size_t, size_t> pageRange() const;   // 今のページの行（始め、終わりの次）
 
     int     tab_ = HmdFiles::Here;
     QString folder_;                          // 登録フォルダの中で開いている所（空 = 登録フォルダの一覧）

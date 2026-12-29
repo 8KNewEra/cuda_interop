@@ -471,7 +471,7 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
   16K60 10bit（2×2 タイル）を 360° で映して 60fps、Display 0.71 ms。
 - 実機（2026-12-28、魚眼・キューブマップ・EAC）: `tools/test_vr` の 4 本とも自動判定・展開・上下の面の向きが正しく、面の境目にずれなし。
   16K60 10bit（2×2 タイル。AV1 と HEVC）を各形式で映して 60fps、Display 0.4〜0.6 ms（ヒストグラム・波形・性能パネルを出したまま）。
-- まだ: 本物の MV-HEVC、HDR の VR 素材。両目を出すのは HMD の段階（MV-HEVC のもう一方の目は、Ada では NVDEC で出せない）。
+- まだ: 本物の MV-HEVC、HDR の VR 素材。並べた立体は HMD で両目に出す（MV-HEVC のもう一方の目は、Ada では NVDEC で出せない）。
 
 ## 9. ヒストグラム
 

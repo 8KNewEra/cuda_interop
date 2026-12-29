@@ -27,13 +27,11 @@ Basis basisOf(const XrQuaternionf& q)
 // 今見ている方の、少し下に置く
 void HmdControls::place(const HmdSession::Frame& f)
 {
-    const XrVector3f &l = f.eye[0].pose.position, &r = f.eye[1].pose.position;
-    const XrVector3f head = { 0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z) };
     const XrVector3f d = basisOf(f.eye[0].pose.orientation).forward;
     const float yaw = std::atan2(d.x, -d.z), look = std::asin(std::clamp(d.y, -1.0f, 1.0f));
     const float pitch = std::max((std::fabs(look) > kLevel ? look : 0.0f) - kBelow, -1.4f);
     const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
-    overlay_.pose.position = add(head, { sy * cp, sp, -cy * cp }, kDist);
+    overlay_.pose.position = add(f.head(), { sy * cp, sp, -cy * cp }, kDist);
     // 縦軸で yaw、その後に横軸で pitch だけ回す（板の表は +z で、頭を向く）
     const float a = -0.5f * yaw, b = 0.5f * pitch;
     overlay_.pose.orientation = { std::cos(a) * std::sin(b), std::sin(a) * std::cos(b), -std::sin(a) * std::sin(b), std::cos(a) * std::cos(b) };

@@ -61,7 +61,6 @@ struct HmdFeed
     HmdSmall pool[3][kSmalls];     // 1/2・1/4・同じ大きさ。行き来しても作り直さない（作り直すと 10〜25 ms 止まる）
     HmdSmall* small = pool[0];     // 今使っている方
     int    newest = -1;            // 縮めた画像の一番新しいもの（-1 = 使わない）
-    void   dropSmalls() { newest = -1; smallFresh = false; for (auto& set : pool) for (HmdSmall& s : set) s.valid = false; }   // 古い中身を後で使わない
     bool   smallFresh = false;     // newest は今の処理後から作った（画面の表示が使ってよい）
     int    floorK = 1;             // メモリが足りず 1/2 を作れないとき 4（1/4 で代える）
     bool   smallFailed = false;    // 1/4 も確保できなかった（全解像度から描く）
@@ -73,6 +72,11 @@ struct HmdFeed
     std::atomic<qint64> drawNs{0};    // 両目の描画の GPU の時間（平均）
     std::atomic<qint64> frames{0}, late{0}, fresh{0};   // 描いたコマ、間に合わなかったコマ、動画の新しいコマ（通し）
     std::atomic<int> wantK{1};     // HMD が欲しい縮め方（HMD のスレッドが決める）
+
+    bool createEvents();
+    void destroyEvents();
+    void dropSmalls();             // 縮めた画像の中身を、後で使わない
+    void forget();                 // 映すコマが無くなった。メモリが足りなかったことも忘れる（次の動画は小さいかもしれない）
 };
 
 // 片目。位置は正面にした所から（m。x 右・y 上・z 前）、画角は正接（左・下は負）

@@ -260,7 +260,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 
 ## 8. 今後の予定
 
-順番に進めるもの（2026-12-27 に決めた）: Log ＋ LUT（済み）→ 波形モニター（CUDA。済み）→ VR 素材の 2D 表示（済み。MV-HEVC と HDR の VR 素材は、素材があれば確かめる）→ RTX Video SDK（試した。超解像は差が小さく見送り、AI HDR の代わりに自前の HDR 化を入れた: `tools/rtx_video_proto`）→ HMD（PICO 4 Ultra。映像とボタン操作を入れた: `RENDER_CORE.md` 10。次は HMD の中の操作パネル）。
+順番に進めるもの（2026-12-27 に決めた）: Log ＋ LUT（済み）→ 波形モニター（CUDA。済み）→ VR 素材の 2D 表示（済み。MV-HEVC と HDR の VR 素材は、素材があれば確かめる）→ RTX Video SDK（試した。超解像は差が小さく見送り、AI HDR の代わりに自前の HDR 化を入れた: `tools/rtx_video_proto`）→ HMD（済み。PICO 4 Ultra で確認。操作パネルとファイル一覧も: `RENDER_CORE.md` 10）。
 Log は、S-Log3 を確かめた後に V-Log・C-Log3・Apple Log を足す。ほかの候補:
 
 | 候補 | 要る場面 | 手間の見込み |
