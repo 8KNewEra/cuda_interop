@@ -22,7 +22,7 @@ class GpuTimer
 {
 public:
     struct Marks { cudaEvent_t start = nullptr, begin = nullptr, end = nullptr; bool busy = false; };
-    ~GpuTimer() { for (Marks& m : ring_) for (cudaEvent_t e : { m.start, m.begin, m.end }) if (e) cudaEventDestroy(e); }
+    ~GpuTimer() { for (const Marks& m : ring_) for (cudaEvent_t e : { m.start, m.begin, m.end }) if (e) CUDA_OK(cudaEventDestroy(e)); }
     bool create()
     {
         for (Marks& m : ring_) for (cudaEvent_t* e : { &m.start, &m.begin, &m.end }) if (!CUDA_OK(cudaEventCreate(e))) return false;
@@ -269,7 +269,7 @@ void HmdOutput::loop(HmdSession& session)
         GpuTimer timer;
         ~Work()
         {
-            if (stream) { cudaStreamSynchronize(stream); cudaStreamDestroy(stream); }
+            if (stream) { CUDA_OK(cudaStreamSynchronize(stream)); CUDA_OK(cudaStreamDestroy(stream)); }
             tex.release();
             sync.destroy();
         }

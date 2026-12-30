@@ -220,8 +220,7 @@ bool HmdSession::createDevice(const std::atomic<bool>& stop, std::string& error)
         XrGraphicsRequirementsD3D11KHR need{ XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR };
         if (!ok(xr_.GetD3D11GraphicsRequirementsKHR(instance_, system_, &need), "xrGetD3D11GraphicsRequirementsKHR", error)) return false;
         for (UINT i = 0; factory->EnumAdapters1(i, adapter_.ReleaseAndGetAddressOf()) == S_OK; ++i) {
-            adapter_->GetDesc1(&desc);
-            if (desc.AdapterLuid.LowPart == need.adapterLuid.LowPart && desc.AdapterLuid.HighPart == need.adapterLuid.HighPart) break;
+            if (SUCCEEDED(adapter_->GetDesc1(&desc)) && desc.AdapterLuid.LowPart == need.adapterLuid.LowPart && desc.AdapterLuid.HighPart == need.adapterLuid.HighPart) break;
             adapter_.Reset();
         }
         if (adapter_) break;
@@ -421,8 +420,7 @@ void HmdSession::close()
     actions_ = XR_NULL_HANDLE;
     running_ = hasPicture_ = false;
 
-    // D3D11 は、放したテクスチャを次に命令を出すときまで残す。デバイスはランタイムが持ったままになるので（SteamVR）、
-    //   ここで出しておかないと、オンにするたびに約 0.75 GB 残る
+    // D3D11 は、放したテクスチャを次に命令を出すときまで残す。デバイスは SteamVR が持ったままになるので、ここで出しておく（RENDER_CORE.md 10.5）
     if (ctx_) { ctx_->ClearState(); ctx_->Flush(); }
     ctx_.Reset();
     dev_.Reset();

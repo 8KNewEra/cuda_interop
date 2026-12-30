@@ -394,8 +394,8 @@ void HmdPanel::drawSetting(QPainter& p, const Look& k) const
         p.setPen(QPen(kMuted, 3, Qt::SolidLine, Qt::RoundCap));
         p.drawArc(QRectF(x - 6, y - 10, 20, 20), -50 * 16, 100 * 16);
         // Windows の名前は「ヘッドホン (機器の名前)」。せまいので機器の名前だけを、2 行まで
-        const int l = player_.audio.indexOf(QLatin1Char('(')), r = player_.audio.lastIndexOf(QLatin1Char(')'));
-        const QString name = l > 0 && r > l + 1 ? player_.audio.mid(l + 1, r - l - 1) : player_.audio;
+        const int from = player_.audio.indexOf(QLatin1Char('(')), to = player_.audio.lastIndexOf(QLatin1Char(')'));
+        const QString name = from > 0 && to > from + 1 ? player_.audio.mid(from + 1, to - from - 1) : player_.audio;
         p.setFont(font(20));
         p.setPen(kText);
         const QRectF t(b.left() + 58, b.top() + 4, b.width() - 66, b.height() - 8);

@@ -195,7 +195,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 
 - ファイルを足す・消すときは `cuda_interop.pro`（QML は `qml.qrc`・`qml/qmldir` も）に登録して、**qmake をやり直して**からビルドする。
 - 要る DLL はビルドの後に exe の横へコピーされる（`.pro` の `DEPLOY_DLLS`）。`cuda_kernels/` の `.h` / `.cuh` を変えると全カーネルを作り直す。
-- 使っている PC: RTX 5000 Ada × 4、RTX 4080 SUPER、RTX 2070 など。資料の実測は、どの GPU で測ったかを添えてある。
+- 使っている PC: RTX 5000 Ada × 4、RTX 5090、RTX 4080 SUPER、RTX 2070 など。資料の実測は、どの GPU で測ったかを添えてある。
 
 ## 5. 環境変数（診断・比較用）
 

@@ -49,11 +49,12 @@ public:
             const double  sec = double(in.nowNs - since_) / 1e9, got = double(in.fresh - fresh0_) / sec;
             const bool settled = !settling_;
             startCheck(in, false);
-            // 続いたときだけ。HMD を外すと、見ていないと分かるまでの約 1 秒に、間に合わないコマがまとまって出る（次に見る前に「見ていない」になる）
+            // どちらも、2 回続いたときだけやめる。
+            // 間に合わないコマ: HMD を外すと、「見ていない」に変わるまでの約 1 秒にまとまって出る（次の確認より先に変わる）
             const bool behind = settled && f > 0 && double(l) > (kLate + idleLate_) * double(f + l);
             behind_ = behind ? behind_ + 1 : 0;
             if (behind_ >= 2) return giveUp("HMD の描画が間に合わない", in);
-            // モニターの拍で作るより少なければ意味がない。ループや場面の切れ目でも一度は減るので、続いたときだけ
+            // 新しいコマ: モニターの拍で作るより少なければ意味がない。ループや場面の切れ目でも一度は減る
             const bool fewer = settled && in.monitorNs > in.hmdNs && got < 0.95 * std::min(in.fps, 1e9 / in.monitorNs);
             fewer_ = fewer ? fewer_ + 1 : 0;
             if (fewer_ >= 2) return giveUp("新しいコマが増えない", in);
@@ -64,7 +65,7 @@ public:
 private:
     // 残りは、ランタイムの合成と揺れの分
     static constexpr double  kEnter = 0.95, kLeave = 1.30;   // （仕事 ＋ HMD の描画）÷ HMD の 1 周期
-    static constexpr double  kLate = 0.10;                   // 間に合わないコマが、もともとの割合よりこれだけ増えたらやめる
+    static constexpr double  kLate = 0.10;                   // 間に合わないコマが、もともとの割合よりこれだけ多い状態が続いたらやめる
     static constexpr int64_t kCheck = 3'000'000'000, kHoldMin = 30'000'000'000, kHoldMax = 480'000'000'000;
 
     // モニターの拍の間の、間に合わないコマの割合。ほかのソフトの負荷などでもともと遅れていれば、こちらのせいにしない

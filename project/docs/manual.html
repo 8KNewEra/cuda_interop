@@ -556,7 +556,7 @@ figure.shot figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; 
   <li>書き出しの設定を開くと、保存名の末尾に上の目印が付きます。360°・180°・立体は、動画の中にも形式を記載します（タイル分割を除く。MOV は立体を記載できません）。</li>
 </ul>
 <h3 id="hmd">HMD に表示する</h3>
-<p>SteamVR で使える HMD（PICO 4 Ultra で確認）に映像を表示します。VR の映像は頭の向きに合わせて見回せ、立体は左右の目に分かれます。普通の映像は、正面のスクリーンに表示します。</p>
+<p>SteamVR で使える HMD に映像を表示します（PICO 4 Ultra で確認）。VR の映像は頭の向きに合わせて見回せ、立体は左右の目に分かれます。普通の映像は、正面のスクリーンに表示します。</p>
 <ol>
   <li>最初の 1 回だけ、SteamVR の設定の「OpenXR」で、SteamVR を OpenXR ランタイムにします。</li>
   <li>HMD を PC につなぎ、HMD の中に SteamVR の部屋が見える状態にします（PICO は PICO Connect を使います）。</li>
@@ -589,10 +589,12 @@ figure.shot figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; 
   <li>画像処理の結果は HMD にも反映されます。表示ツール（比較・ゼブラなど）は出ません。HDR の映像は SDR に変換して表示します。</li>
   <li>PC の画面は、そのまま使えます。ケーブルが抜けても PC の再生は続き、つなぎ直すと HMD の表示も戻ります。</li>
   <li>GPU が 2 枚以上あるときは、このソフトの画面と HMD が同じ GPU を使っている必要があります。</li>
-  <li>HMD への表示を何度もオン / オフすると、GPU のメモリが少しずつ減ります（PICO 4 Ultra で 1 回に約 0.4 GB）。SteamVR を起動し直すと戻ります。</li>
+  <li>16K の動画では、GPU のメモリを SteamVR の分も含めて約 17 GB 使います（RTX 5090 と PICO 4 Ultra で測った値）。</li>
+  <li>オン / オフを繰り返すと、GPU のメモリの空きが 1 回に約 0.4 GB ずつ減ります。SteamVR を起動し直すと戻ります。</li>
 </ul>
 <h4>映らないとき</h4>
-<p>「HMD の準備ができていません」や、Steam の「ゲームはすでに実行されています」が出るときは、次の順にやり直してください。このソフトは開いたままでかまいません。</p>
+<p>「HMD の準備ができていません」や、Steam の「ゲームはすでに実行されています」が出るときは、次の順にやり直してください。このソフトは開いたままでかまいません。
+GPU を交換したり無効にしたりした後に映らないときも、同じ手順です。</p>
 <ol>
   <li>SteamVR・Steam・PICO Connect をすべて終了します。</li>
   <li>HMD をつなぎ直して、SteamVR に入ります。</li>
