@@ -9,6 +9,7 @@
 #include <cuda_d3d11_interop.h>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 constexpr float  kScreenMin = HmdPanel::kScreenMin, kScreenMax = HmdPanel::kScreenMax, kDistMin = HmdPanel::kDistMin, kDistMax = HmdPanel::kDistMax;
@@ -286,7 +287,7 @@ void HmdOutput::loop(HmdSession& session)
     qint64  reportAt = mono_now_ns() + kReportNs, exitBy = 0;
     float   yaw = 0;
     XrVector3f center{};
-    bool centered = false, stickUsed = false, shown = false;
+    bool centered = false, stickUsed = false, shown = false, worn = false;
     bool black = false;                 // 今渡してあるのは真っ黒の絵
     int errors = 0;
     HmdControls controls;
@@ -309,6 +310,8 @@ void HmdOutput::loop(HmdSession& session)
         f.period = steady.add(f.period);
         const qint64 tickNs = tick.add(f.time, f.period, mono_now_ns());
         if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
+        if (std::exchange(worn, session.visible()) && !worn)
+            QMetaObject::invokeMethod(this, [] { qInfo().noquote() << "[mem] HMD を外した:" << gpuMemoryText(); }, Qt::QueuedConnection);
         const bool recenter = f.draw && session.visible() && (!centered || session.recenterPressed());
         if (recenter) {
             const XrQuaternionf& q = f.eye[0].pose.orientation;
@@ -377,7 +380,7 @@ void HmdOutput::loop(HmdSession& session)
                 black = session.submitBlack(f, err);
                 if (!black && ++errors >= 10) throw QString::fromStdString(err);
             }
-        }
+        } else if (!session.hasPicture()) black = session.submitBlack(f, err);   // まだかぶっていない。外している間は、最後の絵を渡し続ける（endFrame）
         const qint64 t0 = mono_now_ns();
         if (session.endFrame(f, black || drawn != HmdDrawn::None, controls.overlay(), err)) { if (!f.draw) errors = 0; }
         else if (++errors >= 10) throw QString::fromStdString(err);

@@ -49,7 +49,10 @@ public:
             const double  sec = double(in.nowNs - since_) / 1e9, got = double(in.fresh - fresh0_) / sec;
             const bool settled = !settling_;
             startCheck(in, false);
-            if (settled && f > 0 && double(l) > (kLate + idleLate_) * double(f + l)) return giveUp("HMD の描画が間に合わない", in);
+            // 続いたときだけ。HMD を外すと、見ていないと分かるまでの約 1 秒に、間に合わないコマがまとまって出る（次に見る前に「見ていない」になる）
+            const bool behind = settled && f > 0 && double(l) > (kLate + idleLate_) * double(f + l);
+            behind_ = behind ? behind_ + 1 : 0;
+            if (behind_ >= 2) return giveUp("HMD の描画が間に合わない", in);
             // モニターの拍で作るより少なければ意味がない。ループや場面の切れ目でも一度は減るので、続いたときだけ
             const bool fewer = settled && in.monitorNs > in.hmdNs && got < 0.95 * std::min(in.fps, 1e9 / in.monitorNs);
             fewer_ = fewer ? fewer_ + 1 : 0;
@@ -85,7 +88,7 @@ private:
     }
     bool set(bool on, const char* why, const In& in)
     {
-        if (on != on_) { on_ = on; why_ = why; fewer_ = 0; paused_ = false; if (on) startCheck(in, true); }
+        if (on != on_) { on_ = on; why_ = why; fewer_ = behind_ = 0; paused_ = false; if (on) startCheck(in, true); }
         return on_;
     }
     // やめて、しばらく見送る（繰り返すほど長く）
@@ -97,7 +100,7 @@ private:
     }
 
     bool    on_ = false, settling_ = false, paused_ = false;
-    int     fewer_ = 0;
+    int     fewer_ = 0, behind_ = 0;   // 続けて当てはまった回数
     double  idleLate_ = 0;
     int64_t idleAt_ = 0, idleFrames_ = 0, idleLateN_ = 0;
     const char* why_ = "";

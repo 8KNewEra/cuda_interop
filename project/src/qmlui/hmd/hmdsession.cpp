@@ -420,6 +420,12 @@ void HmdSession::close()
     session_ = XR_NULL_HANDLE;
     actions_ = XR_NULL_HANDLE;
     running_ = hasPicture_ = false;
+
+    // D3D11 は、放したテクスチャを次に命令を出すときまで残す。デバイスはランタイムが持ったままになるので（SteamVR）、
+    //   ここで出しておかないと、オンにするたびに約 0.75 GB 残る
+    if (ctx_) { ctx_->ClearState(); ctx_->Flush(); }
+    ctx_.Reset();
+    dev_.Reset();
 }
 
 void HmdSession::requestExit()
@@ -482,7 +488,8 @@ bool HmdSession::beginFrame(Frame& f, std::string& error)
     for (int i = 0; i < 2; ++i) {
         f.eye[i].pose = tracked ? v[i].pose : kIdentity;
         if (!position) f.eye[i].pose.position = { 0, 0, 0 };
-        f.eye[i].fov = v[i].fov;
+        const XrFovf& a = v[i].fov;
+        f.eye[i].fov = a.angleRight > a.angleLeft && a.angleUp > a.angleDown ? a : XrFovf{ -0.8f, 0.8f, 0.8f, -0.8f };   // 取れないとき（黒い絵にだけ使う）
     }
     f.draw = f.draw && tracked;
     return true;
@@ -570,7 +577,7 @@ bool HmdSession::endFrame(const Frame& f, bool show, const Overlay& o, std::stri
     // 後のものほど手前
     const XrCompositionLayerBaseHeader* layers[4];
     uint32_t count = 0;
-    if (show && hasPicture_ && f.draw) layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+    if (show && hasPicture_) layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
     XrCompositionLayerQuad quad[3];
     int quads = 0;
     auto add = [&](const Chain& c, const XrRect2Di& part, const XrPosef& pose, float w, float h) {
