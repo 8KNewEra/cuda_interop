@@ -8,6 +8,7 @@
 #include <atomic>
 #include "qaudiosink.h"
 #include "src/main/__global__.h"
+#include "src/videoprocess/audio_speed.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -92,7 +93,7 @@ private:
     // pump の周期（ms）。バッファの深さより十分短くすること。
     static const int kPumpMs = 10;
 
-    // ★ 映像とこれ以上ずれたら合わせ直す（秒）。バッファの深さより大きく。
+    // ★ 映像とこれ以上ずれたら合わせ直す（等速での秒。倍速では AudioSpeed::scale 倍）。バッファの深さより大きく。
     static constexpr double kResyncSec = 0.35;
 
     // ★ 合わせ直した直後の待ち（ms）。シークは目標の手前へ着地するので、
@@ -191,7 +192,9 @@ private:
     double rate_v0_    = -1.0;     // 計測区間の開始時の映像位置
     double last_v_     = -1.0;     // 直前の pump で見た映像位置（飛びの検出）
     double rate_ema_   = 0.0;      // 実効速度（素材秒 / 実秒）の平滑値。0 = 未計測
-    int    rate_votes_ = 0;        // 速度を変えるべき計測が何回続いたか
+    double err_sum_    = 0.0;      // 計測区間のズレ（音 − 映像、素材の秒）の合計と回数
+    int    err_n_      = 0;
+    AudioSpeed speed_ctl_;         // 鳴らす速度を決める
 
     // ★ デコーダが出せる上限の速度（素材秒 / 実秒）。飽和を観測したときの
     //   実効速度を覚えておく。0 = 飽和を観測していない（上限は設定より上）。
@@ -199,9 +202,6 @@ private:
     //   鳴らし始める。待つと切り替え直後の約 1 秒（計測 2 回ぶん）、出せない
     //   速度で鳴らして待機と再開を繰り返し、音が途切れ途切れになる。
     double capacity_ = 0.0;
-
-    // 切り替え直後の最初の計測か（1 回で反映する）
-    bool   fresh_setting_ = false;
 
     double initialSpeed() const;   // 切り替え直後に鳴らし始める速度
 
@@ -228,10 +228,8 @@ private:
     // 計測区間（ms）。映像位置はコマ単位でしか進まないので短すぎると揺れる。
     static const int kRateWindowMs = 500;
 
-    // 速度を変える閾値（設定速度に対する比）と刻み。細かく変えるとグラフの
-    // 作り直しが続くので、刻んで揃え、2 回続いたときだけ変える。
+    // 設定の速度に届いているとみなす幅（設定に対する割合。上限を覚えるとき）
     static constexpr double kSpeedTolerance = 0.05;
-    static constexpr double kSpeedStep      = 0.05;
 
     // ★ 先行がこれ未満なら巻き戻さずに待つ（秒）。これ以上は意図的な後方
     //   シークかループの折り返しとみなしてシークする。
@@ -245,7 +243,8 @@ private:
 
     // --- 診断 ---
     quint64 underrun_ = 0;   // 詰めに来た時点でデバイスが空だった回数
-    quint64 resync_   = 0;   // 映像に合わせ直した回数
+    quint64 resync_   = 0;   // 映像に合わせ直した回数（音が飛ぶ）
+    quint64 waits_    = 0;   // 音が先に行きすぎて映像を待った回数（音が途切れる）
 
     // ★ 追従できている間のズレの最大値（秒）。しきい値を超えたものは
     //   合わせ直して resync_ に数えるので、ここには入らない。

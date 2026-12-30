@@ -78,8 +78,8 @@ void audio_decode::shutdown()
         const double avg = (double)pump_us_ / pump_n_ / 1000.0;
         const double dec = (double)decode_us_ / pump_n_ / 1000.0;
         qDebug().noquote()
-            << QString("[audio] 追従中のズレ最大 %1 ms (合わせ直し %2 ms で発動)"
-                       "  枯渇 %3 回 / 位置合わせ %4 回"
+            << QString("[audio] 追従中のズレ最大 %1 ms (合わせ直しは 等速で %2 ms・倍速では速度倍)"
+                       "  枯渇 %3 回 / 位置合わせ %4 回 / 映像待ち %10 回"
                        "  pump 間隔 平均 %5 ms (最大 %6 ms, 目標 %7 ms)"
                        "  うちデコード %8 ms  (sink %9 ms)")
                    .arg(err_worst_ * 1000.0, 0, 'f', 1)
@@ -87,7 +87,7 @@ void audio_decode::shutdown()
                    .arg((qulonglong)underrun_).arg((qulonglong)resync_)
                    .arg(avg, 0, 'f', 1)
                    .arg(pump_worst_us_ / 1000.0, 0, 'f', 1)
-                   .arg(kPumpMs).arg(dec, 0, 'f', 1).arg(kBufferMs);
+                   .arg(kPumpMs).arg(dec, 0, 'f', 1).arg(kBufferMs).arg((qulonglong)waits_);
     }
 
     if (pump_n_) {
@@ -424,6 +424,8 @@ void audio_decode::seekToSeconds(double sec)
 
     cur_sec_   = sec;
     skip_until_ = sec;        // ★ 目標に届くまで捨てる（上の説明）
+    err_sum_   = 0.0;         // シーク前のズレは使わない
+    err_n_     = 0;
     eof_       = false;
     since_resync_.restart();
 }
@@ -545,23 +547,21 @@ bool audio_decode::decodeOne(QByteArray& pcm)
 // =============================================================================
 void audio_decode::resetVideoRate()
 {
-    rate_v0_    = -1.0;
-    last_v_     = -1.0;
-    rate_votes_ = 0;
+    rate_v0_ = -1.0;
+    last_v_  = -1.0;
+    err_sum_ = 0.0;
+    err_n_   = 0;
     rate_clock_.invalidate();
     // rate_ema_ は残す。シークしてもデコーダの性能は変わらないので、
     // 測り直しが済むまでは前の値のほうが当たっている。
 }
 
-// 切り替え直後に鳴らし始める速度。上限が分かっていれば最初からそこに合わせる。
-//   丸め方は updateVideoRate の目標速度と揃えること（揃わないと最初の計測で
-//   同じ速度へ作り直しが走る）。
+// 切り替え直後に鳴らし始める速度。上限が分かっていれば最初からそこに合わせる
 double audio_decode::initialSpeed() const
 {
     if (capacity_ <= 0.0 || capacity_ >= setting_speed_ * (1.0 - kSpeedTolerance))
         return setting_speed_;
-    const double t = std::round(capacity_ / kSpeedStep) * kSpeedStep;
-    return std::max((double)kSpeedStep, std::min(t, setting_speed_));
+    return std::max(0.05, capacity_);
 }
 
 // 出せるか分からない速度か。
@@ -574,10 +574,10 @@ bool audio_decode::needProbe() const
 
 void audio_decode::startProbe()
 {
-    probing_       = true;
-    waiting_       = false;
-    fresh_setting_ = false;     // プローブの結果で直接決めるので不要
-    rate_ema_      = 0.0;       // 古い計測を使わない
+    probing_  = true;
+    waiting_  = false;
+    rate_ema_ = 0.0;       // 古い計測を使わない
+    speed_ctl_.reset(true);
     resetVideoRate();
     flushDevice();
     probe_clock_.restart();
@@ -635,38 +635,23 @@ void audio_decode::updateVideoRate(double v)
     // プローブ中は pump 側が結果を見て鳴らし始める
     if (probing_) return;
 
-    // ---- 目標速度 ----
-    //   設定より速くはしない（映像が設定より速く進むことは無い。あれば計測の揺れ）。
-    //   ほぼ設定どおりなら設定値そのもの。外れていれば kSpeedStep に丸める。
-    double target;
-    if (rate_ema_ >= setting_speed_ * (1.0 - kSpeedTolerance)) {
-        target = setting_speed_;
-    } else {
-        target = std::round(rate_ema_ / kSpeedStep) * kSpeedStep;
-        // ★ std::clamp は lo > hi で未定義なので使わない（設定が極端に遅い場合）
-        target = std::max((double)kSpeedStep, std::min(target, setting_speed_));
-    }
+    // ---- 鳴らす速度（AudioSpeed）。ズレは区間の平均で渡す（映像の位置は 1 コマごとにしか進まない）----
+    const bool   errOk = err_n_ >= 5;
+    const double err   = errOk ? err_sum_ / err_n_ : 0.0;
+    err_sum_ = 0.0;
+    err_n_   = 0;
+    const double from   = speed_;
+    const double target = speed_ctl_.next(rate, err, errOk, setting_speed_, from);
+    if (std::fabs(target - from) < 1e-6) return;
 
-    const bool fresh = fresh_setting_;
-    fresh_setting_ = false;
-
-    if (std::fabs(target - speed_) < 1e-6) { rate_votes_ = 0; return; }
-
-    // 1 回の計測だけでは変えない（重い GOP を 1 回踏んだだけで下げない）。
-    // ★ ただし切り替え直後は 1 回で反映する。initialSpeed() は前の設定での
-    //   観測から推した値なので、外れていたら早く直したほうがいい。
-    if (++rate_votes_ < (fresh ? 1 : 2)) return;
-    rate_votes_ = 0;
-
-    const double from = speed_;
     if (buildFilter(target, true)) {
         qDebug().noquote()
-            << QString("[audio] 映像の実効速度 %1 に合わせて %2 -> %3 で鳴らします (設定 %4)")
-                   .arg(rate_ema_, 0, 'f', 3).arg(from, 0, 'f', 2)
-                   .arg(target, 0, 'f', 2).arg(setting_speed_, 0, 'f', 2);
+            << QString("[audio] 速度 %1 -> %2（映像の実効速度 %3、ズレ %4 ms、設定 %5）")
+                   .arg(from, 0, 'f', 3).arg(target, 0, 'f', 3).arg(rate_ema_, 0, 'f', 3)
+                   .arg(err * 1000.0, 0, 'f', 0).arg(setting_speed_, 0, 'f', 2);
 
         // ★ queuedSeconds() * speed_ は、積んである古い速度の音を新しい速度で
-        //   素材時間に直してしまう。積み直しが済むまで合わせ直しを止める。
+        //   素材時間に直してしまう。積み直しが済むまでズレを測らない。
         since_resync_.restart();
     }
 }
@@ -726,7 +711,7 @@ void audio_decode::pump()
         setting_speed_ = g_AppSettings.video_speed_ratio;
         rate_ema_      = 0.0;      // 速度が変われば実効速度も変わるので測り直す
         resetVideoRate();
-        fresh_setting_ = true;
+        speed_ctl_.reset(true);
 
         // 出せるか分からない速度なら、測ってから鳴らす
         if (needProbe()) {
@@ -795,18 +780,22 @@ void audio_decode::pump()
         //   続きを鳴らせる。途切れはするが、同じ音は二度鳴らない。
         //   kWaitMaxSec を超える先行はユーザーの後方シークかループの折り返しな
         //   ので、従来どおり下でシークする。
-        if (!waiting_ && err > kResyncSec && err < kWaitMaxSec)
+        const double limit   = kResyncSec * AudioSpeed::scale(speed_);
+        const double waitMax = std::max(kWaitMaxSec, limit + 0.5);
+        if (!waiting_ && err > limit && err < waitMax) {
             waiting_ = true;
+            waits_++;
+        }
 
         if (waiting_) {
-            if (err > 0.0 && err < kWaitMaxSec)
+            if (err > 0.0 && err < waitMax)
                 return;                      // まだ先行している。書かない
             waiting_ = false;
             // 再開直後はデバイスが空なので、枯渇として数えないよう少し待たせる
             if (err <= 0.0) since_resync_.restart();
         }
 
-        if (std::fabs(err) > kResyncSec) {
+        if (std::fabs(err) > limit) {
             resync_++;
             seekToSeconds(v);
             return;           // 捨てる作業は次の周から
@@ -815,11 +804,14 @@ void audio_decode::pump()
         // ★ 同期の指標。合わせ直しの「後」で取ること。前で取ると終端の
         //   折り返しや大ジャンプを拾って尺に近い値が出る（それらは resync_）。
         if (std::fabs(err) > err_worst_) err_worst_ = std::fabs(err);
+        err_sum_ += err;
+        err_n_++;
     }
 
     // ★ 合わせ直した直後は、目標まで読み飛ばす間どうしてもデバイスが空になる。
     //   これは枯渇ではないので数えない（数えるとシークのたびに増える）。
-    if (settled && skip_until_ < 0.0 &&
+    //   音が映像より先に終わるファイルの終わりも同じ（ループするたびに増える）。
+    if (settled && skip_until_ < 0.0 && !filter_eof_ &&
         sink_->bytesFree() >= sink_->bufferSize()) {
         underrun_++;
     }

@@ -144,6 +144,7 @@ HEADERS += \
     $$PWD/src/videoprocess/decode_thread.h \
     $$PWD/src/videoprocess/audio_decode.h \
     $$PWD/src/videoprocess/audio_route.h \
+    $$PWD/src/videoprocess/audio_speed.h \
     $$PWD/src/videoprocess/cpu/cpudecode.h \
     $$PWD/src/videoprocess/cpu/upload_ring.h \
     $$PWD/src/videoprocess/cpu/pinned_frames.h \
