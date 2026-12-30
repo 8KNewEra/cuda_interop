@@ -256,7 +256,7 @@ void QmlApp::prepare()
                           .arg(QStringLiteral("自前の DXGI スワップチェーン（PresentHost）"))
                           .arg(g_vsync_text)
                           .arg(g_vsync_swap_interval)
-                          .arg(g_vsync_paced ? "使う" : "使わない（届いたらすぐ描く）");
+                          .arg(g_vsync_paced ? "使う" : "使わない（届いたらすぐ描く。HMD で見ている間は使う）");
 
     // カスタマイズ可能なスタイル（Windows スタイルは背景差し替えを嫌う）
     QQuickStyle::setStyle("Basic");

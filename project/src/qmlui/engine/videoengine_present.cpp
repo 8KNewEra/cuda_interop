@@ -154,7 +154,7 @@ bool VideoEngine::frameDue()
         eligible = i;
     }
     if (eligible < 0) return false;
-    if (!g_vsync_paced || !sync_) return true;   // vsync オフは処理の終わりを待たずに入れる（syncFront と同じ）
+    if (!display_paced() || !sync_) return true;   // vsync オフは処理の終わりを待たずに入れる（syncFront と同じ）
     for (int i = eligible; i >= 0; --i)
         if (sync_->wroteDone(ready_[size_t(i)].wrote)) return true;
     return false;

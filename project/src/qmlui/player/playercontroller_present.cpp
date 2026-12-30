@@ -377,7 +377,7 @@ bool PlayerController::updatePacingInner(const char*& why)
         if (!pacingEnv_) RENDER_LOG << "[PlayerController] 表示のペースを使わない（CUDA_VIEWER_PACING=0）";
     }
     if (!pacingEnv_ || !engine_) { why = "CUDA_VIEWER_PACING=0"; return false; }
-    if (!g_vsync_paced) { why = "vsync オフ・高速（ドライバ）"; return false; }   // 届いたらすぐ描く
+    if (!display_paced()) { why = "vsync オフ・高速（ドライバ）"; return false; }   // 届いたらすぐ描く
     if (pause_flag)                          { why = "一時停止";   return false; }
     if (reverse_flag)                        { why = "逆再生";     return false; }
     if (encode_state != STATE_NOT_ENCODE)    { why = "エンコード"; return false; }
@@ -408,7 +408,7 @@ bool PlayerController::updatePacingInner(const char*& why)
 
 void PlayerController::syncDecodeSkip()
 {
-    const bool active = pacingOn_ && overRefresh_ && g_vsync_paced && run_decode_thread;
+    const bool active = pacingOn_ && overRefresh_ && run_decode_thread;
     if (active && engine_) {
         qint64 vb = 0; double per = 0;
         if (engine_->vblankGrid(vb, per) && per > 0) {

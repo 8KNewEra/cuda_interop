@@ -217,7 +217,7 @@ bool VideoEngine::syncFront()
     }
     int pick = eligible;
     // vsync オン: GPU の処理が終わっていないコマは入れない（描画がそれを待って vblank に遅れる）。vsync オフは待たない
-    if (g_vsync_paced) {
+    if (display_paced()) {
         auto done = [&](const ReadyFrame& r) { return !sync_ || sync_->wroteDone(r.wrote); };
         while (pick >= 0 && !done(ready_[size_t(pick)])) --pick;
         // 出してよいのに処理が終わっていないコマ（pick より新しい分）: この sync は見送った（処理の遅れ。classifyMiss）

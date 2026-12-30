@@ -61,6 +61,9 @@ private:
 //   設定を変えたらアプリの再起動で反映（swap interval はウィンドウを作るときに決まる）
 inline int     g_vsync_swap_interval = 1;
 inline bool    g_vsync_paced         = true;
+// HMD で見ている間（VideoEngine::chooseHmdClock が書く）。HMD は必ず自分のリフレッシュで出すので、vsync オフでも表示のペースを使う
+inline std::atomic<bool> g_hmd_paced{false};
+inline bool display_paced() { return g_vsync_paced || g_hmd_paced.load(std::memory_order_acquire); }
 inline QString g_vsync_text;            // 動画情報・ログ用（例「On · G-SYNC」。RENDER_CORE.md 2.5）
 
 // 表示に回らないコマを表示用 GPU へ送らない（docs/RENDER_CORE.md 2.3「表示しないコマを送らない」）

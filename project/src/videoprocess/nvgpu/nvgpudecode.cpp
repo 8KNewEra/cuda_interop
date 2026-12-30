@@ -699,9 +699,9 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     //   vsync オンでは表示の処理がデータを待って vblank に間に合わず、表示が 34fps・17fps に落ちていた。
     //   2 つ前を待てば、転送は 2 本ずつ重なって流れるので運べる量は変わらず、遅れは約 2 コマ分になる
     //   （16K・4 GPU・圧縮なしの 4 倍速で、遅れ 61 → 14ms・147 → 28ms、vsync オンの表示 60fps・進み 140 / 72 コマ/秒）。
-    //   vsync オフ・高速（g_vsync_paced = false）は待たない: 届いたコマを全部描くので表示の GPU の仕事が多く、待つと
+    //   vsync オフ・高速（display_paced() = false）は待たない: 届いたコマを全部描くので表示の GPU の仕事が多く、待つと
     //   デコード側の転送と重なりにくくなって 137 → 122fps に落ちた。締め切りが無いので遅れても速さは落ちない
-    if (Frame.decode_ready && g_vsync_paced) {
+    if (Frame.decode_ready && display_paced()) {
         readyFifo_.push_back(Frame.decode_ready);
         while ((int)readyFifo_.size() > kReadyDepth) {
             CUDA_OK(cudaEventSynchronize(readyFifo_.front()));   // その枠の印は 4 コマ先まで記録し直されないので、このコマのもの

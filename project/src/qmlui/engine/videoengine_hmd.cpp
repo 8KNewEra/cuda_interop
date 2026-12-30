@@ -123,6 +123,7 @@ bool VideoEngine::hmdWatching() const
 //   HMD の描画と一緒に収まる間だけ、HMD の拍で作る（決め方は HmdPace。RENDER_CORE.md 10.3）
 void VideoEngine::chooseHmdClock(double fps)
 {
+    g_hmd_paced.store(hmdWatching(), std::memory_order_release);
     VblankClock& clock = VblankClock::instance();
     HmdPace::In in;
     in.nowNs = mono_now_ns();
