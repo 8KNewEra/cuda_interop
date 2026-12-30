@@ -51,7 +51,7 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
         e.h_uv.assign(kXferStage, nullptr);
         for (int s = 0; s < kXferStage && ok; s++) {
             ok = cudaHostAlloc((void**)&e.h_y[s],  ts.yBytes  * ts.h,       cudaHostAllocPortable) == cudaSuccess
-              && cudaHostAlloc((void**)&e.h_uv[s], ts.uvBytes * (ts.h / 2), cudaHostAllocPortable) == cudaSuccess;
+              && cudaHostAlloc((void**)&e.h_uv[s], ts.uvBytes * ts.uvRows, cudaHostAllocPortable) == cudaSuccess;
         }
     }
     if (!ok) {
@@ -62,7 +62,7 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
     }
     if (!e.codec)
         qDebug() << "[save_encode] GPU" << e.dev << "メインメモリ経由の 2 段コピー（"
-                 << kXferStage << "枠 ×" << (ts.yBytes * ts.h * 3 / 2) / (1024 * 1024) << "MB）";
+                 << kXferStage << "枠 ×" << (ts.yBytes * ts.h + ts.uvBytes * ts.uvRows) / (1024 * 1024) << "MB）";
     return true;
 }
 
@@ -117,14 +117,14 @@ void save_encode::transfer_remote(VideoEncoder& e, FrameSlot& fs, int s)
     // 表示用 GPU: D2H（e.st は呼び出し側で変換完了を待たせてある）
     ck(cudaStreamWaitEvent(e.st, e.h2d_ev[s], 0), "転送の枠の空き待ち");
     ck(cudaMemcpy2DAsync(e.h_y[s],  ts.yBytes,  fs.d_y,  fs.y_pitch,  ts.yBytes,  ts.h,     cudaMemcpyDeviceToHost, e.st), "転送（GPU → メインメモリ）");
-    ck(cudaMemcpy2DAsync(e.h_uv[s], ts.uvBytes, fs.d_uv, fs.uv_pitch, ts.uvBytes, ts.h / 2, cudaMemcpyDeviceToHost, e.st), "転送（GPU → メインメモリ）");
+    ck(cudaMemcpy2DAsync(e.h_uv[s], ts.uvBytes, fs.d_uv, fs.uv_pitch, ts.uvBytes, ts.uvRows, cudaMemcpyDeviceToHost, e.st), "転送（GPU → メインメモリ）");
     ck(cudaEventRecord(e.d2h_ev[s], e.st), "転送の完了の記録");
 
     // 別 GPU: H2D → AVFrame
     ck(cudaSetDevice(e.dev), "GPU の選択");
     ck(cudaStreamWaitEvent(e.rst, e.d2h_ev[s], 0), "転送の完了待ち");
     ck(cudaMemcpy2DAsync(out->data[0], out->linesize[0], e.h_y[s],  ts.yBytes,  ts.yBytes,  ts.h,     cudaMemcpyHostToDevice, e.rst), "転送（メインメモリ → GPU）");
-    ck(cudaMemcpy2DAsync(out->data[1], out->linesize[1], e.h_uv[s], ts.uvBytes, ts.uvBytes, ts.h / 2, cudaMemcpyHostToDevice, e.rst), "転送（メインメモリ → GPU）");
+    ck(cudaMemcpy2DAsync(out->data[1], out->linesize[1], e.h_uv[s], ts.uvBytes, ts.uvBytes, ts.uvRows, cudaMemcpyHostToDevice, e.rst), "転送（メインメモリ → GPU）");
     ck(cudaEventRecord(e.h2d_ev[s], e.rst), "転送の完了の記録");
     ck(cudaEventRecord(fs.ready, e.rst), "フレームの完了の記録");
     ck(cudaSetDevice(g_openglDeviceID), "GPU の選択");
@@ -137,7 +137,7 @@ void save_encode::transfer_peer(VideoEncoder& e, FrameSlot& fs)
     const TileSize ts = tileSize();
     AVFrame* out = fs.frame;
     ck(cudaMemcpy2DAsync(out->data[0], out->linesize[0], fs.d_y,  fs.y_pitch,  ts.yBytes,  ts.h,     cudaMemcpyDeviceToDevice, e.st), "転送（デバイス間）");
-    ck(cudaMemcpy2DAsync(out->data[1], out->linesize[1], fs.d_uv, fs.uv_pitch, ts.uvBytes, ts.h / 2, cudaMemcpyDeviceToDevice, e.st), "転送（デバイス間）");
+    ck(cudaMemcpy2DAsync(out->data[1], out->linesize[1], fs.d_uv, fs.uv_pitch, ts.uvBytes, ts.uvRows, cudaMemcpyDeviceToDevice, e.st), "転送（デバイス間）");
     ck(cudaEventRecord(fs.ready, e.st), "フレームの完了の記録");
 }
 

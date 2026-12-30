@@ -42,8 +42,10 @@ struct FrameSlot {
     //   別 GPU のタイル    : 転送の中継（cudaMallocPitch）。圧縮転送するタイルは使わない（nullptr）
     uint8_t* d_y = nullptr;
     size_t y_pitch = 0;
-    uint8_t* d_uv = nullptr;
+    uint8_t* d_uv = nullptr;      // 4:4:4 では U の面
     size_t uv_pitch = 0;
+    uint8_t* d_v = nullptr;       // 4:4:4 の V の面（ほかでは使わない）
+    size_t v_pitch = 0;
 
     // ★ submit 済みで、ワーカーがまだ avcodec_send_frame を終えていない。
     //   VideoEncoder::mtx で保護する。
@@ -137,6 +139,8 @@ public:
     bool srcRgba16 = false;
     // 10bit（P010）で書き出すか（encode_out_10bit。HEVC Main10 / AV1 10bit）。コンストラクタで決まる
     bool out10 = false;
+    // 色差の形式（encode_chroma）。コンストラクタで決まる
+    ChromaFmt chroma = CHROMA_420;
     // HDR のまま（BT.2020 の PQ / HLG）書き出すか（encode_keep_hdr）。true なら encode の srcTex は RGBA16F。コンストラクタで決まる
     bool hdrOut = false;
     // hdrOut のうち、元の Log に戻して書き出す（encode_keep_log）
@@ -273,8 +277,8 @@ private:
     int  encodeRingNo    = 0;
     int  encodeRingSize  = 12;                  // = nvenc_surfaces_ + 4
 
-    // 1 タイルの大きさ（UV は U / V の組なので偶数要素に切り上げ。タイル幅が奇数でも最後の組を落とさない）
-    struct TileSize { int w, h; size_t yBytes, uvBytes; };
+    // 1 タイルの大きさ（色差の 1 面の大きさは chroma_format.h）
+    struct TileSize { int w, h; size_t yBytes, uvBytes; int uvRows; };
     TileSize tileSize() const;
 
     // 行ごとの変換カーネル（encode_rows.cuh）に渡すタイル情報

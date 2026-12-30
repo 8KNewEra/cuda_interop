@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "tile_layout.h"   // kMaxTiles
+#include "chroma_format.h" // ChromaFmt
 
 // NVDEC のタイル（デコード入力）。タイルは左上から行ごとの順。8bit の NV12 も同じ並びで渡す（decode_rows.cuh）
 struct P010Tiles {
@@ -25,7 +26,8 @@ struct P010Tiles {
     int            delta;
 };
 
-// NVENC へ渡す NV12 タイル（エンコード出力）。タイルは左上から行ごとの順。10bit の P010 も同じ並びで渡す
+// NVENC へ渡すタイル（エンコード出力）。タイルは左上から行ごとの順。10bit の P010 も同じ並びで渡す。
+//   4:2:2 は uv の行数が Y と同じ。4:4:4 は uv = U の面、v = V の面（v はほかでは使わない）
 struct NV12Tiles {
     uint8_t* y [kMaxTiles];
     uint8_t* uv[kMaxTiles];
@@ -40,6 +42,9 @@ struct NV12Tiles {
     //   （P010Tiles の packed / delta と対）
     uint8_t  packed[kMaxTiles];
     int      delta;
+    uint8_t*  v [kMaxTiles];
+    size_t    vp[kMaxTiles];
+    ChromaFmt chroma;    // 起動するカーネルを選ぶ（CUDA_ImageProcess。カーネルの中では見ない）
 };
 
 #endif // TILES_10BIT_H

@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include "src/main/__global__.h"
+#include "src/videoprocess/encode/encode_chroma.h"
 
 class EncodeController : public QObject
 {
@@ -57,6 +58,10 @@ class EncodeController : public QObject
     // 書き出しのビット深度。10bit を選べるのは 10bit 経路の素材 × HEVC / AV1 のときだけ
     Q_PROPERTY(QVariantList depthOptions READ depthOptions NOTIFY changed)
     Q_PROPERTY(QVariant depth READ depth NOTIFY changed)          // 実際に使う値（8 / 10）
+    // 色差（420 / 422 / 444）。4:2:0 以外を選べるのは HEVC で、表示用の GPU が対応しているときだけ
+    Q_PROPERTY(QVariantList chromaOptions READ chromaOptions NOTIFY changed)
+    Q_PROPERTY(QVariant chroma READ chromaValue NOTIFY changed)   // 実際に使う値
+    Q_PROPERTY(QString chromaNote READ chromaNote NOTIFY changed)   // 希望どおりにならない・再生の条件がある（無ければ空）
     // 8bit 化のディザ（"1" / "0"）。10bit 経路の素材を 8bit で書き出すときだけ出す
     Q_PROPERTY(QVariantList ditherOptions READ ditherOptions CONSTANT)
     Q_PROPERTY(QVariant dither READ dither NOTIFY changed)
@@ -187,6 +192,10 @@ public:
     QVariantList depthOptions() const;
     QVariant depth() const { return out10() ? 10 : 8; }
     bool out10() const { return encode_out_10bit(es(), src_high_bit_, src_hdr_trc_ != 0); }
+    QVariantList chromaOptions() const;
+    ChromaFmt chroma() const { return encode_chroma(es(), out10()); }
+    QVariant chromaValue() const { return chromaCode(chroma()); }
+    QString chromaNote() const;
     bool keepLog() const { return encode_keep_log(es(), src_hdr_trc_ != 0, !src_log_.isEmpty()); }
     bool keepHdr() const { return encode_keep_hdr(es(), src_hdr_trc_ != 0); }
     QVariantList ditherOptions() const;
@@ -269,7 +278,8 @@ private:
     void applyContainerToPath();
     void syncContainerFromPath();
     void updateTileAllocation();   // 重み → GPU ごとのタイル数
-    void applyAv1Restriction();    // AV1 を使えない GPU の重みを 0 に（戻すときは元の重み）
+    QString gpuBlock(const GPUInfo& g) const;   // 今の設定で、その GPU をエンコードに使えない理由（空 = 使える）
+    void applyGpuRestriction();    // 使えない GPU の重みを 0 に（戻すときは元の重み）
     std::vector<int> buildTileGpuMap() const;
     // VRAM の見積もりと各 GPU の空きを比べる。足りない GPU があればその文言（空 = 足りる）。見積もりはログにも出す
     QString vramShortage(const std::vector<int>& tileGpuMap, bool compact) const;   // compact: 短い待ち行列で始めるとき
@@ -277,7 +287,7 @@ private:
 
     int  unit() const { return es().bitrate_basis == "total" ? std::max(1, es().encode_tile) : 1; }
     bool primaryAv1() const;
-    // 書き出す大きさ = 画面（素材 × タイル）を偶数に切り下げたもの（4:2:0。save_encode と同じ。奇数なら右端・下端を 1 画素捨てる）
+    // 書き出す大きさ = 画面（素材 × タイル）を偶数に切り下げたもの（save_encode と同じ。奇数なら右端・下端を 1 画素捨てる）
     int  rawCanvasW() const { return VideoInfo.width  * VideoInfo.width_scale; }
     int  rawCanvasH() const { return VideoInfo.height * VideoInfo.height_scale; }
     int  canvasW() const { return rawCanvasW() & ~1; }

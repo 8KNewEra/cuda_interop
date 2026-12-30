@@ -9,6 +9,7 @@
 #include <cuda_runtime.h>
 #include "cuda_kernels/hdr_grade.h"     // HdrGradeScale
 #include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
+#include "cuda_kernels/chroma_format.h" // ChromaFmt（書き出しの色差）
 #include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
 #include "src/videoprocess/common/source_color.h"   // SourceTag / SourceColor（素材の色）
 #include "cuda_kernels/dovi_color.h"    // DoviParams（Dolby Vision のコマごとの補正）
@@ -289,6 +290,8 @@ struct EncodeSettings {
     // 書き出しのビット深度の希望（8 / 10）。10 でも実際に 10bit（P010）で出すのは
     //   「素材が 10bit 経路（RGBA16）」かつ「HEVC / AV1」のときだけ（encode_out_10bit）
     int output_depth = 10;
+    // 色差の希望。実際に使う形式は encode_chroma（encode_chroma.h。HEVC で、GPU が対応しているときだけ 4:2:0 以外）
+    ChromaFmt chroma = CHROMA_420;
     // 10bit 経路の素材を 8bit（NV12）で書き出すときのディザ（true = 縞を抑える / false = 値そのまま）
     bool dither = true;
     // HDR 素材（PQ / HLG / Log）の書き出し: "source" = 元の動画に合わせる（HDR のまま。Log は PQ）/ "sdr" = SDR に圧縮する。SDR 素材では使わない
@@ -373,10 +376,10 @@ inline int encode_ring_size(int b_frames, bool compact)
 
 // プール全体の VRAM（MB）。面はリングの分だけ（最初に全部取り出して使い回す。以前は予備を 4 面足していたが、使われていなかった）
 //   bytes_per_sample: NV12 は 1、P010（10bit 出力）は 2
-inline int encode_pool_mb(int tile_w, int tile_h, int ring, int tiles, int bytes_per_sample = 1)
+inline int encode_pool_mb(int tile_w, int tile_h, int ring, int tiles, int bytes_per_sample, ChromaFmt chroma)
 {
     if (tile_w <= 0 || tile_h <= 0 || tiles <= 0) return 0;
-    return (int)((double)tile_w * tile_h * 1.5 * bytes_per_sample * ring * tiles / (1024.0 * 1024.0));
+    return (int)((double)tile_w * tile_h * chromaElemsPerPixel(chroma) * bytes_per_sample * ring * tiles / (1024.0 * 1024.0));
 }
 
 // 書き込みを許可するクラス
@@ -667,7 +670,7 @@ struct GPUInfo {
     //エンコード設定用
     int tile_weight = 10;
     int backup_tile_weight = -1;
-    bool av1_forced_disabled = false;
+    bool encode_forced_disabled = false;   // 今の設定では使えない（EncodeController::gpuBlock）。重みは backup_tile_weight に退避
     //デコード設定用（マルチ GPU デコードの重み 0..10、-1 = 未設定 = 表示用 GPU だけ 10。decode_gpu_map.h）
     int decode_weight = -1;
 };

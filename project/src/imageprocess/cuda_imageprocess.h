@@ -102,6 +102,7 @@ public:
                              int width, int height, bool dither, bool keepAlpha, cudaStream_t stream);
     // RGBA の画像 → エンコード入力（行ごと。encode_rows.cuh。タイル分割共通。デコード側の decode_rows_* と対）
     //   RGBA8 → NV12、RGBA16 → NV12 / P010（ポインタ・ピッチはバイト単位）。入力は上の行が 0 行目
+    //   色差の形式は tiles.chroma で選ぶ（名前は 4:2:0 のもの。4:2:2 は NV16 / P216、4:4:4 は U と V が別の面）
     //   dither: RGBA16 → NV12 で 8bit に落とすときのディザ。圧縮転送のタイル（tiles.packed[q]）は詰めた並びへ直接書く
     bool encode_rows_rgba8_to_nv12(SplitTex in, const NV12Tiles& tiles,
                                    int srcW, int srcH, cudaStream_t stream);

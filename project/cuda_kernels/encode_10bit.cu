@@ -6,6 +6,7 @@
 //                                     行ごと（encode_rows.cuh）、タイル分割共通。圧縮転送のタイルは詰めた並びへ直接書く
 //   encode_rows_rgba16f_to_p010_kernel : HDR 素材の入力（RGBA16F）→ BT.2020 の PQ / HLG の P010（HDR のまま書き出すとき）
 //   encode_rows_rgba16f_to_log_p010_kernel : Log 素材の入力（RGBA16F）→ 元の Log・原色の P010（Log のまま書き出すとき）
+//   上の 4 本には、4:2:2・4:4:4 で書くもの（_422_kernel / _444_kernel）もある（ENCODE_ROWS_KERNELS）
 //   rgba16_to_rgba8_tex_kernel      : 画像保存用の RGBA8 へ（JPEG / BMP、8bit を選んだ PNG / TIFF）
 //
 //   8bit に落とす 2 本（NV12 / RGBA8）は dither != 0 のとき、四捨五入の前に ±0.5 段階のノイズを足す
@@ -144,33 +145,10 @@ struct ConvRgba16fToLogP010 {
 };
 }
 
-extern "C"
-__global__ void encode_rows_rgba16_to_nv12_kernel(
-    SplitTex In, NV12Tiles t, int srcW, int srcH, int dither)
-{
-    encode_rows::convert(t, srcW, srcH, ConvRgba16ToNv12{ In, dither ? 1.0f : 0.0f });
-}
-
-extern "C"
-__global__ void encode_rows_rgba16_to_p010_kernel(
-    SplitTex In, NV12Tiles t, int srcW, int srcH)
-{
-    encode_rows::convert(t, srcW, srcH, ConvRgba16ToP010{ In });
-}
-
-extern "C"
-__global__ void encode_rows_rgba16f_to_p010_kernel(
-    SplitTex In, NV12Tiles t, int srcW, int srcH, int trc)
-{
-    encode_rows::convert(t, srcW, srcH, ConvRgba16fToP010{ In, trc });
-}
-
-extern "C"
-__global__ void encode_rows_rgba16f_to_log_p010_kernel(
-    SplitTex In, NV12Tiles t, int srcW, int srcH, LogEncodeArgs e)
-{
-    encode_rows::convert(t, srcW, srcH, ConvRgba16fToLogP010{ In, e });
-}
+ENCODE_ROWS_KERNELS(encode_rows_rgba16_to_nv12,       (SplitTex In, NV12Tiles t, int srcW, int srcH, int dither),      ConvRgba16ToNv12{ In, dither ? 1.0f : 0.0f })
+ENCODE_ROWS_KERNELS(encode_rows_rgba16_to_p010,       (SplitTex In, NV12Tiles t, int srcW, int srcH),                  ConvRgba16ToP010{ In })
+ENCODE_ROWS_KERNELS(encode_rows_rgba16f_to_p010,      (SplitTex In, NV12Tiles t, int srcW, int srcH, int trc),         ConvRgba16fToP010{ In, trc })
+ENCODE_ROWS_KERNELS(encode_rows_rgba16f_to_log_p010,  (SplitTex In, NV12Tiles t, int srcW, int srcH, LogEncodeArgs e), ConvRgba16fToLogP010{ In, e })
 
 // RGBA16 → RGBA8（画像保存用。上下はそのまま。保存側で反転する）
 extern "C"

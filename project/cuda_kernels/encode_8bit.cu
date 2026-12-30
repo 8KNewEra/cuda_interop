@@ -3,7 +3,7 @@
 //   全解像度の画像を texture object 経由で直接読む（リニアへのコピーなし。面に分かれた画像は SplitTex で読む）
 //   起動口は CUDA_ImageProcess（src/imageprocess/cuda_imageprocess.cpp）
 //
-//   変換は行ごとのカーネル encode_rows_rgba8_to_nv12_kernel（encode_rows.cuh。圧縮転送のタイルは
+//   変換は行ごとのカーネル encode_rows_rgba8_to_nv12_kernel と、4:2:2・4:4:4 用の _422 / _444（encode_rows.cuh。圧縮転送のタイルは
 //   詰めた並びへ直接書く）。色の計算は下の luma_8bit / chroma_8bit
 //   入力は上の行が 0 行目（全解像度の画像）
 // ==============================================================
@@ -56,11 +56,4 @@ struct ConvRgba8ToNv12 {
 };
 }
 
-extern "C"
-__global__ void encode_rows_rgba8_to_nv12_kernel(
-    SplitTex In,
-    NV12Tiles t,
-    int srcW, int srcH)
-{
-    encode_rows::convert(t, srcW, srcH, ConvRgba8ToNv12{ In });
-}
+ENCODE_ROWS_KERNELS(encode_rows_rgba8_to_nv12, (SplitTex In, NV12Tiles t, int srcW, int srcH), ConvRgba8ToNv12{ In })

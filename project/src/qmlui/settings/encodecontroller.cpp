@@ -227,7 +227,7 @@ void EncodeController::normalize()
 
     s.cq = std::clamp(s.cq, 1, 51);
 
-    applyAv1Restriction();
+    applyGpuRestriction();
     updateTileAllocation();
     applyRateRange();
 }
@@ -268,10 +268,40 @@ QVariantList EncodeController::depthOptions() const
     const QString c = es().codec;
     if (c.contains("h264")) return { opt("8bit", 8) };
     const bool av1 = c.contains("av1");
+    if (const ChromaFmt cf = chroma(); cf != CHROMA_420) {   // HEVC の 4:2:2・4:4:4（8bit の 4:2:2 も Main 4:2:2 10 に入る）
+        const QString main = QString("Main %1").arg(chromaName(cf));
+        QVariantList l;
+        if (!keepHdr()) l << opt(main + (cf == CHROMA_422 ? " 10（8bit）" : "（8bit）"), 8);
+        if (keepHdr() || src_high_bit_) l << opt(main + " 10（10bit）", 10);
+        return l;
+    }
     if (keepHdr()) return { opt(av1 ? "Main（10bit）" : "Main 10（10bit）", 10) };   // HDR は 10bit だけ
     QVariantList l{ opt("Main（8bit）", 8) };
     if (src_high_bit_) l << opt(av1 ? "Main（10bit）" : "Main 10（10bit）", 10);
     return l;
+}
+
+// 色差。使えるものだけ並べる
+QVariantList EncodeController::chromaOptions() const
+{
+    QVariantList l{ opt("4:2:0（標準）", 420) };
+    const GPUInfo* g = findGpu(g_openglDeviceID);
+    if (!g || !es().codec.contains("hevc")) return l;
+    if (encodeChromaOk(*g, CHROMA_422, out10())) l << opt("4:2:2", 422);
+    if (encodeChromaOk(*g, CHROMA_444, out10())) l << opt("4:4:4（間引きなし）", 444);
+    return l;
+}
+
+QString EncodeController::chromaNote() const
+{
+    const ChromaFmt want = es().chroma, use = chroma();
+    if (want != use)
+        return es().codec.contains("hevc") ? QString("この GPU では %1 を使えないため、4:2:0 で書き出します").arg(chromaName(want))
+                                           : QString("%1 は HEVC のときだけ使えます（4:2:0 で書き出します）").arg(chromaName(want));
+    if (use == CHROMA_420) return {};
+    if (es().encode_tile > 1) return QString("%1 のタイル分割は、このアプリではまだ再生できません").arg(chromaName(use));
+    if (use == CHROMA_422) return "4:2:2 を GPU で再生するには RTX 50 世代以降が必要です";
+    return {};
 }
 
 // 8bit 化のディザ（10bit 経路の素材を NV12 で書き出すとき。縞を抑える / 値そのまま）
@@ -438,6 +468,8 @@ void EncodeController::setValue(const QString& key, const QVariant& value)
         s.audio_codec = value.toString();
     } else if (key == "depth") {
         s.output_depth = (value.toInt() >= 10) ? 10 : 8;
+    } else if (key == "chroma") {
+        s.chroma = chromaFromCode(value.toInt());
     } else if (key == "colorMode") {
         const QString m = value.toString();
         s.color_mode = m == "sdr" || m == "log" ? m : QStringLiteral("source");
@@ -561,7 +593,7 @@ QString EncodeController::vramInfo() const
 {
     const int tiles = std::max(1, es().encode_tile);
     const int ring  = encodeRing();
-    const int mb    = encode_pool_mb(tileW(), tileH(), ring, tiles, out10() ? 2 : 1);   // P010 は 1 サンプル 2 バイト
+    const int mb    = encode_pool_mb(tileW(), tileH(), ring, tiles, out10() ? 2 : 1, chroma());   // 10bit は 1 サンプル 2 バイト
     return QString("想定使用 VRAM %1 MB   (%2 x %3 x %4 面 x %5 タイル)")
         .arg(mb).arg(tileW()).arg(tileH()).arg(ring).arg(tiles);
 }
@@ -586,7 +618,7 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool 
     constexpr double kGpuFixedBytes = 1.6e9;   // エンコーダを置く GPU ごとの決まった分（実測）
     constexpr int    kSendFrames    = 5;       // 別 GPU へ送るタイル 1 本の表示用 GPU 側（圧縮あり。面の数。実測）
     const int    ring = encodeRing(compact);
-    const double F    = double(tileW()) * double(tileH()) * 1.5 * (out10() ? 2 : 1);   // 1 面（NV12 / P010）
+    const double F    = double(tileW()) * double(tileH()) * chromaElemsPerPixel(chroma()) * (out10() ? 2 : 1);   // 1 面
     const bool   comp = es().xfer_codec != "none";
 
     std::map<int, double> need;   // CUDA のデバイス → バイト
@@ -626,10 +658,11 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool 
 QString EncodeController::summary() const
 {
     const EncodeSettings& s = es();
-    return QString("%1×%2 · %3fps  →  %4 · %5bit%9 · %6 タイル · %7×%8/本")
+    return QString("%1×%2 · %3fps  →  %4 · %5bit %10%9 · %6 タイル · %7×%8/本")
         .arg(canvasW()).arg(canvasH()).arg(VideoInfo.fps)
         .arg(s.codec).arg(out10() ? 10 : 8).arg(s.encode_tile).arg(tileW()).arg(tileH())
-        .arg(keepLog() ? " " + src_log_ : keepHdr() ? (src_hdr_trc_ == HDR_TRC_HLG ? " HDR（HLG）" : " HDR（PQ）") : "");
+        .arg(keepLog() ? " " + src_log_ : keepHdr() ? (src_hdr_trc_ == HDR_TRC_HLG ? " HDR（HLG）" : " HDR（PQ）") : "")
+        .arg(chromaName(chroma()));
 }
 
 // ==============================================================
@@ -720,21 +753,25 @@ void EncodeController::setSourceVr(const VrSource& vr, const QSize& size)
 // ==============================================================
 // マルチ GPU
 // ==============================================================
-void EncodeController::applyAv1Restriction()
+QString EncodeController::gpuBlock(const GPUInfo& g) const
 {
-    const bool av1 = (es().codec == "av1_nvenc") && primaryAv1();
+    if (g.openglEnable) return {};   // 表示用は必ず使う（使えない設定は選べない）
+    if (es().codec == "av1_nvenc" && primaryAv1() && !av1Capable(g)) return "AV1 非対応";
+    if (chroma() != CHROMA_420) return QString("%1 は表示用の GPU だけ").arg(chromaName(chroma()));   // 別の GPU への転送は 4:2:0 だけ（docs/PLAN_CHROMA.md 段階 2）
+    return {};
+}
+
+void EncodeController::applyGpuRestriction()
+{
     for (auto& g : g_GPUInfo) {
-        if (av1) {
-            // セカンダリで AV1 非対応のものは使わない（重みは退避しておく）
-            if (!g.openglEnable && !av1Capable(g)) {
-                if (g.backup_tile_weight < 0) g.backup_tile_weight = g.tile_weight;
-                g.av1_forced_disabled = true;
-                g.tile_weight = 0;
-            }
+        if (!gpuBlock(g).isEmpty()) {
+            if (g.backup_tile_weight < 0) g.backup_tile_weight = g.tile_weight;   // 重みは退避しておく
+            g.encode_forced_disabled = true;
+            g.tile_weight = 0;
         } else if (g.backup_tile_weight >= 0) {
             g.tile_weight = g.backup_tile_weight;
             g.backup_tile_weight = -1;
-            g.av1_forced_disabled = false;
+            g.encode_forced_disabled = false;
         }
     }
 }
@@ -818,12 +855,12 @@ QVariantList EncodeController::gpus() const
         m["primary"]  = g->openglEnable;
         m["weight"]   = g->tile_weight;
         m["minWeight"] = g->openglEnable ? 1 : 0;   // Primary は必ず使う
-        m["locked"]   = g->av1_forced_disabled;
+        m["locked"]   = g->encode_forced_disabled;
         m["tiles"]    = tiles;
 
         QString status;
         bool used = true;
-        if (g->av1_forced_disabled)      { status = "未使用（AV1 非対応）"; used = false; }
+        if (g->encode_forced_disabled)   { status = QString("未使用（%1）").arg(gpuBlock(*g)); used = false; }
         else if (g->tile_weight <= 0)    { status = "未使用"; used = false; }
         else if (tiles <= 0)             { status = "0 (0%)"; used = false; }
         else status = QString("%1 (%2%)").arg(tiles).arg(int(double(tiles) / totalTiles * 100.0 + 0.5));
@@ -839,7 +876,7 @@ void EncodeController::setGpuWeight(int deviceId, int weight)
     if (encoding_) return;
     for (auto& g : g_GPUInfo) {
         if (g.deviceID != deviceId) continue;
-        if (g.av1_forced_disabled) return;
+        if (g.encode_forced_disabled) return;
         g.tile_weight = std::clamp(weight, g.openglEnable ? 1 : 0, 10);
         break;
     }
@@ -868,6 +905,12 @@ void EncodeController::prepare(int progressMax)
     status_.clear();
     finished_ok_ = false;
     encoding_ = false;
+    // GPU ごとに書き出せる色差（encode_chroma.h。世代と FFmpeg の対応形式で決まる）
+    for (const GPUInfo& g : g_GPUInfo) {
+        auto mark = [&](ChromaFmt c) { return QString("%1 %2 / %3").arg(chromaName(c), encodeChromaOk(g, c, false) ? "可" : "不可", encodeChromaOk(g, c, true) ? "可" : "不可"); };
+        qInfo().noquote() << QString("[encode] GPU%1 %2（%3.%4）HEVC の色差（8bit / 10bit）: %5、%6")
+                                 .arg(g.deviceID).arg(g.deviceName).arg(g.CC_major).arg(g.CC_minor).arg(mark(CHROMA_422), mark(CHROMA_444));
+    }
     // 保存フレームレートの初期値は素材の fps
     es().save_fps = VideoInfo.fps;
     statsTimer_.start();

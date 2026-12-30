@@ -323,6 +323,9 @@ Item {
                                 KeyLabel { text: "色"; tip: "HDR の動画の書き出し方。「元の動画に合わせる」は HDR のまま（BT.2020・10bit。HEVC か AV1）、「SDR にする」は明るい所を圧縮して普通の動画にします。Log の動画は HDR（PQ）・SDR・元の Log から選びます。" }
                                 Select { Layout.fillWidth: true; options: encoder.colorModeOptions; value: encoder.colorMode; onPicked: (v) => encoder.setValue("colorMode", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12
+                                KeyLabel { text: "色差"; tip: "色の細かさ。4:4:4・4:2:2 は文字・細い線・CG の色がにじみにくく、ファイルは大きめ。HEVC のみ。4:2:2 は RTX 50 世代以降。" }
+                                Select { Layout.fillWidth: true; options: encoder.chromaOptions; value: encoder.chroma; onPicked: (v) => encoder.setValue("chroma", v) } }
+                            RowLayout { Layout.fillWidth: true; spacing: 12
                                 KeyLabel { text: "プロファイル"; tip: "HEVC Main 10 / AV1 Main（10bit）は 10bit で書き出します。10bit 以上の動画のときだけ選べます。H.264 は 8bit のみ。" }
                                 Select { Layout.fillWidth: true; options: encoder.depthOptions; value: encoder.depth; onPicked: (v) => encoder.setValue("depth", v) } }
                             RowLayout { Layout.fillWidth: true; spacing: 12; visible: encoder.showDither
@@ -457,6 +460,7 @@ Item {
                                 spacing: 6
                                 InfoLine { visible: encoder.blockReason.length > 0; text: encoder.blockReason; dot: Theme.marker }
                                 InfoLine { visible: encoder.sizeNote.length > 0; text: encoder.sizeNote; dot: Theme.marker }
+                                InfoLine { visible: encoder.chromaNote.length > 0; text: encoder.chromaNote; dot: Theme.marker }
                                 InfoLine { visible: encoder.rateInfoTarget.length > 0; text: encoder.rateInfoTarget }
                                 InfoLine { visible: encoder.rateInfoMax.length > 0; text: encoder.rateInfoMax; dot: Theme.histB }
                                 InfoLine { text: encoder.vramInfo; dot: Theme.marker }

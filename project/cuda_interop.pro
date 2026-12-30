@@ -72,6 +72,7 @@ SOURCES += \
     $$PWD/src/videoprocess/encode/save_encode_audio.cpp \
     $$PWD/src/videoprocess/encode/save_encode_transfer.cpp \
     $$PWD/src/videoprocess/encode/save_encode_worker.cpp \
+    $$PWD/src/videoprocess/encode/encode_chroma.cpp \
     $$PWD/src/videoprocess/common/xfer_codec.cpp \
     $$PWD/src/info/info_thread.cpp \
     $$PWD/src/info/logfile_control.cpp \
@@ -158,6 +159,7 @@ HEADERS += \
     $$PWD/src/videoprocess/seq/cpu_cores.h \
     $$PWD/src/videoprocess/encode/save_encode.h \
     $$PWD/src/videoprocess/encode/save_encode_common.h \
+    $$PWD/src/videoprocess/encode/encode_chroma.h \
     $$PWD/src/videoprocess/common/xfer_codec.h \
     $$PWD/src/videoprocess/common/hdr_light.h \
     $$PWD/src/videoprocess/common/source_color.h \

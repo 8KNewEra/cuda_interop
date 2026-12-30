@@ -1,5 +1,5 @@
 // ==============================================================
-// RGBA（全解像度の画像）→ エンコード入力のタイル（NV12 / P010）を行ごとに作る共通部
+// RGBA（全解像度の画像）→ エンコード入力のタイル（NV12 / P010。4:2:2・4:4:4 は convertWide）を行ごとに作る共通部
 //   encode_8bit.cu / encode_10bit.cu から使う。デコード側の decode_rows.cuh と対になる
 //
 //   1 ブロック = 1 タイルの Y 2 行と UV 1 行（kRowThreads スレッド）。1 スレッド = 横 2 画素（色差 1 組）。
@@ -150,6 +150,128 @@ __device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, 
     }
 }
 
+// ==============================================================
+// 4:2:2（色差は横 2 画素の平均、Y と同じ行数）と 4:4:4（色差は画素ごと、U と V が別の面）
+//   ブロックの分け方・詰めた並び・差分の受け渡しは上の convert（4:2:0）と同じ。違うのは、色差も 2 行ずつ書くこと。
+//   4:2:0 と 1 本にまとめると、使うレジスタが増えて 4:2:0 が遅くなりうるので分けてある
+//   差分の相手: Y・4:4:4 の U / V は 1 つ左の画素、4:2:2 の U / V は 1 つ左の組
+// ==============================================================
+template <ChromaFmt C, class Conv>
+__device__ __forceinline__ void convertWide(const NV12Tiles& t, int srcW, int srcH, const Conv& conv)
+{
+    static_assert(C == CHROMA_422 || C == CHROMA_444, "4:2:0 は convert");
+    using T = typename Conv::T;
+    constexpr int N = C == CHROMA_444 ? 2 : 1;      // 1 スレッド（横 2 画素）・1 行の U / V の数
+    constexpr int S = 6;                            // 差分の系列（Y・U・V × 2 行）
+    const int q = blockIdx.y;
+    const int r = blockIdx.x;                       // タイルの 2r と 2r+1 行
+    if (q >= t.count || 2 * r >= t.outH) return;
+    const int ox = (q % t.cols) * t.outW;           // タイルの左上（画像の座標）
+    const int y0 = (q / t.cols) * t.outH + 2 * r;
+    if (y0 >= srcH) return;
+    const int rows = 2 * r + 1 < t.outH && y0 + 1 < srcH ? 2 : 1;
+
+    const bool packed = t.packed[q] != 0;
+    const bool delta  = packed && t.delta;
+    const int  sh     = packed ? 0 : Conv::SHIFT;
+    const int  pairs  = (t.outW + 1) / 2;
+    const int  uvElems = int(t.uvp[q] / sizeof(T));   // UV の行に書ける要素数（4:2:2。convert と同じ）
+    T *yp[2], *up[2], *vp[2];
+    #pragma unroll
+    for (int k = 0; k < 2; k++) {
+        const size_t row = size_t(2 * r + (k < rows ? k : 0));
+        yp[k] = reinterpret_cast<T*>(t.y[q]  + row * t.yp[q]);
+        up[k] = reinterpret_cast<T*>(t.uv[q] + row * t.uvp[q]);
+        vp[k] = C == CHROMA_444 ? reinterpret_cast<T*>(t.v[q] + row * t.vp[q]) : nullptr;
+    }
+
+    __shared__ int edge[kRowThreads / 32][S];       // ワープの最後のスレッドの値
+    __shared__ int carry[S];                        // 前の区間の最後のスレッドの値
+    if (threadIdx.x < S) carry[threadIdx.x] = 0;    // 行頭の左は 0（xfer_fwd と同じ）
+    __syncthreads();
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+
+    for (int base = 0; base < pairs; base += kRowThreads) {
+        const int  i     = base + threadIdx.x;
+        const int  dx    = 2 * i;                   // タイルの中の x
+        const int  x0    = ox + dx;
+        const bool valid = i < pairs && x0 < srcW;
+        const bool has1  = valid && dx + 1 < t.outW && x0 + 1 < srcW;
+
+        int e[S][2] = {};   // [Y・U・V × 2 行][横の 2 つ]。4:2:2 の U / V は [0] だけ
+        if (valid) {
+            const int x1 = min(x0 + 1, srcW - 1);
+            #pragma unroll
+            for (int k = 0; k < 2; k++) {
+                if (k >= rows) break;
+                const int    y = y0 + k;
+                const float3 a = conv.fetch(x0, y), b = conv.fetch(x1, y);
+                e[k][0] = conv.luma(a, x0, y);
+                if (has1) e[k][1] = conv.luma(b, x0 + 1, y);
+                if (C == CHROMA_422) {
+                    conv.chroma(make_float3((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f), x0, y, e[2 + k][0], e[4 + k][0]);
+                } else {
+                    conv.chroma(a, x0, y, e[2 + k][0], e[4 + k][0]);
+                    if (has1) conv.chroma(b, x0 + 1, y, e[2 + k][1], e[4 + k][1]);
+                }
+            }
+        }
+
+        if (delta) {
+            int mine[S], prev[S];
+            #pragma unroll
+            for (int k = 0; k < S; k++) mine[k] = e[k][k < 2 ? 1 : N - 1];
+            #pragma unroll
+            for (int k = 0; k < S; k++) prev[k] = __shfl_up_sync(0xffffffffu, mine[k], 1);
+            if (lane == 31) {
+                #pragma unroll
+                for (int k = 0; k < S; k++) edge[warp][k] = mine[k];
+            }
+            __syncthreads();
+            if (lane == 0) {
+                #pragma unroll
+                for (int k = 0; k < S; k++) prev[k] = warp > 0 ? edge[warp - 1][k] : carry[k];
+            }
+            __syncthreads();
+            if (threadIdx.x == kRowThreads - 1) {   // 次の区間へ繰り越す
+                #pragma unroll
+                for (int k = 0; k < S; k++) carry[k] = mine[k];
+            }
+            constexpr int B = Conv::BITS;
+            #pragma unroll
+            for (int k = 0; k < S; k++) {
+                if (k < 2 || N == 2) e[k][1] = delta_code<B>(e[k][1], e[k][0]);
+                e[k][0] = delta_code<B>(e[k][0], prev[k]);
+            }
+        }
+
+        if (valid) {
+            #pragma unroll
+            for (int k = 0; k < 2; k++) {
+                if (k >= rows) break;
+                if (has1) store2(yp[k] + dx, e[k][0] << sh, e[k][1] << sh, aligned2<T>(yp[k])); else yp[k][dx] = T(e[k][0] << sh);
+                if (C == CHROMA_422) {
+                    if (dx + 1 < uvElems) store2(up[k] + dx, e[2 + k][0] << sh, e[4 + k][0] << sh, aligned2<T>(up[k]));
+                    else                  up[k][dx] = T(e[2 + k][0] << sh);
+                } else if (has1) {
+                    store2(up[k] + dx, e[2 + k][0] << sh, e[2 + k][1] << sh, aligned2<T>(up[k]));
+                    store2(vp[k] + dx, e[4 + k][0] << sh, e[4 + k][1] << sh, aligned2<T>(vp[k]));
+                } else {
+                    up[k][dx] = T(e[2 + k][0] << sh);
+                    vp[k][dx] = T(e[4 + k][0] << sh);
+                }
+            }
+        }
+    }
+}
+
 } // namespace encode_rows
+
+// 1 つの変換（Conv）から、色差の形式ごとのカーネルを作る: <name>_kernel（4:2:0）・<name>_422_kernel・<name>_444_kernel
+//   PARAMS: SplitTex In, NV12Tiles t, int srcW, int srcH と、変換ごとの引数（かっこで囲む）。CONV: Conv を作る式
+#define ENCODE_ROWS_KERNELS(name, PARAMS, ...)                                                                                      \
+    extern "C" __global__ void name##_kernel PARAMS     { encode_rows::convert(t, srcW, srcH, __VA_ARGS__); }                       \
+    extern "C" __global__ void name##_422_kernel PARAMS { encode_rows::convertWide<CHROMA_422>(t, srcW, srcH, __VA_ARGS__); }       \
+    extern "C" __global__ void name##_444_kernel PARAMS { encode_rows::convertWide<CHROMA_444>(t, srcW, srcH, __VA_ARGS__); }
 
 #endif // ENCODE_ROWS_CUH

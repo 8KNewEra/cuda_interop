@@ -78,6 +78,7 @@ classDiagram
 | `src/qmlui/player/playercontroller_encode.cpp` | `openEncodeSettings` / `start_encode`（範囲の先頭へシーク → 自己駆動のデコード → 進捗） |
 | `src/qmlui/engine/videoengine.cpp` | `encode_mode`（`save_encode` の生成・破棄）、`encodeFrame`（全解像度の処理後の texture object と処理の終わりの印を渡す） |
 | `src/videoprocess/encode/save_encode.*` | エンコーダ本体。クラスは 1 つで、`save_encode.cpp` = 生成・初期化・1 フレームの変換・解放、`_transfer` = 別 GPU への転送（6 節）、`_worker` = NVENC のスレッドと枠の空き待ち（7 節）、`_audio` = 音声（8 節）、`_common.h` = エラーの文言などの共有の部品 |
+| `src/videoprocess/encode/encode_chroma.*`、`cuda_kernels/chroma_format.h` | 色差の形式の判定と、面の大きさの式（4.1.0） |
 | `cuda_kernels/encode_rows.cuh` / `encode_8bit.cu` / `encode_10bit.cu` | 変換カーネル（5 節） |
 | `src/videoprocess/common/xfer_codec.*` / `cuda_kernels/xfer_compress.cu` | 圧縮転送（デコードと共用） |
 | `src/main/__global__.h` | `EncodeSettings`、`encode_out_10bit`、`nvenc_surface_estimate` / `encode_ring_size`、`codec_max_bitrate` |
@@ -177,6 +178,19 @@ sequenceDiagram
   BT.601 などの素材も BT.709 として正しく書き直される。
 - ディザ（10bit → 8bit）は座標とチャンネルのハッシュで ±0.5 段階（フレーム間で同じ）。設定 `dither`。
 
+#### 4.1.0 色差（4:2:0 / 4:2:2 / 4:4:4。`PLAN_CHROMA.md`）
+
+| 色差 | NVENC への入力（8bit / 10bit） | カーネル | HEVC のプロファイル |
+|---|---|---|---|
+| 4:2:0（既定） | NV12 / P010 | 上の表のもの | Main / Main 10 |
+| 4:2:2 | NV16 / P216 | 同じ名前 ＋ `_422` | `rext` |
+| 4:4:4 | YUV444P / YUV444P16（U と V が別の面） | 同じ名前 ＋ `_444` | `rext` |
+
+- 判定は `encode_chroma()`（`encode_chroma.h`。設定画面と `save_encode` で共用）。希望（`EncodeSettings::chroma`）が使えなければ 4:2:0 で書き、設定画面にそう出す。
+  4:2:0 以外は HEVC で、表示用の GPU の世代（4:4:4 は 7.5 以上、4:2:2 は 12.0 以上）と、FFmpeg の `hevc_nvenc` の対応形式の両方がそろうときだけ。
+- 面の大きさ・行数・VRAM の見積もりは `cuda_kernels/chroma_format.h` の式を使う。
+- 今は表示用の GPU だけで書き出す（別 GPU への転送は 4:2:0 だけ。`EncodeController::gpuBlock` がほかの GPU を外す）。
+
 #### 4.1.1 HDR 素材の書き出し（2026-12-26）
 
 HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色」が出る（`EncodeSettings::color_mode`）。
@@ -271,6 +285,8 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
   XferCodec の詰めた並びへ値をそのまま（差分ありなら `xfer_fwd` と同じジグザグの差分）書く。左隣の値はワープ内シャッフル・
   共有メモリ・区間の繰り越しで受け取る。
 - 色の計算は `encode_8bit.cu`（`luma_8bit` / `chroma_8bit`）と `encode_10bit.cu`（`nv12_luma_255` / `p010_luma` など）だけ。
+- 4:2:2 / 4:4:4 は `convertWide`（色差も 2 行ずつ書く。4:2:2 は横 2 画素の平均、4:4:4 は平均なし）。4:2:0 と 1 本にまとめない: 使うレジスタが増えて 4:2:0 が遅くなりうる。
+  カーネルは `ENCODE_ROWS_KERNELS` で 3 形式まとめて作り、`cuda_imageprocess.cpp` の `ENCODE_ROWS_PICK` が `NV12Tiles::chroma` で選ぶ。
 - 行の先頭が 2 要素の境界に無いときは 1 要素ずつ書く。UV の行は確保した要素数を超えて書かない。
 
 ## 6. タイルの行き先（パターン）
@@ -284,7 +300,7 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
 | 準備に失敗（primary_ctx で開けない等） | 別 | 中継 `d_y / d_uv` | デバイス間コピー（`transfer_peer`。遅い） | `st` |
 
 - タイルの割り振り: GPU ごとの重み（`GPUInfo::tile_weight`、0〜10）の比で按分（`updateTileAllocation`）。`tile_gpu_map` は
-  表示用 GPU のタイルが先頭。AV1 に対応しない GPU は AV1 選択時に外す（`applyAv1Restriction`）。デコードの重み（`decode_weight`）とは別。
+  表示用 GPU のタイルが先頭。今の設定で使えない GPU（AV1 非対応、4:2:2 / 4:4:4 のときの表示用以外）は外す（`gpuBlock` / `applyGpuRestriction`）。デコードの重み（`decode_weight`）とは別。
 
 ### 6.1 別 GPU への転送（save_encode::transfer_remote）
 
@@ -327,7 +343,7 @@ flowchart LR
 
 ## 7. NVENC とリング
 
-- `hw_frames_ctx`（`AV_PIX_FMT_CUDA`、sw_format = NV12 / P010）から `encodeRingSize` 枚を確保してリングにする。
+- `hw_frames_ctx`（`AV_PIX_FMT_CUDA`、sw_format は `encodePixFmt()`）から `encodeRingSize` 枚を確保してリングにする。
 - **不変条件 `encodeRingSize > nvenc_surfaces_`**（崩れるとデッドロック）。B フレームがあると NVENC は入力を抱えたまま出力しないので、
   こちらのリングが NVENC の入力プールより大きくなければ、NVENC が出力を始める前にこちらが空き待ちで止まる。
   - `b_frames_` = min(設定, 7, コーデックの上限 H.264 4 / HEVC 5 / AV1 7)
@@ -356,7 +372,7 @@ flowchart LR
 | 項目 | キー |
 |---|---|
 | 保存先・自動で足した目印・コンテナ・別ファイル | `encode_path` / `name_mark` / `container` / `separate_files` |
-| コーデック・プロファイル（深さ）・ディザ | `codec` / `output_depth` / `dither` |
+| コーデック・色差・プロファイル（深さ）・ディザ | `codec` / `chroma`（420 / 422 / 444） / `output_depth` / `dither` |
 | プリセット・チューニング・B フレーム・GOP | `preset` / `tune` / `b_frames` / `gop_size` |
 | レート制御・ビットレート | `rc_mode` / `pass_mode` / `target_bit_rate` / `max_bit_rate` / `cq` / `bitrate_basis` |
 | タイル分割・分割エンコード | `encode_tile` / `split_encode_mode` |

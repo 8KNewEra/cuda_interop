@@ -1,5 +1,6 @@
 #include "src/videoprocess/encode/save_encode.h"
 #include "src/videoprocess/encode/save_encode_common.h"
+#include "src/videoprocess/encode/encode_chroma.h"
 #include <QDebug>
 #include <cmath>
 #include <cstring>
@@ -37,10 +38,11 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
     // 入力の形式と出力のビット深度（10bit は P010。設定画面と同じ判定 encode_out_10bit）
     srcRgba16 = srcRgba16_;
     out10     = encode_out_10bit(encodeSettings, srcRgba16, srcHdr);
+    chroma    = encode_chroma(encodeSettings, out10);
     hdrOut    = encode_keep_hdr(encodeSettings, srcHdr);
     logOut    = encode_keep_log(encodeSettings, srcHdr, VideoInfo.color.logRestorable());
     qDebug() << "[save_encode] 入力" << (logOut ? "RGBA16F（Log に戻す）" : hdrOut ? "RGBA16F（HDR のまま）" : srcRgba16 ? "RGBA16（10bit 経路）" : "RGBA8（8bit 経路）")
-             << " 出力" << (out10 ? "10bit（P010）" : "8bit（NV12）");
+             << " 出力" << (out10 ? "10bit" : "8bit") << chromaName(chroma) << av_get_pix_fmt_name(encodePixFmt(chroma, out10));
 
     // ★ 画像処理インスタンスの生成
     //   これが無いと encode_video() 内の
@@ -50,7 +52,7 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
         CUDA_IMG_Proc = new CUDA_ImageProcess();
     }
 
-    // 書き出す大きさは偶数に切り下げる（4:2:0。奇数だと NVENC が偶数に切り上げ、余った列・行に未初期化の値が入る）。
+    // 書き出す大きさは偶数に切り下げる（4:4:4 でも同じにする。4:2:0 では奇数だと NVENC が偶数に切り上げ、余った列・行に未初期化の値が入る）。
     //   右端 1 列・下端 1 行を捨てる。入力は元の大きさのまま読む（texW_ / texH_）
     texW_ = w;
     texH_ = h;
@@ -127,10 +129,10 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
         const int ht = std::max(1, encodeSettings.height_tile);
         const int tiles = std::max(1, encodeSettings.encode_tile);
         const double one_mb =
-            (double)(width_ / wt) * (double)(height_ / ht) * 1.5 * (out10 ? 2 : 1) / (1024.0 * 1024.0);
+            (double)(width_ / wt) * (double)(height_ / ht) * chromaElemsPerPixel(chroma) * (out10 ? 2 : 1) / (1024.0 * 1024.0);
         // ★ 設定画面の「想定使用 VRAM」と同じ式（encode_pool_mb。P010 は 1 サンプル 2 バイト）
         const int total_mb = encode_pool_mb(width_ / wt, height_ / ht,
-                                            encodeRingSize, tiles, out10 ? 2 : 1);
+                                            encodeRingSize, tiles, out10 ? 2 : 1, chroma);
 
         qDebug() << "[save_encode] 出力 =" << (separate_ ? "タイルごとに別ファイル" : "1ファイル")
                  << " files =" << (separate_ ? tiles : 1);
@@ -208,6 +210,8 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
         //  別 GPU のタイルは primary_ctx=1 で開く（Runtime API と同じコンテキストにして、
         //  こちらのストリームから AVFrame へ書けるようにする。transfer_remote の条件）
         const int dev = encodeSettings.tile_gpu_map[i];
+        if (chroma != CHROMA_420 && dev != g_openglDeviceID)   // 別の GPU への転送はまだ 4:2:0 だけ（設定画面が割り振らない）
+            throw_text(QStringLiteral("%1 は表示用の GPU だけで書き出せます").arg(chromaName(chroma)));
         const QString gpuId = QString::number(dev);
         ve[i]->dev = dev;
         bool primaryCtx = false;
@@ -260,7 +264,7 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
             const TileSize ts = tileSize();
             for (FrameSlot& fs : ve[i]->hw_frames) {
                 cuda_check(cudaMallocPitch(&fs.d_y,  &fs.y_pitch,  ts.yBytes,  ts.h),     "転送の中継の確保");
-                cuda_check(cudaMallocPitch(&fs.d_uv, &fs.uv_pitch, ts.uvBytes, ts.h / 2), "転送の中継の確保");
+                cuda_check(cudaMallocPitch(&fs.d_uv, &fs.uv_pitch, ts.uvBytes, ts.uvRows), "転送の中継の確保");
             }
         }
 
@@ -685,7 +689,7 @@ void save_encode::initialized_ffmpeg_codec_context(int i){
     ve[i]->codec_ctx->width = width_/encodeSettings.width_tile;
     ve[i]->codec_ctx->height = height_/encodeSettings.height_tile;
     ve[i]->codec_ctx->pix_fmt = hw_pix_fmt;
-    ve[i]->codec_ctx->sw_pix_fmt = out10 ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
+    ve[i]->codec_ctx->sw_pix_fmt = encodePixFmt(chroma, out10);
     set_color_tags(ve[i]->codec_ctx);
 
     //フレームレート設定
@@ -785,8 +789,10 @@ void save_encode::initialized_ffmpeg_codec_context(int i){
         av_dict_set_int(&opts, "multipass", 0, 0);
     }
 
-    // 10bit 出力: HEVC は Main10 を明示（AV1 は入力が P010 なら 10bit になる）
-    if (out10 && encodeSettings.codec.contains("hevc"))
+    // HEVC のプロファイル: 4:2:2 / 4:4:4 は拡張（rext）、4:2:0 の 10bit は Main10（AV1 は入力が P010 なら 10bit になる）
+    if (chroma != CHROMA_420)
+        av_dict_set(&opts, "profile", "rext", 0);
+    else if (out10 && encodeSettings.codec.contains("hevc"))
         av_dict_set(&opts, "profile", "main10", 0);
 
     int ret = avcodec_open2(ve[i]->codec_ctx, codec, &opts);
@@ -813,7 +819,7 @@ void save_encode::initialized_ffmpeg_hardware_context(int i)
         (AVHWFramesContext*)(ve[i]->hw_frames_ctx->data);
 
     frames_ctx->format    = AV_PIX_FMT_CUDA;
-    frames_ctx->sw_format = out10 ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;   // 10bit 出力は P010
+    frames_ctx->sw_format = encodePixFmt(chroma, out10);
     frames_ctx->width     = width_  / encodeSettings.width_tile;
     frames_ctx->height    = height_ / encodeSettings.height_tile;
     frames_ctx->initial_pool_size = encodeRingSize;   // 下で全部取り出して使い回す
@@ -906,6 +912,8 @@ void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, c
             ve[i]->hw_frames[slot].y_pitch  = out->linesize[0];
             ve[i]->hw_frames[slot].d_uv     = out->data[1];
             ve[i]->hw_frames[slot].uv_pitch = out->linesize[1];
+            ve[i]->hw_frames[slot].d_v      = out->data[2];   // 4:4:4 だけ（ほかは nullptr）
+            ve[i]->hw_frames[slot].v_pitch  = out->linesize[2];
         }
     }
 
@@ -918,7 +926,7 @@ void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, c
     }
 
     // ==========================================================
-    // 2) CUDA NV12変換
+    // 2) CUDA で RGBA → YUV に変換
     //    行ごとのカーネル 1 本（encode_rows.cuh。8bit / 10bit、タイル数によらない）。
     //    圧縮転送のタイルは XferCodec の詰めた並びへ直接書く（前処理 xfer_fwd を兼ねる。encodeRowsTiles）
     //    テクスチャは元の大きさ（texW_ / texH_）で渡す。書くのはタイル（width_ / height_ の範囲）だけ
@@ -1003,7 +1011,7 @@ save_encode::TileSize save_encode::tileSize() const
     const int w = width_ / encodeSettings.width_tile;
     const int h = height_ / encodeSettings.height_tile;
     const size_t bps = out10 ? 2 : 1;
-    return { w, h, size_t(w) * bps, size_t((w + 1) & ~1) * bps };
+    return { w, h, size_t(w) * bps, size_t(chromaRowElems(chroma, w)) * bps, chromaRows(chroma, h) };
 }
 
 // ==============================================================
@@ -1018,6 +1026,7 @@ NV12Tiles save_encode::encodeRowsTiles(int slot)
     t.cols  = (t.count == 1) ? 1 : encodeSettings.width_tile;
     t.outW  = (t.count == 1) ? width_  : width_  / encodeSettings.width_tile;
     t.outH  = (t.count == 1) ? height_ : height_ / encodeSettings.height_tile;
+    t.chroma = chroma;
     // 全タイルに書き込み先を入れる（入れ損ねたタイルはカーネルが空の先へ書いて不正アクセスになる）。
     //   本数はコンストラクタで tileCountSupported を確かめ済み（kMaxTiles 以下）
     for (int i = 0; i < t.count; i++) {
@@ -1038,6 +1047,8 @@ NV12Tiles save_encode::encodeRowsTiles(int slot)
             t.yp [i] = fs.y_pitch;
             t.uv [i] = fs.d_uv;
             t.uvp[i] = fs.uv_pitch;
+            t.v  [i] = fs.d_v;
+            t.vp [i] = fs.v_pitch;
         }
     }
     return t;
