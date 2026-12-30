@@ -34,8 +34,8 @@ extern "C"{
     CHROMA_KERNEL_DECL(decode_rows_nv12_to_rgba8, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c));   // decode_8bit.cu
     __global__ void nv12_tiles_to_rgba8_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c);    // decode_8bit.cu
     __global__ void rgba16_to_rgba8_tex_kernel(SplitTex In, uint8_t* out, size_t pitch, int width, int height, int dither, int keepAlpha);
-    __global__ void decode_rows_nv12_to_rgba8_color_kernel (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color);
-    __global__ void decode_rows_p010_to_rgba16_color_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color);
+    CHROMA_KERNEL_DECL(decode_rows_nv12_to_rgba8_color, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color));
+    CHROMA_KERNEL_DECL(decode_rows_p010_to_rgba16_color, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color));
     CHROMA_KERNEL_DECL(encode_rows_rgba16_to_nv12, (SplitTex In, NV12Tiles t, int srcW, int srcH, int dither));
     CHROMA_KERNEL_DECL(encode_rows_rgba16_to_p010, (SplitTex In, NV12Tiles t, int srcW, int srcH));
     // ---- encode_8bit.cu: RGBA8 の画像 → NV12（エンコード入力。行ごとの本線）----
@@ -92,8 +92,8 @@ extern "C"{
     CHROMA_KERNEL_DECL(decode_rows_p010_to_rgba16f, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map));
     CHROMA_KERNEL_DECL(decode_rows_nv12_to_rgba16f, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map));
     __global__ void decode_rows_p010_dovi_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, DoviParams p, HdrPeakMap map);
-    __global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map);
-    __global__ void decode_rows_nv12_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map);
+    CHROMA_KERNEL_DECL(decode_rows_p010_to_rgba16f_graded, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map));
+    CHROMA_KERNEL_DECL(decode_rows_nv12_to_rgba16f_graded, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map));
     __global__ void nv12_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     __global__ void p010_tiles_to_rgba16f_surf_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map);
     CHROMA_KERNEL_DECL(decode_rows_p010_log, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map));   // Log 素材
@@ -263,7 +263,7 @@ bool CUDA_ImageProcess::decode_tiles_to_rgba16f_graded(SplitSurf in, SplitSurf o
     YuvCoef cc = c;
     HdrGradeArgs g = grade;
     void* args[] = { &in, &out, &ar, &t, &outW, &outH, &cc, &hs, &g, &m };
-    const void* k = nv12 ? (const void*)decode_rows_nv12_to_rgba16f_graded_kernel : (const void*)decode_rows_p010_to_rgba16f_graded_kernel;
+    const void* k = nv12 ? CHROMA_KERNEL_PICK(decode_rows_nv12_to_rgba16f_graded, t.chroma) : CHROMA_KERNEL_PICK(decode_rows_p010_to_rgba16f_graded, t.chroma);
     return launch_decode_rows(k, nv12 ? "decode_rows_nv12_to_rgba16f_graded_kernel" : "decode_rows_p010_to_rgba16f_graded_kernel", args, t, stream);
 }
 
@@ -420,7 +420,7 @@ bool CUDA_ImageProcess::decode_rows_color(SplitSurf in, SplitSurf out, const Wri
     YuvCoef cc = c;
     procgpu::ColorArgs ca = color;
     void* args[] = { &in, &out, &ar, &t, &outW, &outH, &cc, &ca };
-    const void* k = rgba16 ? (const void*)decode_rows_p010_to_rgba16_color_kernel : (const void*)decode_rows_nv12_to_rgba8_color_kernel;
+    const void* k = rgba16 ? CHROMA_KERNEL_PICK(decode_rows_p010_to_rgba16_color, t.chroma) : CHROMA_KERNEL_PICK(decode_rows_nv12_to_rgba8_color, t.chroma);
     return launch_decode_rows(k, rgba16 ? "decode_rows_p010_to_rgba16_color_kernel" : "decode_rows_nv12_to_rgba8_color_kernel", args, t, stream);
 }
 

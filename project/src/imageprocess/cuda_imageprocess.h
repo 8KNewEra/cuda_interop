@@ -75,8 +75,7 @@ public:
     // ==========================================================
     // 10bit 経路（RGBA16 テクスチャ。10bit 以上の素材のとき VideoEngine が使う）
     // ==========================================================
-    //   色差の形式は tiles.chroma で選ぶ。4:2:2 / 4:4:4 は行ごとの decode_rows_nv12_to_rgba8・decode_rows_p010_to_rgba16・
-    //   decode_tiles_to_rgba16f（perPixel なし）・decode_tiles_log だけ（補正をまとめるもの・画素ごとの予備は 4:2:0 だけ）
+    //   色差の形式は tiles.chroma で選ぶ（画素ごとの予備と Dolby Vision は 4:2:0 だけ）
     // NVDEC のタイル → RGBA の surface（QML 版。タイルの本数によらない。P010Tiles に NV12 / P010 のタイルを入れて渡す）
     //   decode_rows_*: 本線（行ごと。圧縮転送の詰めたタイルも扱う。条件: 先頭と pitch が 16 の倍数）
     //   *_tiles_*    : 画素ごとの予備。先頭・pitch が 16 の倍数でないとき（詰めたタイルは扱えない）

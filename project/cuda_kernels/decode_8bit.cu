@@ -94,12 +94,8 @@ struct WriteRgba8Color {
 };
 }
 
-extern "C"
-__global__ void decode_rows_nv12_to_rgba8_color_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
-                                                       YuvCoef c, procgpu::ColorArgs color)
-{
-    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8Color{ in, out, area, c, color });
-}
+DECODE_ROWS_KERNELS(decode_rows_nv12_to_rgba8_color, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color),
+                    uint8_t, 8, 0, WriteRgba8Color{ in, out, area, c, color })
 
 // ==============================================================
 // NVDEC の NV12 タイル → RGBA8（画素ごと。先頭・pitch が 16 の倍数でないときの予備。詰めたタイルは扱えない）

@@ -559,8 +559,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
     const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
     const YuvCoef c = yuvCoef();
     const bool nv12 = VideoInfo.bitdepth <= 8;
-    const bool c420 = t.chroma == CHROMA_420;   // 補正をまとめて行うカーネルと画素ごとの予備は 4:2:0 だけ（4:2:2・4:4:4 の補正は process でかける）
-    if (!c420 && !aligned) {
+    if (t.chroma != CHROMA_420 && !aligned) {   // 画素ごとの予備は 4:2:0 だけ
         qWarning() << "[VideoEngine]" << chromaName(t.chroma) << "のコマの先頭・pitch が 16 の倍数ではありません";
         return false;
     }
@@ -591,7 +590,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
             peakMapped_ = ok && peakMap_.px;
             return ok;
         }
-        if (aligned && c420 && gradesOnUpload()) {
+        if (aligned && gradesOnUpload()) {
             area_ = writeArea();
             uploadGraded_ = CUDA_IMG_Proc->decode_tiles_to_rgba16f_graded(surf, frames_.proc().surf, area_, t, nv12, width_, height_, c,
                                                                          VideoInfo.color.hdrSource(), gradeArgs_, peakMap_, interop_stream);
@@ -606,7 +605,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
         peakMapped_ = ok && peakMap_.px;
         return ok;
     }
-    if (aligned && c420 && gradesOnUpload()) {
+    if (aligned && gradesOnUpload()) {
         area_ = writeArea();
         uploadGraded_ = CUDA_IMG_Proc->decode_rows_color(surf, frames_.proc().surf, area_, t, width_, height_, c, rgba16_, colorArgs_, interop_stream);
         if (uploadGraded_) {

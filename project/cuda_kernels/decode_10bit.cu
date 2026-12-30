@@ -134,12 +134,8 @@ struct WriteRgba16Color {
 };
 }
 
-extern "C"
-__global__ void decode_rows_p010_to_rgba16_color_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
-                                                        YuvCoef c, procgpu::ColorArgs color)
-{
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16Color{ in, out, area, c, color });
-}
+DECODE_ROWS_KERNELS(decode_rows_p010_to_rgba16_color, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, procgpu::ColorArgs color),
+                    unsigned short, 10, 6, WriteRgba16Color{ in, out, area, c, color })
 
 // ##############################################################
 // HDR 素材（PQ / HLG）: NVDEC の P010 タイル → RGBA16F。上の 2 本と読み方は同じで、書く値だけ違う
@@ -235,19 +231,11 @@ struct WriteRgba16fGraded {
 };
 }
 
-extern "C"
-__global__ void decode_rows_p010_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
-                                                          YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map)
-{
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade, map });
-}
+DECODE_ROWS_KERNELS(decode_rows_p010_to_rgba16f_graded, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map),
+                    unsigned short, 10, 6, WriteRgba16fGraded{ in, out, area, c, src, grade, map })
 
-extern "C"
-__global__ void decode_rows_nv12_to_rgba16f_graded_kernel(SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH,
-                                                          YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map)
-{
-    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba16fGraded{ in, out, area, c, src, grade, map });
-}
+DECODE_ROWS_KERNELS(decode_rows_nv12_to_rgba16f_graded, (SplitSurf in, SplitSurf out, WriteArea area, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrGradeArgs grade, HdrPeakMap map),
+                    uint8_t, 8, 0, WriteRgba16fGraded{ in, out, area, c, src, grade, map })
 
 // 画素ごとの予備（先頭・pitch が 16 の倍数でないとき）。T・SHIFT: P010 は uint16_t・6、NV12 は uint8_t・0
 template <typename T, int SHIFT>

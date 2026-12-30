@@ -812,7 +812,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 | パターン | デコーダ | 受け渡し | GPU 間転送 | 変換（8bit / 10bit） |
 |---|---|---|---|---|
-| タイル分割の 4:2:2・4:4:4（10bit まで） | nvgpudecode | `SRC_NV12_TILE` ＋ `VideoFrame::chroma` | — | 行ごとのカーネルの `_422` / `_444`（`decode_rows.cuh` の `convertWide`。補正は `process` でかける） |
+| タイル分割の 4:2:2・4:4:4（10bit まで） | nvgpudecode | `SRC_NV12_TILE` ＋ `VideoFrame::chroma` | — | 行ごとのカーネルの `_422` / `_444`（`decode_rows.cuh` の `convertWide`） |
 | 1 本で 4:4:4・4:2:2・12bit（GPU が扱えるもの。3.1） | nvgpudecode single | `SRC_CPU_PLANES` ＋ `PlaneLayout` | — | `cpu_to_rgba8/16_kernel` |
 | NVDEC に入らないもの（RGB・H.264 の 4:4:4・MJPEG・ProRes・DNxHR・無圧縮 など） | cpudecode（CPU） | `SRC_CPU_PLANES` ＋ `PlaneLayout` | — | `cpu_to_rgba8/16_kernel` |
 | 1 GPU・1 タイル | nvgpudecode single | `SRC_NV12_TILE`（1） | — | `decode_rows_*` |
