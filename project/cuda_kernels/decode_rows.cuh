@@ -1,5 +1,5 @@
 // ==============================================================
-// NVDEC のタイル（NV12 / P010）→ RGBA を行ごとに変換する共通部（decode_8bit.cu / decode_10bit.cu から使う）
+// NVDEC のタイル（NV12 / P010。4:2:2・4:4:4 は convertWide）→ RGBA を行ごとに変換する共通部（decode_8bit.cu / decode_10bit.cu から使う）
 //   エンコード側の encode_rows.cuh と対になる（こちらはタイルごとに読み方、向こうは書き方を切り替える）
 //
 //   1 ブロック = 1 タイルの Y 2 行と UV 1 行（kRowThreads スレッド）。
@@ -137,6 +137,135 @@ __device__ __forceinline__ void convert(const P010Tiles& t, int outW, int outH, 
     }
 }
 
+// ==============================================================
+// 4:2:2（NV16 / P216）と 4:4:4（YUV444P / YUV444P16。U と V が別の面）
+//   色差も Y と同じ行数なので、1 ブロック = 1 タイルの 1 行（共有メモリは convert と同じ 3 行ぶん）。
+//   読み方・詰めたタイル・差分の戻し方は convert と同じ。4:2:0 と 1 本にまとめない理由は encode_rows.cuh の convertWide と同じ
+//   起動: grid(srcH, count)、block(kRowThreads)
+// ==============================================================
+template <ChromaFmt C, typename T, int BITS, int RAW_SHIFT, class Writer>
+__device__ __forceinline__ void convertWide(const P010Tiles& t, int outW, int outH, Writer write)
+{
+    static_assert(C == CHROMA_422 || C == CHROMA_444, "4:2:0 は convert");
+    constexpr int V    = 16 / int(sizeof(T));   // 1 スレッドの要素数
+    constexpr int MASK = (1 << BITS) - 1;
+    constexpr int S    = 3;                     // 差分の系列（Y・U・V）
+
+    const int q = blockIdx.y;
+    const int r = blockIdx.x;                   // タイルの行
+    if (q >= t.count || r >= t.srcH) return;
+    const int ox0 = (q % t.cols) * t.srcW;
+    const int oy  = (q / t.cols) * t.srcH + r;
+    if (oy >= outH) return;
+
+    // 面: Y、4:2:2 は UV 交互 / 4:4:4 は U、4:4:4 の V
+    constexpr int P = C == CHROMA_444 ? 3 : 2;
+    const uint4* src[3] = { reinterpret_cast<const uint4*>(t.y[q]  + size_t(r) * t.yp[q]),
+                            reinterpret_cast<const uint4*>(t.uv[q] + size_t(r) * t.uvp[q]),
+                            C == CHROMA_444 ? reinterpret_cast<const uint4*>(t.v[q] + size_t(r) * t.vp[q]) : nullptr };
+    const int  vecs   = (t.srcW + V - 1) / V;
+    const bool packed = t.packed[q] != 0;
+    const bool delta  = packed && t.delta;
+
+    __shared__ int warpSum[kRowThreads / 32][S];
+    __shared__ int carry[S];
+    __shared__ T line[P][kRowThreads * V];
+    if (threadIdx.x < S) carry[threadIdx.x] = 0;
+    __syncthreads();
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+
+    for (int base = 0; base < vecs; base += kRowThreads) {
+        const int i = base + threadIdx.x;
+        int val[P][V];
+        #pragma unroll
+        for (int k = 0; k < P; k++) {
+            uint4 w = make_uint4(0, 0, 0, 0);
+            if (i < vecs) w = src[k][i];
+            const T* e = reinterpret_cast<const T*>(&w);
+            #pragma unroll
+            for (int j = 0; j < V; j++) val[k][j] = e[j];
+        }
+        // 面 k の j 番目の要素の系列
+        const auto series = [](int k, int j) { return C == CHROMA_422 && k == 1 ? 1 + (j & 1) : k; };
+
+        if (delta) {
+            int tot[S] = { 0, 0, 0 }, inc[S], pre[S];
+            #pragma unroll
+            for (int k = 0; k < P; k++) {
+                #pragma unroll
+                for (int j = 0; j < V; j++) { const int s = series(k, j); tot[s] += unzigzag(unsigned(val[k][j])); val[k][j] = tot[s]; }
+            }
+            #pragma unroll
+            for (int s = 0; s < S; s++) {
+                inc[s] = tot[s];
+                #pragma unroll
+                for (int o = 1; o < 32; o <<= 1) {
+                    const int v = __shfl_up_sync(0xffffffffu, inc[s], o);
+                    if (lane >= o) inc[s] += v;
+                }
+            }
+            if (lane == 31) {
+                #pragma unroll
+                for (int s = 0; s < S; s++) warpSum[warp][s] = inc[s];
+            }
+            __syncthreads();
+            if (warp == 0) {
+                #pragma unroll
+                for (int s = 0; s < S; s++) {
+                    int sum = (lane < kRowThreads / 32) ? warpSum[lane][s] : 0;
+                    #pragma unroll
+                    for (int o = 1; o < 32; o <<= 1) {
+                        const int v = __shfl_up_sync(0xffffffffu, sum, o);
+                        if (lane >= o) sum += v;
+                    }
+                    if (lane < kRowThreads / 32) warpSum[lane][s] = sum;
+                }
+            }
+            __syncthreads();
+            #pragma unroll
+            for (int s = 0; s < S; s++) pre[s] = (warp > 0 ? warpSum[warp - 1][s] : 0) + carry[s] + (inc[s] - tot[s]);
+            #pragma unroll
+            for (int k = 0; k < P; k++) {
+                #pragma unroll
+                for (int j = 0; j < V; j++) val[k][j] = (val[k][j] + pre[series(k, j)]) & MASK;
+            }
+            __syncthreads();
+            if (threadIdx.x < S) carry[threadIdx.x] += warpSum[kRowThreads / 32 - 1][threadIdx.x];
+            __syncthreads();
+        } else {
+            const int sh = packed ? 0 : RAW_SHIFT;
+            #pragma unroll
+            for (int k = 0; k < P; k++) {
+                #pragma unroll
+                for (int j = 0; j < V; j++) val[k][j] >>= sh;
+            }
+        }
+
+        #pragma unroll
+        for (int k = 0; k < P; k++) {
+            #pragma unroll
+            for (int j = 0; j < V; j++) line[k][threadIdx.x * V + j] = T(val[k][j]);
+        }
+        __syncthreads();
+        // 書き込み: 区間の画素 p（= x - V*base）を隣り合うスレッドで
+        const int px = min(kRowThreads * V, t.srcW - V * base);
+        for (int p = threadIdx.x; p < px; p += kRowThreads) {
+            const int ox = ox0 + V * base + p;
+            if (ox >= outW) break;
+            if (C == CHROMA_422) write(int(line[0][p]), int(line[1][p & ~1]), int(line[1][(p & ~1) + 1]), ox, oy);
+            else                 write(int(line[0][p]), int(line[1][p]), int(line[P - 1][p]), ox, oy);
+        }
+        __syncthreads();   // 次の区間で共有メモリを上書きする前に
+    }
+}
+
 } // namespace decode_rows
+
+// 1 つの書き方（Writer）から、色差の形式ごとのカーネルを作る: <name>_kernel（4:2:0）・<name>_422_kernel・<name>_444_kernel
+//   PARAMS: SplitSurf out, P010Tiles t, int outW, int outH と、変換ごとの引数（かっこで囲む）。最後に Writer を作る式
+#define DECODE_ROWS_KERNELS(name, PARAMS, T, BITS, SHIFT, ...)                                                                            \
+    extern "C" __global__ void name##_kernel PARAMS     { decode_rows::convert<T, BITS, SHIFT>(t, outW, outH, __VA_ARGS__); }                 \
+    extern "C" __global__ void name##_422_kernel PARAMS { decode_rows::convertWide<CHROMA_422, T, BITS, SHIFT>(t, outW, outH, __VA_ARGS__); } \
+    extern "C" __global__ void name##_444_kernel PARAMS { decode_rows::convertWide<CHROMA_444, T, BITS, SHIFT>(t, outW, outH, __VA_ARGS__); }
 
 #endif // DECODE_ROWS_CUH

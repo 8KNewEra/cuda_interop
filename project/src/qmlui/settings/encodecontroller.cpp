@@ -299,8 +299,7 @@ QString EncodeController::chromaNote() const
         return es().codec.contains("hevc") ? QString("この GPU では %1 を使えないため、4:2:0 で書き出します").arg(chromaName(want))
                                            : QString("%1 は HEVC のときだけ使えます（4:2:0 で書き出します）").arg(chromaName(want));
     if (use == CHROMA_420) return {};
-    if (es().encode_tile > 1) return QString("%1 のタイル分割は、このアプリではまだ再生できません").arg(chromaName(use));
-    if (use == CHROMA_422) return "4:2:2 を GPU で再生するには RTX 50 世代以降が必要です";
+    if (use == CHROMA_422) return es().encode_tile > 1 ? "タイル分割の 4:2:2 の再生には、RTX 50 世代以降の GPU が必要です" : "4:2:2 を GPU で再生するには、RTX 50 世代以降が必要です";
     return {};
 }
 

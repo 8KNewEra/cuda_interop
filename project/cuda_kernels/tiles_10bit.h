@@ -24,6 +24,10 @@ struct P010Tiles {
     //   （pitch = 1 行のバイト数）で、値はそのまま（P010 は >>6 済み）。delta = 1 なら行内の差分（ジグザグ）で、変換と一緒に戻す
     uint8_t        packed[kMaxTiles];
     int            delta;
+    // 4:2:2 は uv の行数が Y と同じ。4:4:4 は uv = U の面、v = V の面（v はほかでは使わない）
+    const uint8_t* v [kMaxTiles];
+    size_t         vp[kMaxTiles];
+    ChromaFmt      chroma;   // 起動するカーネルを選ぶ（CUDA_ImageProcess。カーネルの中では見ない）
 };
 
 // NVENC へ渡すタイル（エンコード出力）。タイルは左上から行ごとの順。10bit の P010 も同じ並びで渡す。

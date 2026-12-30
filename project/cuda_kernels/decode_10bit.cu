@@ -113,15 +113,8 @@ struct WriteRgba16 {
 };
 }
 
-extern "C"
-__global__ void decode_rows_p010_to_rgba16_kernel(
-    SplitSurf out,
-    P010Tiles t,
-    int outW, int outH,
-    YuvCoef c)
-{
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16{ out, c });
-}
+DECODE_ROWS_KERNELS(decode_rows_p010_to_rgba16, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c),
+                    unsigned short, 10, 6, WriteRgba16{ out, c })
 
 // 変換しながら補正をかけて out（処理後）へ。8bit の decode_rows_nv12_to_rgba8_color_kernel と対
 namespace {
@@ -166,18 +159,12 @@ struct WriteRgba16f {
 };
 }
 
-extern "C"
-__global__ void decode_rows_p010_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
-{
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteRgba16f{ out, c, src, map });
-}
+DECODE_ROWS_KERNELS(decode_rows_p010_to_rgba16f, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map),
+                    unsigned short, 10, 6, WriteRgba16f{ out, c, src, map })
 
 // 8bit の HDR 素材（NV12）。c は 8bit で作ったもの。RGBA8 を通さず直接リニアにする（途中で丸めない）
-extern "C"
-__global__ void decode_rows_nv12_to_rgba16f_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map)
-{
-    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba16f{ out, c, src, map });
-}
+DECODE_ROWS_KERNELS(decode_rows_nv12_to_rgba16f, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, HdrSource src, HdrPeakMap map),
+                    uint8_t, 8, 0, WriteRgba16f{ out, c, src, map })
 
 // Dolby Vision プロファイル 5（専用の色形式。dovi_color.h）。読み方は同じで、色の計算だけ違う
 namespace {
@@ -214,17 +201,11 @@ struct WriteLog {
 };
 }
 
-extern "C"
-__global__ void decode_rows_p010_log_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map)
-{
-    decode_rows::convert<unsigned short, 10, 6>(t, outW, outH, WriteLog{ out, c, a, map });
-}
+DECODE_ROWS_KERNELS(decode_rows_p010_log, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map),
+                    unsigned short, 10, 6, WriteLog{ out, c, a, map })
 
-extern "C"
-__global__ void decode_rows_nv12_log_kernel(SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map)
-{
-    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteLog{ out, c, a, map });
-}
+DECODE_ROWS_KERNELS(decode_rows_nv12_log, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c, LogArgs a, HdrPeakMap map),
+                    uint8_t, 8, 0, WriteLog{ out, c, a, map })
 
 // 変換しながら補正（hdr_grade.h）をかけて out へ。補正前が要る所は in にも書く（どこを書くかは WriteArea）。
 //   補正前を書いてから読み直して補正するより、16K で約 1〜2 GB の読み書きが減る（docs/IMG_PROCESS_CORE.md 5.6）

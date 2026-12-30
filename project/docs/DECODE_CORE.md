@@ -127,7 +127,8 @@ classDiagram
 | HEIC / AVIF のうち、小さな画像に分けて持つもの（`AV_STREAM_GROUP_PARAMS_TILE_GRID`） | 開かない（タイル分割の動画と見分けて、理由を出す） |
 | 4:2:0 で、H.264（8bit・4096×4096 以下）/ HEVC・AV1・VP9（10bit まで・8192×8192 以下） | `nvgpudecode` |
 | 映像 1 本の H.264 / HEVC で上に入らないもの（4:4:4・4:2:2・12bit・H.264 の 10bit と 4096 超）のうち、`nvdecTryStream` が通ったもの | `nvgpudecode`（通らなければ下へ） |
-| それ以外で映像が 2 本以上（タイル分割） | 開かない（NVDEC で扱える形式だけ。理由と映像の形式を出す） |
+| タイル分割（映像 2 本以上）の 4:2:2・4:4:4（10bit まで）で、`nvdecTryStream`（1 本目）が通ったもの | `nvgpudecode`（全タイルを表示用 GPU で。`chroma_`。`PLAN_CHROMA.md`） |
+| それ以外で映像が 2 本以上、色差・ビット深度・コーデックの違う映像が混ざったもの | 開かない（NVDEC で扱える形式だけ。理由と映像の形式を出す） |
 | それ以外で CPU デコードの経路が読める画素形式（`pixfmt_readable`。4.1） | `cpudecode`（コーデックは FFmpeg にデコーダがあれば何でも） |
 | その他 | 開かない（「未対応の画素形式です」と映像の形式を出す） |
 
@@ -811,6 +812,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 | パターン | デコーダ | 受け渡し | GPU 間転送 | 変換（8bit / 10bit） |
 |---|---|---|---|---|
+| タイル分割の 4:2:2・4:4:4（10bit まで） | nvgpudecode | `SRC_NV12_TILE` ＋ `VideoFrame::chroma` | — | 行ごとのカーネルの `_422` / `_444`（`decode_rows.cuh` の `convertWide`。補正は `process` でかける） |
 | 1 本で 4:4:4・4:2:2・12bit（GPU が扱えるもの。3.1） | nvgpudecode single | `SRC_CPU_PLANES` ＋ `PlaneLayout` | — | `cpu_to_rgba8/16_kernel` |
 | NVDEC に入らないもの（RGB・H.264 の 4:4:4・MJPEG・ProRes・DNxHR・無圧縮 など） | cpudecode（CPU） | `SRC_CPU_PLANES` ＋ `PlaneLayout` | — | `cpu_to_rgba8/16_kernel` |
 | 1 GPU・1 タイル | nvgpudecode single | `SRC_NV12_TILE`（1） | — | `decode_rows_*` |

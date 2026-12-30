@@ -528,6 +528,7 @@ static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, bool& aligne
     t.srcW  = Frame.tile_w;
     t.srcH  = Frame.tile_h;
     t.delta = Frame.packed_delta;
+    t.chroma = Frame.chroma;
     aligned = true;
     packed  = false;
     auto a16 = [](const void* p, size_t pitch) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0 && pitch % 16 == 0; };
@@ -536,9 +537,11 @@ static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, bool& aligne
         t.uv [i] = Frame.d_uv[i];
         t.yp [i] = Frame.y_pitch[i];
         t.uvp[i] = Frame.uv_pitch[i];
+        t.v  [i] = Frame.d_v[i];
+        t.vp [i] = Frame.v_pitch[i];
         t.packed[i] = Frame.tile_packed[i];
         packed  = packed  || Frame.tile_packed[i];
-        aligned = aligned && a16(t.y[i], t.yp[i]) && a16(t.uv[i], t.uvp[i]);
+        aligned = aligned && a16(t.y[i], t.yp[i]) && a16(t.uv[i], t.uvp[i]) && (t.chroma != CHROMA_444 || a16(t.v[i], t.vp[i]));
     }
     return t;
 }
@@ -556,6 +559,11 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
     const P010Tiles t = decodeRowsTiles(Frame, VideoInfo.width_scale, aligned, packed);
     const YuvCoef c = yuvCoef();
     const bool nv12 = VideoInfo.bitdepth <= 8;
+    const bool c420 = t.chroma == CHROMA_420;   // 補正をまとめて行うカーネルと画素ごとの予備は 4:2:0 だけ（4:2:2・4:4:4 の補正は process でかける）
+    if (!c420 && !aligned) {
+        qWarning() << "[VideoEngine]" << chromaName(t.chroma) << "のコマの先頭・pitch が 16 の倍数ではありません";
+        return false;
+    }
     if (log_) {   // Log（画像補正は、後の処理でかける）
         if (!aligned) {
             qWarning() << "[VideoEngine] Log のコマの先頭・pitch が 16 の倍数ではありません";
@@ -583,7 +591,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
             peakMapped_ = ok && peakMap_.px;
             return ok;
         }
-        if (aligned && gradesOnUpload()) {
+        if (aligned && c420 && gradesOnUpload()) {
             area_ = writeArea();
             uploadGraded_ = CUDA_IMG_Proc->decode_tiles_to_rgba16f_graded(surf, frames_.proc().surf, area_, t, nv12, width_, height_, c,
                                                                          VideoInfo.color.hdrSource(), gradeArgs_, peakMap_, interop_stream);
@@ -598,7 +606,7 @@ bool VideoEngine::nvdecTilesToSurface(const VideoFrame& Frame, const SplitSurf& 
         peakMapped_ = ok && peakMap_.px;
         return ok;
     }
-    if (aligned && gradesOnUpload()) {
+    if (aligned && c420 && gradesOnUpload()) {
         area_ = writeArea();
         uploadGraded_ = CUDA_IMG_Proc->decode_rows_color(surf, frames_.proc().surf, area_, t, width_, height_, c, rgba16_, colorArgs_, interop_stream);
         if (uploadGraded_) {

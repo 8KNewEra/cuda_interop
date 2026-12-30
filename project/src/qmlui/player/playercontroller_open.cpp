@@ -424,8 +424,8 @@ static QString describeAudio(const AVCodecParameters* par)
 // どのデコーダで開くか（docs/DECODE_CORE.md 3.1）。拡張子・コンテナでは選ばず、映像の中身で決める。
 //   ついでに動画情報に出す映像・音声の概要を読む
 //   NVDEC   : H.264（4096 以下・8bit）/ HEVC・AV1・VP9（8192 以下・10bit まで）の 4:2:0 はそのまま。
-//             H.264 / HEVC の 4:4:4・4:2:2・12bit・H.264 の 10bit と 4096 超は、映像 1 本のときだけ、
-//             表示用 GPU に聞いて最初の 1 コマを試してから（nvdecTryStream。世代で違う。扱えなければ CPU）
+//             H.264 / HEVC の 4:4:4・4:2:2・12bit・H.264 の 10bit と 4096 超は、映像 1 本のときと、タイル分割の 4:4:4・4:2:2（10bit まで）で、
+//             表示用 GPU に聞いて最初の 1 コマを試してから（nvdecTryStream。世代で違う。扱えなければ、1 本なら CPU、タイル分割なら断る）
 //   CPU     : 映像 1 本のときだけ。コーデックは FFmpeg にデコーダがあれば何でも（cpudecode）。画素形式は CPU デコードの経路が
 //             読めるもの（直接か swscale 経由。pixfmt_readable。入れ物に書いていなければ開いて最初のコマで決める）
 //   タイル分割（映像 2 本以上）は NVDEC で扱えるものだけ
@@ -470,10 +470,19 @@ PlayerController::SourceProbe PlayerController::probeSource(const QString& filen
 
     const AVCodecParameters* par = nullptr;
     int videoStreams = 0, videoIndex = -1;
+    // タイル分割: 色差・ビット深度・コーデックがはっきり違う映像が混ざっていないか（形式が分からないままの映像は見ない）
+    bool sameFormat = true;
+    auto differs = [](const AVCodecParameters* a, const AVCodecParameters* b) {
+        const AVPixFmtDescriptor* x = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(a->format));
+        const AVPixFmtDescriptor* y = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(b->format));
+        return a->codec_id != b->codec_id
+            || (x && y && (x->log2_chroma_w != y->log2_chroma_w || x->log2_chroma_h != y->log2_chroma_h || x->comp[0].depth != y->comp[0].depth));
+    };
     for (unsigned i = 0; i < fmt->nb_streams; i++) {
         const AVStream* st = fmt->streams[i];
         if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO || (st->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
         if (!par) { par = st->codecpar; videoIndex = int(i); }
+        sameFormat = sameFormat && !differs(st->codecpar, par);
         videoStreams++;
     }
     const int ai = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
@@ -519,13 +528,22 @@ PlayerController::SourceProbe PlayerController::probeSource(const QString& filen
     const QString what = QString("%1 · %2 · %3x%4").arg(avcodec_get_name(par->codec_id))
                              .arg(d ? d->name : "?").arg(par->width).arg(par->height);
 
-    if (nvdecSize && yuv420upTo10) {
+    // タイル分割の 4:2:2 / 4:4:4（10bit まで）。表示用 GPU に聞いて、1 本目の最初のコマを試してから
+    const bool wideTiles = videoStreams > 1 && d && !(d->flags & AV_PIX_FMT_FLAG_RGB) && d->nb_components >= 3
+                        && d->log2_chroma_h == 0 && d->log2_chroma_w <= 1 && d->comp[0].depth <= 10;
+
+    if (videoStreams > 1 && !sameFormat) {
+        r.why = tr("タイルごとに形式の違う動画は開けません。");
+    } else if (nvdecSize && yuv420upTo10) {
         r.route = DecodeRoute::Nvdec;
-    } else if (videoStreams == 1 && nvdecTryStream(fmt, videoIndex, g_openglDeviceID)) {
+    } else if ((videoStreams == 1 || wideTiles) && nvdecTryStream(fmt, videoIndex, g_openglDeviceID)) {
         r.route = DecodeRoute::Nvdec;
+    } else if (wideTiles) {
+        r.why = d->log2_chroma_w == 1 ? tr("タイル分割の 4:2:2 は、この PC の GPU では再生できません（RTX 50 世代などが必要です）。\n\n%1").arg(what)
+                                      : tr("タイル分割の 4:4:4 は、この PC の GPU では再生できません（HEVC で、RTX 20 世代以降が必要です）。\n\n%1").arg(what);
     } else if (videoStreams > 1) {
         r.why = tr("タイル分割の動画（映像 %1 本）は NVDEC で扱える形式のみ対応しています。\n"
-                   "HEVC / AV1 / VP9: 4:2:0, 10bit 以下, 1 本 8192 以下\n"
+                   "HEVC / AV1 / VP9: 4:2:0（HEVC は 4:2:2・4:4:4 も）, 10bit 以下, 1 本 8192 以下\n"
                    "H.264: 4:2:0, 8bit, 1 本 4096 以下\n\n"
                    "%2").arg(videoStreams).arg(what);
     } else if (pf == AV_PIX_FMT_NONE || pixfmt_readable(pf)) {

@@ -60,8 +60,8 @@ bool nvgpudecode::initialized_ffmpeg()
     }
 
     // ビット深度と色差の間引き（どの形式を NVDEC に回すかは PlayerController::probeSource）
-    //   4:2:0 の 10bit まで: NV12 / P010 で出る（タイルの変換）。そのほか（4:2:2・4:4:4・12bit。映像 1 本だけ）: 出た面を
-    //   CPU デコードと同じ変換で読む（planeMode_。SRC_CPU_PLANES）
+    //   4:2:0 の 10bit までと、タイル分割の 4:2:2・4:4:4（10bit まで。chroma_）: タイルの変換で読む。
+    //   映像 1 本の 4:2:2・4:4:4・12bit: 出た面を CPU デコードと同じ変換で読む（planeMode_。SRC_CPU_PLANES）
     //   以前は H.264 / HEVC / AV1 のときだけ入れていて、ほかのコーデックでは前に開いたファイルの値が残っていた
     const AVCodecParameters* par = fmt_ctx->streams[streams[0]]->codecpar;
     const AVPixFmtDescriptor* pd = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(par->format));
@@ -70,7 +70,13 @@ bool nvgpudecode::initialized_ffmpeg()
     log2ch_ = pd ? pd->log2_chroma_h : 1;
     planeMode_ = log2cw_ != 1 || log2ch_ != 1 || depth > 10;
     planeFmt_  = AV_PIX_FMT_NONE;
-    if (planeMode_ && streams.size() > 1) return fail_open(QStringLiteral("タイル分割の動画は 4:2:0・10bit まで対応しています"));
+    chroma_    = CHROMA_420;
+    if (streams.size() > 1) {   // タイル分割: 4:2:0・4:2:2・4:4:4 の 10bit まで。全タイルが同じ形式（probeSource で確かめてある）
+        if (depth > 10 || (planeMode_ && !(log2ch_ == 0 && log2cw_ <= 1)))
+            return fail_open(QStringLiteral("タイル分割の動画は 10bit まで対応しています"));
+        if (planeMode_) chroma_ = log2cw_ == 1 ? CHROMA_422 : CHROMA_444;
+        planeMode_ = false;
+    }
     VideoInfo.bitdepth = planeMode_ ? depth : depth > 8 ? 10 : 8;
     qDebug() << "bit depth:" << VideoInfo.bitdepth;
 
@@ -79,7 +85,8 @@ bool nvgpudecode::initialized_ffmpeg()
     xferDelta_ = g_AppSettings.decode_xfer_delta;
     //   世代で違う形式（表示用 GPU で試してある: nvdecTryStream）は表示用 GPU で開く。planeMode_ は別 GPU からの転送も無い
     const bool probed = planeMode_ || (par->codec_id == AV_CODEC_ID_H264 && (depth > 8 || par->width > 4096 || par->height > 4096));
-    const std::vector<int> tileGpu = probed && streams.size() == 1 ? std::vector<int>{ g_openglDeviceID }
+    //   タイル分割の 4:2:2・4:4:4 も、別 GPU からの転送が無いので全部を表示用 GPU で（docs/PLAN_CHROMA.md 段階 2）
+    const std::vector<int> tileGpu = chroma_ != CHROMA_420 || (probed && streams.size() == 1) ? std::vector<int>(streams.size(), g_openglDeviceID)
                                                 : assignDecodeTiles(int(streams.size()), avcodec_get_name(par->codec_id));
     VideoInfo.tile_gpu.clear();
     for (int i = 0; i < int(streams.size()); i++)
@@ -596,6 +603,7 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     if (planeMode_ && !set_frame_planes(vd[0].hw_frames[ringNo])) return;   // 4:2:2・4:4:4・12bit（理由は出した）
     if (!planeMode_) {
         Frame.src_mode   = SRC_NV12_TILE;
+        Frame.chroma     = chroma_;
         // ★ d_y/d_uv は MAX_TILES 本しかないので、本数もそこで頭打ちにする。
         //   ポインタを詰めるループだけ clamp されていて、本数が抜けていた。
         Frame.tile_count = std::min((int)vd.size(), (int)VideoFrame::MAX_TILES);
@@ -628,6 +636,8 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
         Frame.y_pitch[i]  = (size_t)f->linesize[0];
         Frame.d_uv[i]     = f->data[1];
         Frame.uv_pitch[i] = (size_t)f->linesize[1];
+        Frame.d_v[i]      = chroma_ == CHROMA_444 ? f->data[2] : nullptr;
+        Frame.v_pitch[i]  = chroma_ == CHROMA_444 ? (size_t)f->linesize[2] : 0;
     }
 
     // ==============================================================

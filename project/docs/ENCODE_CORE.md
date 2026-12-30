@@ -286,7 +286,7 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
   共有メモリ・区間の繰り越しで受け取る。
 - 色の計算は `encode_8bit.cu`（`luma_8bit` / `chroma_8bit`）と `encode_10bit.cu`（`nv12_luma_255` / `p010_luma` など）だけ。
 - 4:2:2 / 4:4:4 は `convertWide`（色差も 2 行ずつ書く。4:2:2 は横 2 画素の平均、4:4:4 は平均なし）。4:2:0 と 1 本にまとめない: 使うレジスタが増えて 4:2:0 が遅くなりうる。
-  カーネルは `ENCODE_ROWS_KERNELS` で 3 形式まとめて作り、`cuda_imageprocess.cpp` の `ENCODE_ROWS_PICK` が `NV12Tiles::chroma` で選ぶ。
+  カーネルは `ENCODE_ROWS_KERNELS` で 3 形式まとめて作り、`cuda_imageprocess.cpp` の `CHROMA_KERNEL_PICK` が `NV12Tiles::chroma` で選ぶ。
 - 行の先頭が 2 要素の境界に無いときは 1 要素ずつ書く。UV の行は確保した要素数を超えて書かない。
 
 ## 6. タイルの行き先（パターン）

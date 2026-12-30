@@ -14,7 +14,7 @@
    | 画像処理・表示ツール・拡大・回転・画像保存 | `IMG_PROCESS_CORE.md` | `src/qmlui/engine/`、`src/imageprocess/`、`cuda_kernels/proc_filters.*`・`display_view.*` |
    | 動画の書き出し | `ENCODE_CORE.md` | `src/videoprocess/encode/`、`src/qmlui/settings/encodecontroller.*` |
    | 画面・操作・設定 | `QML_UI_CORE.md` | `qml/`、`src/qmlui/player/` |
-   | 4:2:2 / 4:4:4 の書き出しとタイル再生（書き出しまで。実機の確認待ち） | `PLAN_CHROMA.md` | `src/videoprocess/encode/`、`cuda_kernels/encode_rows.cuh` |
+   | 4:2:2 / 4:4:4 の書き出しとタイル再生（表示用 GPU 1 枚ぶんまで。複数 GPU は未着手） | `PLAN_CHROMA.md` | `src/videoprocess/encode/`、`cuda_kernels/encode_rows.cuh` |
    | HDR の動画（読み方・制限・今後）、HDR モニターへの出力 | `PLAN_HDR.md`、出力と検証は `RENDER_CORE.md` 1.5 | `cuda_kernels/hdr_color.h`、`src/qmlui/present/` |
    | 32K の計画と計測 | `PLAN_32K.md` | – |
 

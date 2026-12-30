@@ -9,7 +9,7 @@
 #include <cuda_runtime.h>
 #include "cuda_kernels/hdr_grade.h"     // HdrGradeScale
 #include "cuda_kernels/tile_layout.h"   // kMaxTiles / tileGrid（タイルの上限と並び）
-#include "cuda_kernels/chroma_format.h" // ChromaFmt（書き出しの色差）
+#include "cuda_kernels/chroma_format.h" // ChromaFmt（タイルの再生と書き出しの色差）
 #include "cuda_kernels/plane_layout.h"  // PlaneLayout（CPU デコードのプレーンの読み方）
 #include "src/videoprocess/common/source_color.h"   // SourceTag / SourceColor（素材の色）
 #include "cuda_kernels/dovi_color.h"    // DoviParams（Dolby Vision のコマごとの補正）
@@ -558,8 +558,11 @@ struct VideoFrame {
     int      tile_h     = 0;                  // 1タイルの高さ(= VideoInfo.height)
     uint8_t* d_y     [MAX_TILES] = {};
     size_t   y_pitch [MAX_TILES] = {};
-    uint8_t* d_uv    [MAX_TILES] = {};
+    uint8_t* d_uv    [MAX_TILES] = {};        // 4:4:4 では U の面
     size_t   uv_pitch[MAX_TILES] = {};
+    uint8_t* d_v     [MAX_TILES] = {};        // 4:4:4 の V の面（ほかでは使わない）
+    size_t   v_pitch [MAX_TILES] = {};
+    ChromaFmt chroma = CHROMA_420;            // 全タイル共通
     // 圧縮転送で詰めたまま届いたタイル（docs/DECODE_CORE.md 8.5.2）。tile_packed[i] = 1 なら d_y / d_uv は
     //   詰めた並び（pitch = 1 行のバイト数）で値はそのまま（P010 も >>6 済み）。packed_delta = 1 なら差分のまま（変換で戻す）
     uint8_t  tile_packed[MAX_TILES] = {};

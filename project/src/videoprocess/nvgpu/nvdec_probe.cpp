@@ -163,7 +163,7 @@ bool nvdecTryStream(AVFormatContext* fmt, int stream, int gpu)
     if ((par->width | par->height) & 1) return false;
     NvDecCaps c;
     if (!queryCaps(gpu, par->codec_id, d->log2_chroma_w, d->log2_chroma_h, d->comp[0].depth, c)) {
-        qDebug().noquote() << QString("[nvdec] GPU%1 の NVDEC は %2 %3 を扱えないので CPU で開きます").arg(gpu).arg(avcodec_get_name(par->codec_id)).arg(d->name);
+        qDebug().noquote() << QString("[nvdec] GPU%1 の NVDEC は %2 %3 を扱えません").arg(gpu).arg(avcodec_get_name(par->codec_id)).arg(d->name);
         return false;
     }
     if (unsigned(par->width) > c.nMaxWidth || unsigned(par->height) > c.nMaxHeight || par->width < c.nMinWidth || par->height < c.nMinHeight
@@ -173,7 +173,7 @@ bool nvdecTryStream(AVFormatContext* fmt, int stream, int gpu)
     tm.start();
     const QString what = QString("%1 · %2 · %3x%4").arg(avcodec_get_name(par->codec_id)).arg(d->name).arg(par->width).arg(par->height);
     auto no = [&](const QString& why) {
-        qWarning().noquote() << QString("[nvdec] GPU%1 は %2 を扱えるが、FFmpeg で開けないので CPU で開きます（%3）").arg(gpu).arg(what, why);
+        qWarning().noquote() << QString("[nvdec] GPU%1 は %2 を扱えるが、FFmpeg で開けません（%3）").arg(gpu).arg(what, why);
         return false;
     };
     Trial t;

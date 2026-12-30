@@ -75,15 +75,8 @@ struct WriteRgba8 {
 };
 }
 
-extern "C"
-__global__ void decode_rows_nv12_to_rgba8_kernel(
-    SplitSurf out,
-    P010Tiles t,
-    int outW, int outH,
-    YuvCoef c)
-{
-    decode_rows::convert<uint8_t, 8, 0>(t, outW, outH, WriteRgba8{ out, c });
-}
+DECODE_ROWS_KERNELS(decode_rows_nv12_to_rgba8, (SplitSurf out, P010Tiles t, int outW, int outH, YuvCoef c),
+                    uint8_t, 8, 0, WriteRgba8{ out, c })
 
 // 変換しながら補正をかけて out（処理後）へ。補正前が要る所は in にも書く（write_area.h。docs/IMG_PROCESS_CORE.md 5.6）
 namespace {
