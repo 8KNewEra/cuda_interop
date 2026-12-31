@@ -604,11 +604,12 @@ Item {
                             Select { Layout.preferredWidth: 120; enabled: encoder.xferCodec !== "none"; options: encoder.xferDeltaOptions; value: encoder.xferDelta; onPicked: (v) => encoder.setValue("xferDelta", v) }
                             Text {
                                 Layout.fillWidth: true
-                                text: encoder.xferUsed ? "" : "全タイルを表示用 GPU で書き出すので使いません"
-                                color: Theme.muted; font.family: Theme.font; font.pixelSize: 12
+                                text: encoder.xferNote
+                                color: encoder.xferUsed ? Theme.marker : Theme.muted; font.family: Theme.font; font.pixelSize: 12
                                 elide: Text.ElideRight
                             }
                         }
+                        InfoLine { visible: encoder.sourceXferNote.length > 0; text: encoder.sourceXferNote; dot: Theme.marker }
                     }
                 }
             }

@@ -340,6 +340,21 @@ bool EncodeController::xferUsed() const
     return false;
 }
 
+QString EncodeController::xferNote() const
+{
+    if (!xferUsed()) return "全タイルを表示用 GPU で書き出すので使いません";
+    return es().xfer_codec == "none" ? "遅くなることがあります（ANS か Bitcomp を推奨）" : QString();
+}
+
+// 元の動画のタイルを別の GPU でデコードしていて、その転送が圧縮なし: 書き出しの速さがそこで決まることがある
+//   （16K 10bit の実測 36 → 83fps。docs/PLAN_CHROMA.md 5）
+QString EncodeController::sourceXferNote() const
+{
+    const bool remote = std::any_of(VideoInfo.tile_gpu.begin(), VideoInfo.tile_gpu.end(), [](int g) { return g != g_openglDeviceID; });
+    if (!remote || g_AppSettings.decode_xfer_codec != "none") return {};
+    return "元の動画の読み込みで、GPU 間の転送が圧縮なしです。デコード設定の「転送の圧縮」を使うと速くなることがあります";
+}
+
 QVariantList EncodeController::splitOptions() const
 {
     return { opt("Disable", "0"), opt("Enable", "1") };

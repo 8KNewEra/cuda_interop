@@ -198,7 +198,7 @@ Item {
 
                 Rectangle { Layout.fillWidth: true; Layout.topMargin: 4; height: 1; color: Theme.borderSoft }
 
-                // 転送の圧縮（GPU が 1 枚なら転送が無いので「なし」表示で触れない。保存値はそのまま）
+                // 転送の圧縮（表示用 GPU だけでデコードするなら転送が無いので「なし」表示で触れない。保存値はそのまま）
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
@@ -213,9 +213,11 @@ Item {
                     }
                 }
                 Text {
-                    visible: !decodeSettings.multiGpu
-                    text: "GPU が 1 枚なので使いません。"
-                    color: Theme.faint; font.family: Theme.font; font.pixelSize: 12
+                    readonly property bool raw: decodeSettings.multiGpu && decodeSettings.xferCodec === "none"
+                    visible: !decodeSettings.multiGpu || raw
+                    text: raw ? "カクつくことがあります（ANS か Bitcomp を推奨）。"
+                          : decodeSettings.gpus.length > 1 ? "表示用 GPU だけでデコードするので使いません。" : "GPU が 1 枚なので使いません。"
+                    color: raw ? Theme.marker : Theme.faint; font.family: Theme.font; font.pixelSize: 12
                 }
                 RowLayout {
                     Layout.fillWidth: true

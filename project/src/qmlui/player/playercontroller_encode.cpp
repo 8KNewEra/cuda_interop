@@ -4,6 +4,7 @@
 #include "src/videoprocess/decode_thread.h"
 #include "src/qmlui/engine/videoengine.h"
 #include "src/qmlui/settings/encodecontroller.h"
+#include "src/qmlui/diag/guistallwatch.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -42,6 +43,7 @@ void PlayerController::start_encode()
 {
     if (!run_decode_thread) return;
     qDebug() << "エンコード開始";
+    const GuiStallWatch::Pause stallPause;   // 書き出しが終わるまで（この関数の中でイベントを回す）
 
     QElapsedTimer timer;
     timer.start();

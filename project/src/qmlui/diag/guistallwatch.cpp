@@ -251,6 +251,7 @@ void GuiStallWatch::watchLoop()
     bool    active = false;
     quint64 activeSeq = 0;
     qint64  startNs = 0, nextNs = 0, lastBusyNs = 0;
+    qint64  ignoreNs = 0;   // この時刻より前から続いている処理は、この時刻に始まったとみなす（見張りを休んでいた分を数えない）
 
     auto finish = [&](qint64 endNs) {
         // 同じ履歴をまとめ、多い順に書く
@@ -291,7 +292,10 @@ void GuiStallWatch::watchLoop()
     while (!stop_.load()) {
         Sleep(1);
         const qint64 now = mono_now_ns();
-        const qint64 since = busySinceNs_.load();
+        const bool   paused = paused_.load() > 0;
+        if (paused) ignoreNs = now;
+        const qint64 busy  = busySinceNs_.load();
+        const qint64 since = paused || busy == 0 ? 0 : std::max(busy, ignoreNs);
         const quint64 seq = busySeq_.load();
         if (active && (since == 0 || seq != activeSeq)) {   // 止まりが終わった（待ちに入った・次の処理を始めた）
             finish(lastBusyNs);

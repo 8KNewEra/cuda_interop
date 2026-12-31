@@ -128,6 +128,8 @@ class EncodeController : public QObject
     Q_PROPERTY(QVariant xferCodec READ xferCodec NOTIFY changed)
     Q_PROPERTY(QVariant xferDelta READ xferDelta NOTIFY changed)
     Q_PROPERTY(bool     xferUsed  READ xferUsed  NOTIFY changed)
+    Q_PROPERTY(QString  xferNote  READ xferNote  NOTIFY changed)     // 使わない理由・「なし」のときの勧め（無ければ空）
+    Q_PROPERTY(QString  sourceXferNote READ sourceXferNote NOTIFY changed)   // 元の動画を読む側の転送が圧縮なし（無ければ空）
 
 public:
     explicit EncodeController(QObject* parent = nullptr);
@@ -209,6 +211,8 @@ public:
     QVariant xferCodec() const { return xferUsed() ? QVariant(es().xfer_codec) : QVariant("none"); }
     QVariant xferDelta() const { return es().xfer_delta ? "1" : "0"; }
     bool xferUsed() const;
+    QString xferNote() const;
+    QString sourceXferNote() const;
 
     QVariant container() const { return es().container; }
     QVariant codec() const     { return es().codec; }

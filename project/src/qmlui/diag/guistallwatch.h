@@ -28,11 +28,21 @@ public:
     GuiStallWatch();     // GUI スレッドで作る（そのスレッドを見張る）
     ~GuiStallWatch() override;
 
+    // これがある間は見張らない（書き出し: GUI スレッドがエンコーダや GPU を待ちながら進めるので、毎コマ「止まり」になる）
+    struct Pause {
+        Pause()  { paused_.fetch_add(1); }
+        ~Pause() { paused_.fetch_sub(1); }
+        Pause(const Pause&) = delete;
+        Pause& operator=(const Pause&) = delete;
+    };
+
 private:
     static constexpr int kStallMs   = 20;    // これを越えたら止まりとして履歴を取る
     static constexpr int kSampleMs  = 5;     // 止まりが続く間に取り直す間隔
     static constexpr int kMaxSamples = 40;   // 1 回の止まりで取る最大数
     static constexpr int kMaxFrames = 48;    // 1 つの履歴の深さ
+
+    static inline std::atomic<int> paused_{0};
 
     void watchLoop();
     void stopWatching();   // aboutToQuit と破棄で呼ぶ
