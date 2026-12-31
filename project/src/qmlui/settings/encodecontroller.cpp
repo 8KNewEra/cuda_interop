@@ -1,12 +1,12 @@
 #include "src/qmlui/settings/encodecontroller.h"
 #include "src/main/vrampolicy.h"
+#include "src/videoprocess/nvgpu/decode_gpu_map.h"   // canMoveDecodeTiles
 #include "src/qmlui/settings/decodesettings.h"   // 転送の圧縮の選択肢（共用）
 #include "src/qmlui/player/vrsource.h"   // vrNameMark
 #include "src/qmlui/diag/gpumemlog.h"        // 始める前の VRAM の空き
 #include "cuda_kernels/hdr_color.h"   // HdrTrc
 #include <map>
 #include <numeric>
-#include <set>
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -617,17 +617,21 @@ int EncodeController::encodeRing(bool compact) const
     return encode_ring_size(std::clamp(std::min(s.b_frames, nvenc_max_bframes(s.codec)), 0, 7), compact);
 }
 
+// 今の設定で始めるのに要る VRAM（GPU ごと。表示用 GPU を先に）。足りないときの警告の「必要」と同じ数字にするため、
+//   短い待ち行列（compact_ring）で始めたときの量を出す。空きがあれば待ち行列を長くするので、使う量はこれより多くなる
 QString EncodeController::vramInfo() const
 {
-    const int tiles = std::max(1, es().encode_tile);
-    const int ring  = encodeRing();
-    const int mb    = encode_pool_mb(tileW(), tileH(), ring, tiles, out10() ? 2 : 1, chroma());   // 10bit は 1 サンプル 2 バイト
-    return QString("想定使用 VRAM %1 MB   (%2 x %3 x %4 面 x %5 タイル)")
-        .arg(mb).arg(tileW()).arg(tileH()).arg(ring).arg(tiles);
+    QStringList list;
+    for (const auto& [dev, bytes] : vramNeed(vramCost(true), buildTileGpuMap())) {
+        const QString one = QString("GPU%1 %2 GB").arg(dev).arg(needGB(bytes));
+        if (dev == g_openglDeviceID) list.prepend(one);
+        else                         list.append(one);
+    }
+    return "必要 VRAM  " + list.join(" · ");
 }
 
 // 始める前の VRAM の見積もり（GPU ごと）。save_encode が確保するもののうち大きいものを数える:
-//   タイルのフレームのプール（ring 面。encode_pool_mb と同じ）
+//   タイルのフレームのプール（ring 面）
 //   NVENC の中で使う分（参照フレーム・出力のバッファなど）: エンコーダ 1 本あたり 10 面
 //   エンコーダを置く GPU ごとの決まった分（コンテキスト・作業領域など）: 1.6 GB
 //   別 GPU へ送るタイル: 圧縮あり → 表示用 GPU に XferCodec の組 2 つ（詰めた並び・圧縮先・作業領域 ≒ 5 面）、
@@ -639,59 +643,65 @@ QString EncodeController::vramInfo() const
 //   +0.1〜+1.6 GB（多めに見る側）に入る。コーデック・プリセットで NVENC の分は変わるので、ずれたら測り直す
 //   残しは 0.5 GB（全体の 1 割にすると、余裕のある GPU まで断っていた）。
 //   見積もりと実際は [encode] VRAM: と [mem] エンコードの準備の後: で比べられる
+EncodeController::VramCost EncodeController::vramCost(bool compact) const
+{
+    constexpr int nvencFrames = 10, sendFrames = 5, recvFrames = 2;   // 実測（上の説明）
+    const double frame = double(tileW()) * double(tileH()) * chromaElemsPerPixel(chroma()) * (out10() ? 2 : 1);   // 1 面
+    const int    ring  = encodeRing(compact);
+    const bool   comp  = es().xfer_codec != "none";
+    return { (ring + nvencFrames) * frame, (comp ? sendFrames : ring) * frame, (comp ? recvFrames : 0) * frame, 1.6e9 };
+}
+
+// CUDA のデバイス → 要る量（バイト）
+std::map<int, double> EncodeController::vramNeed(const VramCost& c, const std::vector<int>& tileGpuMap)
+{
+    std::map<int, int> tiles;   // CUDA のデバイス → エンコードするタイル数
+    for (int dev : tileGpuMap) tiles[dev]++;
+    std::map<int, double> need;
+    for (const auto& [dev, n] : tiles) {
+        need[dev] += n * c.encode + c.fixed;
+        if (dev == g_openglDeviceID) continue;
+        need[dev] += n * c.recv;
+        need[g_openglDeviceID] += n * c.send;
+    }
+    return need;
+}
+
 QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool compact) const
 {
-    constexpr double kVramKeepBytes = 0.5e9;   // 残す分
-    constexpr int    kNvencFrames   = 10;      // NVENC の中の分（エンコーダ 1 本あたり、面の数。実測）
-    constexpr double kGpuFixedBytes = 1.6e9;   // エンコーダを置く GPU ごとの決まった分（実測）
-    constexpr int    kSendFrames    = 5;       // 別 GPU へ送るタイル 1 本の表示用 GPU 側（圧縮あり。面の数。実測）
-    const int    ring = encodeRing(compact);
-    const double F    = double(tileW()) * double(tileH()) * chromaElemsPerPixel(chroma()) * (out10() ? 2 : 1);   // 1 面
-    const bool   comp = es().xfer_codec != "none";
+    const VramCost c = vramCost(compact);
+    const std::map<int, double> need = vramNeed(c, tileGpuMap);
 
-    const double encodeB = (ring + kNvencFrames) * F;       // エンコードする GPU（1 タイル）
-    const double sendB   = (comp ? kSendFrames : ring) * F;  // 別 GPU へ送るときの表示用 GPU（1 タイル）
-    const double recvB   = (comp ? 2 : 0) * F;               // 受け取る GPU（1 タイル）
-    std::map<int, double> need;   // CUDA のデバイス → バイト
-    for (int dev : tileGpuMap) {
-        need[dev] += encodeB;
-        if (dev == g_openglDeviceID) continue;
-        need[g_openglDeviceID] += sendB;
-        need[dev] += recvB;
-    }
-
-    for (auto& [dev, bytes] : need) {
-        bool encodesHere = false;
-        for (int d : tileGpuMap) encodesHere = encodesHere || d == dev;
-        if (encodesHere) bytes += kGpuFixedBytes;
+    // 使える量（空き − 残す分）。測れない GPU は入れない（足りるとみなす）
+    std::map<int, double> usable;
+    for (const auto& g : g_GPUInfo) {
+        unsigned long long freeB = 0, totalB = 0;
+        if (gpuMemoryInfo(g.deviceID, freeB, totalB)) usable[g.deviceID] = double(freeB) - kVramKeepOnce;
     }
 
     QStringList shortList, logList;
-    std::set<int> shortDevs;
+    std::vector<int> shortDevs;
     for (const auto& [dev, bytes] : need) {
-        unsigned long long freeB = 0, totalB = 0;
-        if (!gpuMemoryInfo(dev, freeB, totalB)) {
+        const auto u = usable.find(dev);
+        if (u == usable.end()) {
             logList << QString("GPU%1 見積もり %2 GB（空きは不明）").arg(dev).arg(bytes / 1e9, 0, 'f', 2);
             continue;
         }
-        const double usable = double(freeB) - kVramKeepBytes;
-        logList << QString("GPU%1 見積もり %2 GB / 使える %3 GB（空き %4 GB）")
-                       .arg(dev).arg(bytes / 1e9, 0, 'f', 2).arg(usable / 1e9, 0, 'f', 2).arg(freeB / 1e9, 0, 'f', 2);
-        if (bytes > usable) {
-            shortDevs.insert(dev);
-            shortList << QString("GPU%1: 必要 %2 GB / 使える %3 GB")
-                             .arg(dev).arg(bytes / kShownGB, 0, 'f', 1).arg(std::max(0.0, usable) / kShownGB, 0, 'f', 1);
-        }
+        logList << QString("GPU%1 見積もり %2 GB / 使える %3 GB").arg(dev).arg(bytes / 1e9, 0, 'f', 2).arg(u->second / 1e9, 0, 'f', 2);
+        if (bytes <= u->second) continue;
+        shortDevs.push_back(dev);
+        shortList << QString("GPU%1: 必要 %2 GB / 使える %3 GB").arg(dev).arg(needGB(bytes), freeGB(u->second));
     }
     qInfo().noquote() << "[encode] VRAM" << (compact ? "（待ち行列を短く）:" : ":") << logList.join("・");
     if (shortList.isEmpty()) return {};
+    return QString("VRAM が足りません（%1）。%2ください")
+        .arg(shortList.join("・"), weightsCanFit(c, int(tileGpuMap.size()), usable) ? QString("その GPU の重みを下げて") : vramAdvice(shortDevs));
+}
 
-    // エンコードの重みを変えれば入る割り振りがあるときだけ、重みを下げるよう案内する（空きが不明の GPU は入るとみなす）
-    const auto usableBytes = [&](int dev) {
-        unsigned long long freeB = 0, totalB = 0;
-        return gpuMemoryInfo(dev, freeB, totalB) ? double(freeB) - kVramKeepBytes : 1e15;
-    };
-    const int total = int(tileGpuMap.size());
+// エンコードの重みを変えれば、全部の GPU に収まる割り振りがあるか
+bool EncodeController::weightsCanFit(const VramCost& c, int total, const std::map<int, double>& usable) const
+{
+    const auto usableOf = [&](int dev) { const auto u = usable.find(dev); return u == usable.end() ? 1e15 : u->second; };
     bool   displayEncodes = false;
     int    others = 0;      // 表示用のほかに使える GPU の数
     double room   = 0.0;    // そこに入るタイルの数
@@ -699,25 +709,29 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool 
         if (!gpuBlock(g).isEmpty()) continue;
         if (g.deviceID == g_openglDeviceID) { displayEncodes = true; continue; }
         others++;
-        room += std::floor(std::max(0.0, usableBytes(g.deviceID) - kGpuFixedBytes) / (encodeB + recvB));
+        room += std::floor(std::max(0.0, usableOf(g.deviceID) - c.fixed) / (c.encode + c.recv));
     }
     int least = 0;          // 表示用 GPU の一番少ないタイル数（重み 1・ほかは 10。updateTileAllocation と同じ丸め）
     if (displayEncodes) {
         const int sum = 1 + 10 * others, own = total / sum;
         least = own + (own + others * (10 * total / sum) < total ? 1 : 0);
     }
-    const double displayUsable = usableBytes(g_openglDeviceID);
-    bool canMove = false;
-    for (int n = least; n <= (displayEncodes ? total : 0) && !canMove; n++)
-        canMove = total - n <= room && n * encodeB + (total - n) * sendB + (n ? kGpuFixedBytes : 0.0) <= displayUsable;
-    QString advice = "その GPU の重みを下げて";
-    if (!canMove) {
-        const QString decode = g_GPUInfo.size() < 2 ? QString()
-            : QString("デコード設定で%1 GPU の重みを下げて").arg(shortDevs.count(g_openglDeviceID) ? "表示用" : "その");
-        if (chroma() == CHROMA_420) advice = decode.isEmpty() ? QString("ほかのアプリを閉じて") : decode;
-        else                        advice = decode.isEmpty() ? QString("色差を変えて") : "色差を変えるか、" + decode;
+    for (int n = least; n <= (displayEncodes ? total : 0); n++)
+        if (total - n <= room && n * c.encode + (total - n) * c.send + (n ? c.fixed : 0.0) <= usableOf(g_openglDeviceID)) return true;
+    return false;
+}
+
+// エンコードの重みを変えても足りないときの案内（「…て」まで）
+QString EncodeController::vramAdvice(const std::vector<int>& shortDevs) const
+{
+    QString decode;   // 元の動画のデコードを減らせるとき。表示用 GPU を先に
+    for (int dev : shortDevs) {
+        if (!canMoveDecodeTiles(VideoInfo, dev)) continue;
+        if (decode.isEmpty() || dev == g_openglDeviceID)
+            decode = QString("デコード設定で%1 GPU の重みを下げて").arg(dev == g_openglDeviceID ? "表示用" : "その");
     }
-    return QString("VRAM が足りません（%1）。%2ください").arg(shortList.join("・"), advice);
+    if (chroma() == CHROMA_420) return decode.isEmpty() ? QString("ほかのアプリを閉じて") : decode;
+    return decode.isEmpty() ? QString("色差を変えて") : "色差を変えるか、" + decode;
 }
 
 QString EncodeController::summary() const
@@ -1056,7 +1070,7 @@ void EncodeController::start()
         si.refresh();
         if (si.isValid() && si.bytesAvailable() >= 0 && need > double(si.bytesAvailable())) {
             refuseStart(QString("保存先の空き容量が足りません（必要 %1 GB / 空き %2 GB）")
-                            .arg(need / kShownGB, 0, 'f', 1).arg(si.bytesAvailable() / kShownGB, 0, 'f', 1));
+                            .arg(needGB(need), freeGB(double(si.bytesAvailable()))));
             return;
         }
     }

@@ -8,6 +8,7 @@
 #include "src/main/__global__.h"
 #include <algorithm>
 #include <cstring>
+#include <string>
 #include <vector>
 
 // 重みの下限。表示用 GPU は 1（必ずタイルを受け持つ: assignDecodeTiles）、ほかは 0（使わない）
@@ -18,6 +19,13 @@ inline int effectiveDecodeWeight(const GPUInfo& g)
 {
     if (g.decode_weight >= 0) return std::clamp(g.decode_weight, minDecodeWeight(g), 10);
     return g.deviceID == g_openglDeviceID ? 10 : 0;
+}
+
+// gpuCanDecode に渡す名前（avcodec_get_name と同じ）。name はデコーダの名前（hevc_cuvid など）でもよい。ほかは nullptr
+inline const char* decodeCodecKey(const std::string& name)
+{
+    for (const char* k : { "av1", "hevc", "h264" }) if (name.find(k) != std::string::npos) return k;
+    return nullptr;
 }
 
 // この GPU の NVDEC でデコードできるか（codec は avcodec_get_name の名前、chroma はタイル分割の色差）
@@ -92,6 +100,17 @@ inline std::vector<int> assignDecodeTiles(int nTiles, const char* codec, ChromaF
     for (size_t i = 0; i < c.size(); ++i) if (c[i].primary)  out.insert(out.end(), cnt[i], c[i].id);
     for (size_t i = 0; i < c.size(); ++i) if (!c[i].primary) out.insert(out.end(), cnt[i], c[i].id);
     return out;
+}
+
+// デコード設定で重みを変えれば、今のファイルのタイルを GPU dev からほかの GPU へ回せるか（VRAM 不足の案内用）。
+//   1 タイル・CPU デコード・連番は表示用 GPU だけで開くので、重みを変えても減らない
+inline bool canMoveDecodeTiles(const DecodeInfo& info, int dev)
+{
+    const int own = int(std::count(info.tile_gpu.begin(), info.tile_gpu.end(), dev));
+    if (info.tile_gpu.size() < 2 || own <= (dev == g_openglDeviceID ? 1 : 0)) return false;   // 表示用 GPU は 1 タイル残る
+    const char* codec = decodeCodecKey(info.Codec);
+    return std::any_of(g_GPUInfo.begin(), g_GPUInfo.end(),
+                       [&](const GPUInfo& g) { return g.deviceID != dev && gpuCanDecode(g, codec, info.tile_chroma); });
 }
 
 #endif // DECODE_GPU_MAP_H

@@ -4,6 +4,7 @@
 #include "src/qmlui/player/playercontroller.h"
 #include "src/qmlui/diag/gpumemlog.h"
 #include "src/main/vrampolicy.h"
+#include "src/videoprocess/nvgpu/decode_gpu_map.h"
 #include <QDebug>
 #include <QStringList>
 #include <algorithm>
@@ -18,18 +19,18 @@ QString PlayerController::openVramShortage() const
     for (int d : VideoInfo.tile_gpu)
         if (std::find(devs.begin(), devs.end(), d) == devs.end()) devs.push_back(d);
     QStringList shortList;
+    bool canMove = false;   // 足りない GPU のタイルを、重みを変えて減らせる
     for (int d : devs) {
         unsigned long long freeB = 0, totalB = 0;
         if (!gpuMemoryInfo(d, freeB, totalB) || totalB == 0) continue;   // 測れない GPU は止めない
         if (double(freeB) >= vramKeepBytes(totalB)) continue;
+        canMove = canMove || canMoveDecodeTiles(VideoInfo, d);
         shortList << QString("GPU%1%2: 空き %3 GB（%4 GB 以上必要）")
-                         .arg(d).arg(d == g_openglDeviceID ? tr("（表示用）") : QString())
-                         .arg(freeB / kShownGB, 0, 'f', 1).arg(vramKeepBytes(totalB) / kShownGB, 0, 'f', 1);
+                         .arg(d).arg(d == g_openglDeviceID ? tr("（表示用）") : QString(), freeGB(double(freeB)), needGB(vramKeepBytes(totalB)));
     }
     if (shortList.isEmpty()) return {};
-    return tr("VRAM が不足しているため、この動画を再生できません。\n\n%1\n\n"
-              "デコード設定で該当 GPU の重みを下げるか、VRAM の多い GPU を使用してください。")
-        .arg(shortList.join("\n"));
+    return tr("VRAM が不足しているため、このファイルを再生できません。\n\n%1\n\n%2、VRAM の多い GPU を使用してください。")
+        .arg(shortList.join("\n"), canMove ? tr("デコード設定で該当 GPU の重みを下げるか") : tr("ほかのアプリを閉じるか"));
 }
 
 // 畳み込み・ソーベルのパス（ガウシアン・ソーベル・平均化）を入れた順（VRAM が足りないとき新しい方から切る）
@@ -73,7 +74,8 @@ void PlayerController::onProcVramShortage(const QString& text, int maxConvPasses
     qWarning().noquote() << "[VideoEngine] 画像処理の VRAM 不足で切った:" << (cut.isEmpty() ? QString("なし") : cut.join("・"));
     if (cut.isEmpty()) return;   // 切るものが無い（設定が先に変わった）。次のコマで測り直す
     emit alertRequested(QStringLiteral("warning"), tr("VRAM 不足"),
-                        tr("VRAM が不足しているため、%1をオフにしました。\n\n%2\n\n"
-                           "同時に使用するには、デコード設定で表示用 GPU の重みを下げてください。")
-                            .arg(cut.join(tr("・")), text));
+                        tr("VRAM が不足しているため、%1をオフにしました。\n\n%2\n\n同時に使用するには、%3ください。")
+                            .arg(cut.join(tr("・")), text,
+                                 canMoveDecodeTiles(VideoInfo, g_openglDeviceID) ? tr("デコード設定で表示用 GPU の重みを下げて")
+                                                                                : tr("ほかのアプリを閉じて VRAM を空けて")));
 }

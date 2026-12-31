@@ -135,9 +135,7 @@ bool CUDA_ImageProcess::proc_check_vram(int bufs, int missing, int w, int h, boo
     // 持てる数 = 今あるもの（作り直さない分）＋ 空きに入る分
     procFitBufs_ = std::min(kProcBufs, (bufs - missing) + (avail > 0 ? int(avail / one) : 0));
     // 表示用の 1 行（必要 = 作業用 ＋ 残す分）
-    procShortage_ = QString("必要 %1 GB／空き %2 GB（GPU 全体 %3 GB）")
-                        .arg((need + vramKeepBytes(totalB)) / kShownGB, 0, 'f', 1)
-                        .arg(freeB / kShownGB, 0, 'f', 1).arg(totalB / kShownGB, 0, 'f', 1);
+    procShortage_ = vramNeedText(need + vramKeepBytes(totalB), double(freeB), double(totalB));
     return false;
 }
 

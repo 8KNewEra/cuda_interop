@@ -20,15 +20,6 @@ static QString shortGpuName(QString n)
     return n;
 }
 
-// 見込みに使うコーデック名（decode_gpu_map.h の gpuCanDecode と同じ名前に）
-static std::string codecKey(const QString& c)
-{
-    if (c.contains("av1"))  return "av1";
-    if (c.contains("hevc")) return "hevc";
-    if (c.contains("h264")) return "h264";
-    return std::string();
-}
-
 // g_GPUInfo に編集中の重みを当てたもの（割り振りの見込み用）
 static std::vector<GPUInfo> editedGpus(const std::map<int, int>& weights)
 {
@@ -44,8 +35,7 @@ bool DecodeSettings::multiGpu() const
 {
     // 開いているファイルがあればその割り振りで、無ければ「重みが 1 以上でデコードできる GPU」の数で判断する
     const std::vector<GPUInfo> tmp = editedGpus(weights_);
-    const std::string key = codecKey(fileCodec_);
-    const char* codec = key.empty() ? nullptr : key.c_str();
+    const char* codec = decodeCodecKey(fileCodec_.toStdString());
     std::set<int> used;
     if (fileTiles_ > 0) {
         for (int id : assignDecodeTiles(fileTiles_, codec, fileChroma_, tmp)) used.insert(id);
@@ -65,8 +55,7 @@ QString DecodeSettings::weightsNote() const
 QVariantList DecodeSettings::gpus() const
 {
     const std::vector<GPUInfo> tmp = editedGpus(weights_);
-    const std::string key = codecKey(fileCodec_);
-    const char* codec = key.empty() ? nullptr : key.c_str();
+    const char* codec = decodeCodecKey(fileCodec_.toStdString());
     std::map<int, int> tiles;
     if (fileTiles_ > 0)
         for (int id : assignDecodeTiles(fileTiles_, codec, fileChroma_, tmp)) tiles[id]++;

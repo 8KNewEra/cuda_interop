@@ -34,6 +34,8 @@ decode_thread::decode_thread(QString FilePath,QObject *parent)
     VideoInfo.Name = fileInfo.completeBaseName().toStdString() + "." + ext.toStdString();
 
     VideoInfo.Path = FilePath.toStdString();
+    VideoInfo.tile_gpu.clear();   // 前のファイルの割り振りを残さない（入れるのは nvgpudecode だけ）
+    VideoInfo.tile_chroma = CHROMA_420;
     File_byteArray = FilePath.toUtf8();
     input_filename = File_byteArray.constData();
 

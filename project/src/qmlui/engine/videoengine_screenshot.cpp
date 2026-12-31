@@ -29,8 +29,6 @@ namespace {
 // 圧縮が 1 回に扱う行の量（gpuimg の band_bytes。GPU のメモリは約 7 倍使う）
 constexpr size_t kEncoderBand = size_t(256) << 20;
 constexpr double kEncoderBytes = 7.0 * double(kEncoderBand);
-// 保存する GPU に残す分
-constexpr double kShotKeepBytes = 0.5e9;
 
 // 画像保存の形式（設定 screenshot_*）
 gpuimg::EncodeParams makeScreenshotParams(QString& ext)
@@ -227,16 +225,17 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
     double freeB = 0;
     ShotJob job;
     job.dev = pickShotDevice(displayDev, freeB);
-    if (asView && job.dev != displayDev) {   // 画面の絵は表示用 GPU で描く
+    const bool moved = asView && job.dev != displayDev;   // 画面の絵は表示用 GPU で描く
+    if (moved) {
         job.dev = displayDev;
         unsigned long long f = 0, t = 0;
         freeB = gpuMemoryInfo(displayDev, f, t) ? double(f) : -1;
     }
     const double need = double(rawW) * rawH * double(srcBpp + (asView ? 8 : 0) + (to8 ? 4 : 0) + (turn ? outBpp : 0))
-                      + kEncoderBytes + kShotKeepBytes;
+                      + kEncoderBytes + kVramKeepOnce;
     if (freeB >= 0 && need > freeB) {
-        const QString nums = QString("必要 %1 GB／空き %2 GB（GPU%3。いちばん空いている GPU）")
-                                 .arg(need / kShownGB, 0, 'f', 1).arg(freeB / kShownGB, 0, 'f', 1).arg(job.dev);
+        const QString nums = QString("必要 %1 GB／空き %2 GB（GPU%3。%4）")
+                                 .arg(needGB(need), freeGB(freeB)).arg(job.dev).arg(moved ? "表示用" : "いちばん空いている GPU");
         qWarning().noquote() << "スクリーンショット中止: VRAM が足りない（" + nums + "）";
         emit screenshotFailed(QStringLiteral("warning"), tr("VRAM 不足"),
                               tr("VRAM が不足しているため、画像を保存できません。\n\n%1").arg(nums));

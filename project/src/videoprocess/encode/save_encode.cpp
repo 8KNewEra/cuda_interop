@@ -131,7 +131,7 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
         const int tiles = std::max(1, encodeSettings.encode_tile);
         const double one_mb =
             (double)(width_ / wt) * (double)(height_ / ht) * chromaElemsPerPixel(chroma) * (out10 ? 2 : 1) / (1024.0 * 1024.0);
-        // ★ 設定画面の「想定使用 VRAM」と同じ式（encode_pool_mb。P010 は 1 サンプル 2 バイト）
+        //   P010 は 1 サンプル 2 バイト。NVENC の中の分などは入らない（全体の見積もりは EncodeController::vramCost）
         const int total_mb = encode_pool_mb(width_ / wt, height_ / ht,
                                             encodeRingSize, tiles, out10 ? 2 : 1, chroma);
 

@@ -18,6 +18,7 @@
 #include <QVariantMap>
 #include <QElapsedTimer>
 #include <QTimer>
+#include <map>
 #include <vector>
 #include <algorithm>
 #include <cmath>
@@ -289,6 +290,11 @@ private:
     std::vector<int> buildTileGpuMap() const;
     // VRAM の見積もりと各 GPU の空きを比べる。足りない GPU があればその文言（空 = 足りる）。見積もりはログにも出す
     QString vramShortage(const std::vector<int>& tileGpuMap, bool compact) const;   // compact: 短い待ち行列で始めるとき
+    struct VramCost { double encode, send, recv, fixed; };   // バイト。1 タイルあたり: エンコードする GPU・別 GPU へ送る表示用 GPU・受け取る GPU / エンコードする GPU ごと
+    VramCost vramCost(bool compact) const;
+    static std::map<int, double> vramNeed(const VramCost& c, const std::vector<int>& tileGpuMap);
+    bool    weightsCanFit(const VramCost& c, int total, const std::map<int, double>& usable) const;
+    QString vramAdvice(const std::vector<int>& shortDevs) const;
     static QString fileCheck(const QString& filePath);
 
     int  unit() const { return es().bitrate_basis == "total" ? std::max(1, es().encode_tile) : 1; }

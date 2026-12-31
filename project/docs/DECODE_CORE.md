@@ -363,8 +363,10 @@ sequenceDiagram
     GUI スレッドがドライバの中で 1 回 0.3〜1.6 秒待たされ続けて固まる（落ちない・エラーも出ない。
     `[stall] … 一番多い先頭: nvcuda64!…`）。NVIDIA の「CUDA - システムメモリ フォールバック ポリシー」を「優先しない」にしても同じだった。
   - 実測（32K 10bit・4×4 タイル、34.4 GB の GPU）: 4-4-4-4 は表示用 GPU の空き 1.8 GB（5%）で固まり、
-    1-5-5-5 は空き約 6.2 GB（18%）で再生できた。足りないときは表示用 GPU の重みを下げるか、VRAM の多い GPU を使う
+    1-5-5-5 は空き約 6.2 GB（18%）で再生できた。足りないときは表示用 GPU の重みを下げるか、VRAM の多い GPU を使う。
+    重みを変えても減らないファイル（1 タイル・CPU デコード・連番・GPU が 1 枚。`canMoveDecodeTiles`）では、ほかのアプリを閉じるよう案内する
     （確保を減らす工夫はしない。`PLAN_32K.md` 3-3 の判断）。
+  - 1 割は HMD に映しているときも同じ。警告の数字は 1024 刻みの GB（HUD・タスク マネージャーと同じ。`needGB` / `freeGB`）、ログとこの資料は 1000 刻み（2027-01-01）。
   - 開いた後に測るのは、見積もりの式を持たずに、実際に確保した後の値（他のプロセスの分も含む）で決めるため。
 - 準備中は操作させない（`setControlsEnabled(false)`。高精度シークの終わりの合図でも戻さない）。
 - 以前は準備ができた時点で拍と再生を始めていた。最初のコマが届くまでの約 0.9 秒・組がそろうまでの約 0.2 秒の遅いコマで、
@@ -838,7 +840,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 | ファイル | 役割 |
 |---|---|
-| `src/videoprocess/nvgpu/decode_gpu_map.h` | タイルの割り振り（`assignDecodeTiles`）、重み、コーデック対応 |
+| `src/videoprocess/nvgpu/decode_gpu_map.h` | タイルの割り振り（`assignDecodeTiles`）、重み、コーデック対応、ほかの GPU へ回せるか（`canMoveDecodeTiles`） |
 | `src/videoprocess/nvgpu/nvgpudecode.*` | デコーダ作成（別 GPU のコンテキスト）、転送（`transfer_remote` / `transfer_compressed`）、NVDEC の基数、デコード待ちの内訳 |
 | `src/videoprocess/common/xfer_codec.*` | 圧縮転送（`XferCodec`。`compress` / `decompress`。デコードは 1 つ = 1 枚の別 GPU、エンコードは 1 つ = 1 タイル） |
 | `cuda_kernels/xfer_compress.cu` | 圧縮転送のカーネル（前処理・詰め・取り込み・差分戻し） |
