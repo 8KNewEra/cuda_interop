@@ -25,6 +25,51 @@ constexpr int kRowThreads = 256;
 
 __device__ __forceinline__ int unzigzag(unsigned z) { return int(z >> 1) ^ -int(z & 1u); }
 
+// 差分の累積和（S 系列。tot: このスレッドの合計）: スレッド内の累積和に足す値 pre = 左のスレッド全部の合計 ＋ 前の区間の繰り越し
+//   スレッド内 → ワープ → ブロックの順に足す。warpSum・carry は共有メモリ。使い終わったら carryOver
+template <int S>
+__device__ __forceinline__ void prefixSum(const int (&tot)[S], int (&warpSum)[kRowThreads / 32][S], const int (&carry)[S], int lane, int warp, int (&pre)[S])
+{
+    int inc[S];
+    #pragma unroll
+    for (int k = 0; k < S; k++) {
+        inc[k] = tot[k];
+        #pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int v = __shfl_up_sync(0xffffffffu, inc[k], o);
+            if (lane >= o) inc[k] += v;
+        }
+    }
+    if (lane == 31) {
+        #pragma unroll
+        for (int k = 0; k < S; k++) warpSum[warp][k] = inc[k];
+    }
+    __syncthreads();
+    if (warp == 0) {
+        #pragma unroll
+        for (int k = 0; k < S; k++) {
+            int s = (lane < kRowThreads / 32) ? warpSum[lane][k] : 0;
+            #pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const int v = __shfl_up_sync(0xffffffffu, s, o);
+                if (lane >= o) s += v;
+            }
+            if (lane < kRowThreads / 32) warpSum[lane][k] = s;
+        }
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int k = 0; k < S; k++) pre[k] = (warp > 0 ? warpSum[warp - 1][k] : 0) + carry[k] + (inc[k] - tot[k]);
+}
+// 区間の合計を次の区間へ繰り越す
+template <int S>
+__device__ __forceinline__ void carryOver(const int (&warpSum)[kRowThreads / 32][S], int (&carry)[S])
+{
+    __syncthreads();
+    if (threadIdx.x < S) carry[threadIdx.x] += warpSum[kRowThreads / 32 - 1][threadIdx.x];
+    __syncthreads();
+}
+
 // T: 1 要素（uint8_t = NV12、uint16_t = P010）、BITS: 値のビット数、RAW_SHIFT: NVDEC の出力から値を取り出すシフト
 // Writer: (int Y, int U, int V, int x, int y) で 1 画素を書く
 template <typename T, int BITS, int RAW_SHIFT, class Writer>
@@ -71,46 +116,15 @@ __device__ __forceinline__ void convert(const P010Tiles& t, int outW, int outH, 
                 tot[1] += unzigzag(eb[j]); vb[j] = tot[1];
                 tot[2 + (j & 1)] += unzigzag(ec[j]); vc[j] = tot[2 + (j & 1)];
             }
-            int inc[4];
-            #pragma unroll
-            for (int k = 0; k < 4; k++) {
-                inc[k] = tot[k];
-                #pragma unroll
-                for (int o = 1; o < 32; o <<= 1) {
-                    const int v = __shfl_up_sync(0xffffffffu, inc[k], o);
-                    if (lane >= o) inc[k] += v;
-                }
-            }
-            if (lane == 31) {
-                #pragma unroll
-                for (int k = 0; k < 4; k++) warpSum[warp][k] = inc[k];
-            }
-            __syncthreads();
-            if (warp == 0) {
-                #pragma unroll
-                for (int k = 0; k < 4; k++) {
-                    int s = (lane < kRowThreads / 32) ? warpSum[lane][k] : 0;
-                    #pragma unroll
-                    for (int o = 1; o < 32; o <<= 1) {
-                        const int v = __shfl_up_sync(0xffffffffu, s, o);
-                        if (lane >= o) s += v;
-                    }
-                    if (lane < kRowThreads / 32) warpSum[lane][k] = s;
-                }
-            }
-            __syncthreads();
             int pre[4];
-            #pragma unroll
-            for (int k = 0; k < 4; k++) pre[k] = (warp > 0 ? warpSum[warp - 1][k] : 0) + carry[k] + (inc[k] - tot[k]);
+            prefixSum(tot, warpSum, carry, lane, warp, pre);
             #pragma unroll
             for (int j = 0; j < V; j++) {
                 va[j] = (va[j] + pre[0]) & MASK;
                 vb[j] = (vb[j] + pre[1]) & MASK;
                 vc[j] = (vc[j] + pre[2 + (j & 1)]) & MASK;
             }
-            __syncthreads();
-            if (threadIdx.x < 4) carry[threadIdx.x] += warpSum[kRowThreads / 32 - 1][threadIdx.x];
-            __syncthreads();
+            carryOver(warpSum, carry);
         } else {
             const int sh = packed ? 0 : RAW_SHIFT;
             #pragma unroll
@@ -189,49 +203,19 @@ __device__ __forceinline__ void convertWide(const P010Tiles& t, int outW, int ou
         const auto series = [](int k, int j) { return C == CHROMA_422 && k == 1 ? 1 + (j & 1) : k; };
 
         if (delta) {
-            int tot[S] = { 0, 0, 0 }, inc[S], pre[S];
+            int tot[S] = { 0, 0, 0 }, pre[S];
             #pragma unroll
             for (int k = 0; k < P; k++) {
                 #pragma unroll
                 for (int j = 0; j < V; j++) { const int s = series(k, j); tot[s] += unzigzag(unsigned(val[k][j])); val[k][j] = tot[s]; }
             }
-            #pragma unroll
-            for (int s = 0; s < S; s++) {
-                inc[s] = tot[s];
-                #pragma unroll
-                for (int o = 1; o < 32; o <<= 1) {
-                    const int v = __shfl_up_sync(0xffffffffu, inc[s], o);
-                    if (lane >= o) inc[s] += v;
-                }
-            }
-            if (lane == 31) {
-                #pragma unroll
-                for (int s = 0; s < S; s++) warpSum[warp][s] = inc[s];
-            }
-            __syncthreads();
-            if (warp == 0) {
-                #pragma unroll
-                for (int s = 0; s < S; s++) {
-                    int sum = (lane < kRowThreads / 32) ? warpSum[lane][s] : 0;
-                    #pragma unroll
-                    for (int o = 1; o < 32; o <<= 1) {
-                        const int v = __shfl_up_sync(0xffffffffu, sum, o);
-                        if (lane >= o) sum += v;
-                    }
-                    if (lane < kRowThreads / 32) warpSum[lane][s] = sum;
-                }
-            }
-            __syncthreads();
-            #pragma unroll
-            for (int s = 0; s < S; s++) pre[s] = (warp > 0 ? warpSum[warp - 1][s] : 0) + carry[s] + (inc[s] - tot[s]);
+            prefixSum(tot, warpSum, carry, lane, warp, pre);
             #pragma unroll
             for (int k = 0; k < P; k++) {
                 #pragma unroll
                 for (int j = 0; j < V; j++) val[k][j] = (val[k][j] + pre[series(k, j)]) & MASK;
             }
-            __syncthreads();
-            if (threadIdx.x < S) carry[threadIdx.x] += warpSum[kRowThreads / 32 - 1][threadIdx.x];
-            __syncthreads();
+            carryOver(warpSum, carry);
         } else {
             const int sh = packed ? 0 : RAW_SHIFT;
             #pragma unroll

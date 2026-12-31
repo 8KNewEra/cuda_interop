@@ -86,13 +86,12 @@ bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps, Chr
 
     // 詰めた並び: タイルごとに Y（差は 1 つ左）、UV（U と V が交互なので差は 2 つ左）。4:4:4 は Y, U, V（どれも 1 つ左）
     //   色差の 1 面の大きさは chroma_format.h
-    perTile_ = chroma == CHROMA_444 ? 3 : 2;
+    perTile_ = chromaPlanes(chroma);
     planes_.clear();
     size_t off = 0;
     for (size_t t = 0; t < tileW.size(); t++) {
         for (int k = 0; k < perTile_; k++) {
-            const int elems = k ? chromaRowElems(chroma, tileW[t]) : tileW[t];
-            const int rows  = k ? chromaRows(chroma, tileH[t]) : tileH[t];
+            const int elems = planeElems(chroma, k, tileW[t]), rows = planeRows(chroma, k, tileH[t]);
             planes_.push_back({ off, elems, rows, k && perTile_ == 2 ? 2 : 1 });
             off = align16(off + size_t(elems) * rows * bps);
         }
@@ -326,18 +325,15 @@ bool XferCodec::compressImpl(int s, const std::vector<const AVFrame*>* src, cuda
     return ok;
 }
 
-// 展開（デコード・エンコード共通。書き込み先とストリームは呼び出し側が渡す）
-bool XferCodec::decompress(int s, int ring, cudaStream_t st, const std::vector<Dst>& dst)
+// 展開（デコード・エンコード共通。詰めたまま渡すときは使わない: fetch / expand）
+bool XferCodec::decompress(int s, cudaStream_t st, const std::vector<Dst>& dst)
 {
-    if (!ready_) return false;
-    const int o = ringSize_ > 0 ? ring : 0;   // 取り込み先
-    if (o < 0 || o >= int(dData_.size())) return false;
-    if (ringSize_ == 0 && dst.size() * perTile_ != planes_.size()) return false;
-    bool ok = fetchImpl(s, o, st) && expandImpl(o, st);
+    if (!ready_ || packed() || dst.size() * perTile_ != planes_.size()) return false;
+    bool ok = fetchImpl(s, 0, st) && expandImpl(0, st);
     auto ck = [&](cudaError_t e) { if (e != cudaSuccess) ok = false; };
     ck(cudaEventRecord(decompEnd_[s], st));
-    // 差分戻し（詰めたまま渡すときは GUI の変換カーネルが戻すので、ここでは何もしない）
-    for (size_t i = 0; ok && ringSize_ == 0 && i < planes_.size(); i++) {
+    // 差分戻し
+    for (size_t i = 0; ok && i < planes_.size(); i++) {
         const Dst&   d = dst[i / perTile_];
         const int    j = int(i % perTile_);
         const Plane& p = planes_[i];
@@ -350,7 +346,7 @@ bool XferCodec::decompress(int s, int ring, cudaStream_t st, const std::vector<D
 
 bool XferCodec::fetch(int s, int ring, cudaStream_t st)
 {
-    if (!ready_ || ringSize_ <= 0 || ring < 0 || ring >= int(dData_.size())) return false;
+    if (!ready_ || !packed() || ring < 0 || ring >= int(dData_.size())) return false;
     bool ok = fetchImpl(s, ring, st);
     // 計測の印（takeStats）: 解凍はここでは行わないので、取り込みの終わりを解凍・全体の終わりにもする
     if (cudaEventRecord(decompEnd_[s], st) != cudaSuccess) ok = false;
@@ -361,7 +357,7 @@ bool XferCodec::fetch(int s, int ring, cudaStream_t st)
 
 bool XferCodec::expand(int ring, cudaStream_t st)
 {
-    if (!ready_ || ringSize_ <= 0 || ring < 0 || ring >= int(dData_.size())) return false;
+    if (!ready_ || !packed() || ring < 0 || ring >= int(dData_.size())) return false;
     const bool ok = expandImpl(ring, st);
     if (!ok) qWarning() << "[xfer] 解凍に失敗:" << cudaGetErrorString(cudaGetLastError());
     return ok;
@@ -445,8 +441,8 @@ bool XferCodec::takeStats(int s, Stats& out)
     if (cudaEventElapsedTime(&f, decBeg_[s], fetchEnd_[s]) == cudaSuccess &&
         cudaEventElapsedTime(&x, fetchEnd_[s], decompEnd_[s]) == cudaSuccess) {
         out.fetchMs  = f;
-        out.decompMs = ringSize_ > 0 ? -1.0 : x;   // 詰めたまま渡すときは解凍を GUI が行う（ここでは測れない）
-        out.invMs    = ringSize_ > 0 ? -1.0 : (std::max)(0.0f, d - f - x);
+        out.decompMs = packed() ? -1.0 : x;   // 詰めたまま渡すときは解凍を GUI が行う（ここでは測れない）
+        out.invMs    = packed() ? -1.0 : (std::max)(0.0f, d - f - x);
     } else {
         cudaGetLastError();
     }

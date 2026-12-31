@@ -207,7 +207,7 @@ void nvgpudecode::warn_once_in_a_while(const QString& msg)
 //   カウンタが下振れし、リング追い越しの検出が効かなくなる。
 void nvgpudecode::resend_last_frame()
 {
-    if (Frame.d_y[0] == nullptr) return;
+    if (!Frame.tile_data[0][0] && !Frame.d_plane[0]) return;
     ++inflight_frames;
     emit send_decode_image(Frame, true, video_reverse_flag);
 }

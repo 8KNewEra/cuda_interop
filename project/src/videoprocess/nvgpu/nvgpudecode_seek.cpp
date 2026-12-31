@@ -161,7 +161,7 @@ void nvgpudecode::high_res_seek_frame_multi(int targetFrameNo, bool allowCommonR
 void nvgpudecode::publish_seek_fallback(int targetFrameNo)
 {
     // まだ 1 枚も送っておらず、取れているコマも無い = デコードできるコマが無い（開いたまま待ち続けない）
-    if (Frame.d_y[0] == nullptr) {
+    if (!Frame.tile_data[0][0] && !Frame.d_plane[0]) {
         for (const auto& d : vd) {
             if (!d.hw_frames[ringNo] || !d.hw_frames[ringNo]->data[0]) { fail_no_frame(); return; }
         }

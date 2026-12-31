@@ -30,16 +30,8 @@ __device__ __forceinline__ void chroma_8bit(float R, float G, float B, int& U, i
     V = (int)(fminf(fmaxf(vf, 0.0f), 255.0f) + 0.5f);
 }
 
-// --------------------------------------------------------------
-// 共通: テクスチャから1画素読む（unnormalized / point sampling）
-// --------------------------------------------------------------
-__device__ __forceinline__ uchar4 fetch_rgba(const SplitTex& In, int x, int y)
-{
-    return splitFetch<uchar4>(In, x, y);
-}
-
 // ==============================================================
-// RGBA8 → NV12（行ごと。タイル分割 x1 / x2 / x4 / x8 共通。encode_rows.cuh）
+// RGBA8 → NV12（行ごと。タイル分割共通。encode_rows.cuh）
 // ==============================================================
 namespace {
 struct ConvRgba8ToNv12 {
@@ -48,7 +40,7 @@ struct ConvRgba8ToNv12 {
     SplitTex in;
     __device__ float3 fetch(int x, int fy) const
     {
-        const uchar4 p = fetch_rgba(in, x, fy);
+        const uchar4 p = splitFetch<uchar4>(in, x, fy);
         return make_float3(p.x, p.y, p.z);
     }
     __device__ int luma(float3 c, int, int) const { return luma_8bit(c.x, c.y, c.z); }

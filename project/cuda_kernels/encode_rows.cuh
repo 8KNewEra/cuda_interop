@@ -57,6 +57,29 @@ __device__ __forceinline__ void store2(uint16_t* p, int a, int b, bool vec)
 template <typename T>
 __device__ __forceinline__ bool aligned2(const void* p) { return (reinterpret_cast<uintptr_t>(p) & (2 * sizeof(T) - 1)) == 0; }
 
+// 差分の相手: 左隣のスレッドの値 mine を prev に受け取る（S 系列）
+//   ワープ内はシャッフル、ワープ間は edge（ワープの最後のスレッドの値）、前の区間との境目は carry（共有メモリ）
+template <int S>
+__device__ __forceinline__ void fromLeft(const int (&mine)[S], int (&edge)[kRowThreads / 32][S], int (&carry)[S], int lane, int warp, int (&prev)[S])
+{
+    #pragma unroll
+    for (int k = 0; k < S; k++) prev[k] = __shfl_up_sync(0xffffffffu, mine[k], 1);
+    if (lane == 31) {
+        #pragma unroll
+        for (int k = 0; k < S; k++) edge[warp][k] = mine[k];
+    }
+    __syncthreads();
+    if (lane == 0) {
+        #pragma unroll
+        for (int k = 0; k < S; k++) prev[k] = warp > 0 ? edge[warp - 1][k] : carry[k];
+    }
+    __syncthreads();
+    if (threadIdx.x == kRowThreads - 1) {   // 次の区間へ繰り越す（次の区間の 1 回目の同期の後で読む）
+        #pragma unroll
+        for (int k = 0; k < S; k++) carry[k] = mine[k];
+    }
+}
+
 template <class Conv>
 __device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, const Conv& conv)
 {
@@ -115,22 +138,7 @@ __device__ __forceinline__ void convert(const NV12Tiles& t, int srcW, int srcH, 
             // 左隣（スレッド i-1）の右の画素の Y（上・下）と U、V を受け取る
             const int mine[4] = { ya1, yb1, u, v };
             int prev[4];
-            #pragma unroll
-            for (int k = 0; k < 4; k++) prev[k] = __shfl_up_sync(0xffffffffu, mine[k], 1);
-            if (lane == 31) {
-                #pragma unroll
-                for (int k = 0; k < 4; k++) edge[warp][k] = mine[k];
-            }
-            __syncthreads();
-            if (lane == 0) {
-                #pragma unroll
-                for (int k = 0; k < 4; k++) prev[k] = warp > 0 ? edge[warp - 1][k] : carry[k];
-            }
-            __syncthreads();
-            if (threadIdx.x == kRowThreads - 1) {   // 次の区間へ繰り越す（次の区間の 1 回目の同期の後で読む）
-                #pragma unroll
-                for (int k = 0; k < 4; k++) carry[k] = mine[k];
-            }
+            fromLeft(mine, edge, carry, lane, warp, prev);
             constexpr int B = Conv::BITS;
             const int za1 = delta_code<B>(ya1, ya0), zb1 = delta_code<B>(yb1, yb0);
             ya0 = delta_code<B>(ya0, prev[0]);  ya1 = za1;
@@ -221,22 +229,7 @@ __device__ __forceinline__ void convertWide(const NV12Tiles& t, int srcW, int sr
             int mine[S], prev[S];
             #pragma unroll
             for (int k = 0; k < S; k++) mine[k] = e[k][k < 2 ? 1 : N - 1];
-            #pragma unroll
-            for (int k = 0; k < S; k++) prev[k] = __shfl_up_sync(0xffffffffu, mine[k], 1);
-            if (lane == 31) {
-                #pragma unroll
-                for (int k = 0; k < S; k++) edge[warp][k] = mine[k];
-            }
-            __syncthreads();
-            if (lane == 0) {
-                #pragma unroll
-                for (int k = 0; k < S; k++) prev[k] = warp > 0 ? edge[warp - 1][k] : carry[k];
-            }
-            __syncthreads();
-            if (threadIdx.x == kRowThreads - 1) {   // 次の区間へ繰り越す
-                #pragma unroll
-                for (int k = 0; k < S; k++) carry[k] = mine[k];
-            }
+            fromLeft(mine, edge, carry, lane, warp, prev);
             constexpr int B = Conv::BITS;
             #pragma unroll
             for (int k = 0; k < S; k++) {

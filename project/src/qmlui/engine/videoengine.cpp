@@ -360,7 +360,7 @@ void VideoEngine::upload(const VideoFrame& Frame)
     FrameNo = Frame.FrameNo;
 
     if (Frame.src_mode == SRC_NV12_TILE) {
-        if (Frame.tile_count <= 0 || !Frame.d_y[0]) {
+        if (Frame.tile_count <= 0 || !Frame.tile_data[0][0]) {
             qWarning() << "入力データがNULLです(NV12 tile)";
             return;
         }
@@ -533,12 +533,9 @@ static P010Tiles decodeRowsTiles(const VideoFrame& Frame, int cols, bool& aligne
     packed  = false;
     auto a16 = [](const void* p, size_t pitch) { return (reinterpret_cast<uintptr_t>(p) & 15) == 0 && pitch % 16 == 0; };
     for (int i = 0; i < t.count && i < VideoFrame::MAX_TILES; i++) {
-        t.y  [i] = Frame.d_y[i];
-        t.uv [i] = Frame.d_uv[i];
-        t.yp [i] = Frame.y_pitch[i];
-        t.uvp[i] = Frame.uv_pitch[i];
-        t.v  [i] = Frame.d_v[i];
-        t.vp [i] = Frame.v_pitch[i];
+        t.y [i] = Frame.tile_data[i][0];  t.yp [i] = Frame.tile_pitch[i][0];
+        t.uv[i] = Frame.tile_data[i][1];  t.uvp[i] = Frame.tile_pitch[i][1];
+        t.v [i] = Frame.tile_data[i][2];  t.vp [i] = Frame.tile_pitch[i][2];
         t.packed[i] = Frame.tile_packed[i];
         packed  = packed  || Frame.tile_packed[i];
         aligned = aligned && a16(t.y[i], t.yp[i]) && a16(t.uv[i], t.uvp[i]) && (t.chroma != CHROMA_444 || a16(t.v[i], t.vp[i]));

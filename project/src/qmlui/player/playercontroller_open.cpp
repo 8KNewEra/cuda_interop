@@ -537,7 +537,7 @@ PlayerController::SourceProbe PlayerController::probeSource(const QString& filen
     if (wideTiles) {
         auto can = [&](int gpu) { return nvdecEngines(gpu, par->codec_id, d->log2_chroma_w, d->log2_chroma_h, d->comp[0].depth) > 0; };
         if (!can(tryGpu))
-            for (int id : assignDecodeTiles(videoStreams, avcodec_get_name(par->codec_id), d->log2_chroma_w == 1 ? CHROMA_422 : CHROMA_444))
+            for (int id : assignDecodeTiles(videoStreams, avcodec_get_name(par->codec_id), chromaFromLog2(d->log2_chroma_w, d->log2_chroma_h)))
                 if (id != g_openglDeviceID && can(id)) { tryGpu = id; break; }
     }
 

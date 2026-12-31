@@ -1,6 +1,6 @@
 // ==============================================================
-// 10bit 経路のカーネルへ値渡しする引数（タイル分割の入出力）
-//   .cu（decode_10bit / encode_10bit）と cuda_imageprocess.cpp の両方から読む。
+// タイル分割の入出力のカーネルへ値渡しする引数（8bit・10bit 共通。名前は最初に作った形式のまま）
+//   .cu（decode_* / encode_*）と cuda_imageprocess.cpp の両方から読む。
 //   注意: 並びを変えたら両方を再ビルドする（qmake の依存で .cu は自動で再コンパイル）
 // ==============================================================
 #ifndef TILES_10BIT_H
@@ -20,7 +20,7 @@ struct P010Tiles {
     int            count;   // タイル数（1 / 2 / 4 / 8 / 16）
     int            srcW;    // 1 タイルの幅・高さ
     int            srcH;
-    // 圧縮転送で届いたタイル（docs/DECODE_CORE.md 8.5.2）。packed[q] = 1 なら y / uv は詰めた並び
+    // 圧縮転送で届いたタイル（docs/DECODE_CORE.md 8.5.2）。packed[q] = 1 なら y / uv / v は詰めた並び
     //   （pitch = 1 行のバイト数）で、値はそのまま（P010 は >>6 済み）。delta = 1 なら行内の差分（ジグザグ）で、変換と一緒に戻す
     uint8_t        packed[kMaxTiles];
     int            delta;
@@ -41,7 +41,7 @@ struct NV12Tiles {
     int      count;     // タイル数
     int      outW;      // 1 タイルの幅・高さ
     int      outH;
-    // 圧縮転送で送るタイル（encode_rows.cuh。docs/ENCODE_CORE.md 5.1）。packed[q] = 1 なら y / uv は XferCodec の
+    // 圧縮転送で送るタイル（encode_rows.cuh。docs/ENCODE_CORE.md 5.1）。packed[q] = 1 なら y / uv / v は XferCodec の
     //   詰めた並び（pitch = 1 行のバイト数）で、値はそのまま（P010 も <<6 しない）。delta = 1 なら行内の差分（ジグザグ）で書く
     //   （P010Tiles の packed / delta と対）
     uint8_t  packed[kMaxTiles];

@@ -281,6 +281,7 @@ private:
     void applyRateRange();         // ビットレートの範囲（1 本あたり 1〜1000 Mbps）
     void applyContainerToPath();
     void syncContainerFromPath();
+    std::vector<int> encodeWeights() const;   // 割り振りに使う重み（g_GPUInfo の並び）
     void updateTileAllocation();   // 重み → GPU ごとのタイル数
     QString gpuBlock(const GPUInfo& g) const;   // 今の設定で、その GPU をエンコードに使えない理由（空 = 使える）
     void applyGpuRestriction();    // 使えない GPU の重みを 0 に（戻すときは元の重み）

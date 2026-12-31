@@ -40,12 +40,9 @@ struct FrameSlot {
     // 変換カーネルの書き込み先（表示用 GPU 上）
     //   表示用 GPU のタイル: frame の面そのもの（encode_video が毎回入れる）
     //   別 GPU のタイル    : 転送の中継（cudaMallocPitch）。圧縮転送するタイルは使わない（nullptr）
-    uint8_t* d_y = nullptr;
-    size_t y_pitch = 0;
-    uint8_t* d_uv = nullptr;      // 4:4:4 では U の面
-    size_t uv_pitch = 0;
-    uint8_t* d_v = nullptr;       // 4:4:4 の V の面（ほかでは使わない）
-    size_t v_pitch = 0;
+    //   面の順は AVFrame の data / linesize と同じ（Y, UV か Y, U, V）
+    uint8_t* d[3] = {};
+    size_t   pitch[3] = {};
 
     // ★ submit 済みで、ワーカーがまだ avcodec_send_frame を終えていない。
     //   VideoEncoder::mtx で保護する。
@@ -79,13 +76,13 @@ struct VideoEncoder {
     cudaStream_t st  = nullptr;         // 表示用 GPU 側（変換の完了待ち、転送の D2H）
 
     // ---- 別 GPU のタイル: メインメモリ経由の転送（save_encode::transfer_remote。docs/ENCODE_CORE.md 6）----
-    //   圧縮なし: 2 段コピー（中継 d_y/d_uv → h_y/h_uv[s] → AVFrame）
+    //   圧縮なし: 2 段コピー（中継 FrameSlot::d → stage[s] → AVFrame）
     //   圧縮あり: XferCodec（変換カーネルが詰めた並びを書き、圧縮 → メインメモリの枠 s → 展開 → AVFrame）
     //   remoteXfer = false（表示用 GPU のタイル、または準備に失敗）なら transfer_remote を使わない
     bool         remoteXfer = false;
     cudaStream_t rst = nullptr;                 // 別 GPU 側（H2D / 展開）
     std::unique_ptr<XferCodec> codec;           // 圧縮ありのとき（設定 xfer_codec / xfer_delta）
-    std::vector<uint8_t*>    h_y, h_uv, h_v;    // 圧縮なしの中継（ページ固定・Portable、kXferStage 枠。h_v は 4:4:4 だけ）
+    std::vector<uint8_t*>    stage[3];          // 圧縮なしの中継（[面][枠]。ページ固定・Portable、kXferStage 枠）
     std::vector<cudaEvent_t> d2h_ev;            // 表示用 GPU: 枠 s へ書き終えた（圧縮なし）
     std::vector<cudaEvent_t> h2d_ev;            // 別 GPU: 枠 s を読み終えた（枠を再利用してよい）
 
@@ -277,8 +274,13 @@ private:
     int  encodeRingNo    = 0;
     int  encodeRingSize  = 12;                  // = nvenc_surfaces_ + 4
 
-    // 1 タイルの大きさ（色差の 1 面の大きさは chroma_format.h）
-    struct TileSize { int w, h; size_t yBytes, uvBytes; int uvRows; };
+    // 1 タイルの大きさと、その面（chroma_format.h）
+    struct TileSize {
+        int w, h, planes;
+        size_t rowBytes[3];
+        int    rows[3];
+        size_t bytes() const { size_t n = 0; for (int k = 0; k < planes; k++) n += rowBytes[k] * rows[k]; return n; }
+    };
     TileSize tileSize() const;
 
     // 行ごとの変換カーネル（encode_rows.cuh）に渡すタイル情報

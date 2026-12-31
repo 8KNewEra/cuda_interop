@@ -14,7 +14,7 @@
    | 画像処理・表示ツール・拡大・回転・画像保存 | `IMG_PROCESS_CORE.md` | `src/qmlui/engine/`、`src/imageprocess/`、`cuda_kernels/proc_filters.*`・`display_view.*` |
    | 動画の書き出し | `ENCODE_CORE.md` | `src/videoprocess/encode/`、`src/qmlui/settings/encodecontroller.*` |
    | 画面・操作・設定 | `QML_UI_CORE.md` | `qml/`、`src/qmlui/player/` |
-   | 4:2:2 / 4:4:4 の書き出しとタイル再生（完了。実測あり） | `PLAN_CHROMA.md` | `src/videoprocess/encode/`、`cuda_kernels/encode_rows.cuh` |
+   | 4:2:2 / 4:4:4 の書き出しとタイル再生（完了。実測あり） | `PLAN_CHROMA.md` | `cuda_kernels/chroma_format.h`、`encode_rows.cuh`・`decode_rows.cuh` |
    | HDR の動画（読み方・制限・今後）、HDR モニターへの出力 | `PLAN_HDR.md`、出力と検証は `RENDER_CORE.md` 1.5 | `cuda_kernels/hdr_color.h`、`src/qmlui/present/` |
    | 32K の計画と計測 | `PLAN_32K.md` | – |
 
@@ -225,12 +225,13 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 - 表示用 GPU は PCIe x16 のスロットに挿す（x4 だと CPU で読む 8K の連番が転送で頭打ち）。
 - 画面を直したとき、映像の上に `Canvas` を重ねない（GUI スレッドで動いて、カクつく。`QML_UI_CORE.md` 8）。
 
-## 7. 今の状態（2026-12-29）
+## 7. 今の状態（2027-01-01）
 
 動くもの（1 節）はすべて PC で確かめてある。予定していた機能は大体そろい、HDR の次は 8 節の順に進める。
 
 | 日付 | したこと | 詳しくは |
 |---|---|---|
+| 01-01 | 4:2:2 / 4:4:4 の書き出し（HEVC）とタイル分割の再生。複数 GPU・圧縮転送にも対応。16K 4:4:4 10bit を 5090 ＋ 5000 Ada 2 枚で 60fps 以上（実機） | `PLAN_CHROMA.md` |
 | 12-29 | SDR 素材の HDR 化（明るい所を伸ばす・縞をならす）。16K 60fps まで実機で確認 | `RENDER_CORE.md` 1.10 |
 | 12-28 | VR（360° / 180°・魚眼・キューブマップ・EAC）と立体の 2D 表示、MV-HEVC（空間ビデオ）の片目。MV-HEVC（素材待ち）のほかは実機で確認済み | `IMG_PROCESS_CORE.md` 8.2、`DECODE_CORE.md` 4.2 |
 | 12-28 | 波形モニター（CUDA。輝度・RGB・パレード、SDR は %、HDR は nit）。16K60 の SDR・Log ＋ LUT で 60fps（Log ＋ LUT でヒストグラムも出すとぎりぎり） | `IMG_PROCESS_CORE.md` 9.2 |

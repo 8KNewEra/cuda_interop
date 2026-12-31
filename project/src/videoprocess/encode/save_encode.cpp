@@ -2,6 +2,7 @@
 #include "src/videoprocess/encode/save_encode_common.h"
 #include "src/videoprocess/encode/encode_chroma.h"
 #include <QDebug>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include "cuda_kernels/hdr_color.h"   // HdrTrc
@@ -263,12 +264,9 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
         // 別 GPU のタイルの中継（変換の書き込み先）。圧縮転送するタイルは変換が詰めた並びへ直接書くので要らない
         if (remote && !ve[i]->codec) {
             const TileSize ts = tileSize();
-            for (FrameSlot& fs : ve[i]->hw_frames) {
-                cuda_check(cudaMallocPitch(&fs.d_y,  &fs.y_pitch,  ts.yBytes,  ts.h),     "転送の中継の確保");
-                cuda_check(cudaMallocPitch(&fs.d_uv, &fs.uv_pitch, ts.uvBytes, ts.uvRows), "転送の中継の確保");
-                if (chroma == CHROMA_444)
-                    cuda_check(cudaMallocPitch(&fs.d_v, &fs.v_pitch, ts.uvBytes, ts.uvRows), "転送の中継の確保");
-            }
+            for (FrameSlot& fs : ve[i]->hw_frames)
+                for (int k = 0; k < ts.planes; k++)
+                    cuda_check(cudaMallocPitch(&fs.d[k], &fs.pitch[k], ts.rowBytes[k], ts.rows[k]), "転送の中継の確保");
         }
 
         //event作成（ready は記録するストリームの GPU に作る。transfer_remote なら別 GPU の rst）
@@ -443,24 +441,10 @@ void save_encode::release_all(bool finalize)
             }
 
             //中間バッファ解放（primary GPU の場合は AVFrame の中身を指しているので触らない）
-            //  dev は GPU を決めた時点で入る（それより前に失敗したタイルは d_y も無い）
-            if (ve[i]->dev != g_openglDeviceID) {
-                if (ve[i]->hw_frames[j].d_y) {
-                    cudaFree(ve[i]->hw_frames[j].d_y);
-                    ve[i]->hw_frames[j].d_y = nullptr;
-                }
-                if (ve[i]->hw_frames[j].d_uv) {
-                    cudaFree(ve[i]->hw_frames[j].d_uv);
-                    ve[i]->hw_frames[j].d_uv = nullptr;
-                }
-                if (ve[i]->hw_frames[j].d_v) {
-                    cudaFree(ve[i]->hw_frames[j].d_v);
-                    ve[i]->hw_frames[j].d_v = nullptr;
-                }
-            } else {
-                ve[i]->hw_frames[j].d_y  = nullptr;
-                ve[i]->hw_frames[j].d_uv = nullptr;
-                ve[i]->hw_frames[j].d_v  = nullptr;
+            //  dev は GPU を決めた時点で入る（それより前に失敗したタイルは d も無い）
+            for (uint8_t*& p : ve[i]->hw_frames[j].d) {
+                if (p && ve[i]->dev != g_openglDeviceID) cudaFree(p);
+                p = nullptr;
             }
 
             //ハードウェアフレームを解放
@@ -915,13 +899,8 @@ void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, c
     {
         if (ve[i]->dev == g_openglDeviceID)
         {
-            AVFrame* out = ve[i]->hw_frames[slot].frame;
-            ve[i]->hw_frames[slot].d_y      = out->data[0];
-            ve[i]->hw_frames[slot].y_pitch  = out->linesize[0];
-            ve[i]->hw_frames[slot].d_uv     = out->data[1];
-            ve[i]->hw_frames[slot].uv_pitch = out->linesize[1];
-            ve[i]->hw_frames[slot].d_v      = out->data[2];   // 4:4:4 だけ（ほかは nullptr）
-            ve[i]->hw_frames[slot].v_pitch  = out->linesize[2];
+            FrameSlot& fs = ve[i]->hw_frames[slot];
+            for (int k = 0; k < chromaPlanes(chroma); k++) { fs.d[k] = fs.frame->data[k]; fs.pitch[k] = size_t(fs.frame->linesize[k]); }
         }
     }
 
@@ -1018,13 +997,17 @@ save_encode::TileSize save_encode::tileSize() const
 {
     const int w = width_ / encodeSettings.width_tile;
     const int h = height_ / encodeSettings.height_tile;
-    const size_t bps = out10 ? 2 : 1;
-    return { w, h, size_t(w) * bps, size_t(chromaRowElems(chroma, w)) * bps, chromaRows(chroma, h) };
+    TileSize t = { w, h, chromaPlanes(chroma), {}, {} };
+    for (int k = 0; k < t.planes; k++) {
+        t.rowBytes[k] = size_t(planeElems(chroma, k, w)) * (out10 ? 2 : 1);
+        t.rows[k]     = planeRows(chroma, k, h);
+    }
+    return t;
 }
 
 // ==============================================================
 // 行ごとの変換カーネル（encode_rows.cuh）に渡すタイル情報
-//   普段: hw_frames[slot] の d_y / d_uv（表示用 GPU のタイルは NVENC の入力フレーム、別 GPU のタイルは転送の中継）
+//   普段: hw_frames[slot] の d（表示用 GPU のタイルは NVENC の入力フレーム、別 GPU のタイルは転送の中継）
 //   圧縮転送のタイル: XferCodec の次の組の詰めた並び（packed）。その組を前回使い終えるまで変換を待たせる
 // ==============================================================
 NV12Tiles save_encode::encodeRowsTiles(int slot)
@@ -1039,29 +1022,23 @@ NV12Tiles save_encode::encodeRowsTiles(int slot)
     //   本数はコンストラクタで tileCountSupported を確かめ済み（kMaxTiles 以下）
     for (int i = 0; i < t.count; i++) {
         VideoEncoder& e = *ve[i];
+        uint8_t* d[3] = {};
+        size_t   p[3] = {};
         if (e.codec) {
             cudaEvent_t reuse = nullptr;
             uint8_t* tight = e.codec->nextTight(&reuse);
             if (reuse) ck(cudaStreamWaitEvent(st, reuse, 0), "圧縮転送の作業領域の空き待ち");
-            t.y  [i] = tight + e.codec->planeOffset(0);
-            t.yp [i] = e.codec->planeRowBytes(0);
-            t.uv [i] = tight + e.codec->planeOffset(1);
-            t.uvp[i] = e.codec->planeRowBytes(1);
-            if (e.codec->planesPerTile() == 3) {   // 4:4:4
-                t.v [i] = tight + e.codec->planeOffset(2);
-                t.vp[i] = e.codec->planeRowBytes(2);
-            }
+            for (int k = 0; k < e.codec->planesPerTile(); k++) { d[k] = tight + e.codec->planeOffset(k); p[k] = e.codec->planeRowBytes(k); }
             t.packed[i] = 1;
             t.delta = e.codec->delta() ? 1 : 0;   // 全タイル同じ設定（xfer_delta）
         } else {
             const FrameSlot& fs = e.hw_frames[slot];
-            t.y  [i] = fs.d_y;
-            t.yp [i] = fs.y_pitch;
-            t.uv [i] = fs.d_uv;
-            t.uvp[i] = fs.uv_pitch;
-            t.v  [i] = fs.d_v;
-            t.vp [i] = fs.v_pitch;
+            std::copy(fs.d, fs.d + 3, d);
+            std::copy(fs.pitch, fs.pitch + 3, p);
         }
+        t.y [i] = d[0];  t.yp [i] = p[0];
+        t.uv[i] = d[1];  t.uvp[i] = p[1];
+        t.v [i] = d[2];  t.vp [i] = p[2];
     }
     return t;
 }

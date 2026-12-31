@@ -63,6 +63,8 @@ protected:
     int         log2cw_ = 1, log2ch_ = 1;   // 色差の間引き
     int         planeFmt_ = -1;             // planeLayout_ を作った面の形式（AVPixelFormat）
     PlaneLayout planeLayout_;
+    bool tile_format_ok(const AVFrame* f);     // タイルのコマが、開いたときの形式・大きさのままか。違えば止める
+    void fail_format_changed(const AVFrame* f);
     bool set_frame_planes(const AVFrame* f);   // Frame に面と読み方を載せる。読めなければ止める
 
     // allowCommonRetry: 終端でタイルの最後のコマが違うとき、全タイルにある一番後ろのコマへ 1 回だけシークし直す
@@ -172,7 +174,7 @@ private:
 
     // ---- マルチ GPU デコード（docs/DECODE_CORE.md 8）----
     //   別 GPU のタイルは publish_decode_frame → transfer_remote で表示用 GPU へ送ってから GUI に渡す。
-    //   圧縮しない: その GPU → メインメモリ（h_y / h_uv）→ 表示用 GPU の r_y / r_uv（2 段コピー）
+    //   圧縮しない: その GPU → メインメモリ（VideoDecorder::stage）→ 表示用 GPU の ring（2 段コピー）
     //   圧縮する  : XferCodec（別 GPU ごと）。詰めたまま渡せるときは展開先を Frame に載せ、差分は GUI の変換で戻す
     //   メインメモリの受け渡しは kStage 枠を順に使い、同じ枠の再利用は前回の取り込み完了（h2d_ev_）を待つ。
     //   decode_ready は xfer_stream_ の最後（表示用 GPU のタイル local_ev_ も待たせてから）で記録する
@@ -191,6 +193,7 @@ private:
     cudaStream_t xfer_stream_ = nullptr;       // 表示用 GPU の取り込みと decode_ready（非ブロッキング）
     cudaEvent_t  local_ev_[kStage] = {};       // 表示用 GPU のタイル（cuvid の出力）の完了
     cudaEvent_t  h2d_ev_[kStage]   = {};       // 枠の取り込み完了
+    cudaEvent_t  h2d_beg_[kStage]  = {};       // 圧縮しない転送の取り込みの始まり（h2d_ev_ までの時間を測る）
     bool         h2d_used_[kStage] = {};
     int          stage_ = 0;
     int          xfer_fail_ = 0;   // 別 GPU のタイルの転送が続けて失敗した回数（kMaxXferFails で fail_decode）

@@ -242,7 +242,7 @@ sequenceDiagram
 
 | `src_mode` | 送り手 | 中身 |
 |---|---|---|
-| `SRC_NV12_TILE` | nvgpudecode | タイルごとの `d_y / d_uv / pitch`（NV12 か P010）、`tile_count`・`tile_w`・`tile_h`、`decode_ready`（GPU の完了イベント）、圧縮転送の `tile_packed[] / packed_delta`、表示に回らないとして送らなかった前のコマ数 `decode_skipped`（3.6） |
+| `SRC_NV12_TILE` | nvgpudecode | タイルごとの `tile_data[タイル][面]` / `tile_pitch`（NV12・P010、4:2:2・4:4:4 は `chroma` で区別）、`tile_count`・`tile_w`・`tile_h`、`decode_ready`（GPU の完了イベント）、圧縮転送の `tile_packed[] / packed_delta`、表示に回らないとして送らなかった前のコマ数 `decode_skipped`（3.6） |
 | `SRC_CPU_PLANES` | cpudecode | `d_plane[3] / plane_pitch[3]`、読み方の `plane_layout`（`PlaneLayout`。成分ごとのプレーン・位置・ビット数、色差の間引き、エンディアン、浮動小数、行を返すか） |
 
 - ポインタの有効期間は、送り手のリングが一周するまで（NVDEC: `hw_frames` 8 段、CPU 系: `UploadRing` 3 面）。連番の GPU デコードはコマ置き場（4.6.6）。
@@ -386,8 +386,8 @@ flowchart TD
     M --> PUB
     PUB --> G{タイルの GPU}
     G -- 表示用 GPU --> L[hw_frames の面をそのまま]
-    G -- 別 GPU・圧縮なし --> R[2 段コピー → r_y / r_uv]
-    G -- 別 GPU・圧縮あり --> Z[XferCodec → 詰めたまま or r_y / r_uv]
+    G -- 別 GPU・圧縮なし --> R[2 段コピー → ring]
+    G -- 別 GPU・圧縮あり --> Z[XferCodec → 詰めたまま or ring]
     L --> NT[SRC_NV12_TILE + decode_ready]
     R --> NT
     Z --> NT
@@ -461,7 +461,7 @@ flowchart TD
 ### 4.2 NVDEC 1 タイル（流れは decode_thread::play_single / seek_single）
 
 - `*_cuvid`（`h264_cuvid` / `hevc_cuvid` / `av1_cuvid` / `vp9_cuvid`）を FFmpeg 経由で使う。表示用 GPU のコンテキストに置く（`primary_ctx`）。
-- 出力は NV12（8bit）/ P010（10bit。値は 16bit の上位 10bit）。`hw_frames[ringNo]` の面を `Frame.d_y / d_uv` にそのまま載せる。
+- 出力は NV12（8bit）/ P010（10bit。値は 16bit の上位 10bit）。`hw_frames[ringNo]` の面を `Frame.tile_data` にそのまま載せる。
 - cuvid は出力コピーを積むだけで戻るので、完了は `decode_ready` イベントで GUI に待たせる（`VideoEngine::upload` が `cudaStreamWaitEvent`）。
 - 受信は `receive_into_slot`（`tmp_frame` へ受けて成功時だけリングへ移す。失敗でリングのコマを壊さない）。
 - 1 タイルの動画は常に表示用 GPU でデコードする（マルチ GPU の重みは効かない）。
@@ -506,7 +506,7 @@ flowchart TD
 ### 4.5 NVDEC マルチ GPU（圧縮なし / 圧縮あり）
 
 - タイルを GPU ごとの重みで割り振り（`decode_gpu_map.h`）、別 GPU のタイルはその GPU の cuvid でデコードしてから表示用 GPU へ送る。
-  - 圧縮なし: 別 GPU → メインメモリ（ページ固定 3 枠）→ 表示用 GPU のリング `r_y / r_uv`（2 段コピー）。
+  - 圧縮なし: 別 GPU → メインメモリ（ページ固定 3 枠）→ 表示用 GPU のリング `VideoDecorder::ring`（2 段コピー）。
   - 圧縮あり: `XferCodec`（nvCOMP。ANS / Bitcomp / Cascaded、差分あり / なし）。QML 版で条件を満たせば展開しただけの
     「詰めたまま」のタイルを渡し（`tile_packed`）、差分は GUI の変換カーネルが戻す。
 - `decode_ready` は表示用 GPU の転送ストリームの最後で記録する（全タイルの完成）。GUI は従来どおりこれだけ待つ。
@@ -817,8 +817,8 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 | NVDEC に入らないもの（RGB・H.264 の 4:4:4・MJPEG・ProRes・DNxHR・無圧縮 など） | cpudecode（CPU） | `SRC_CPU_PLANES` ＋ `PlaneLayout` | — | `cpu_to_rgba8/16_kernel` |
 | 1 GPU・1 タイル | nvgpudecode single | `SRC_NV12_TILE`（1） | — | `decode_rows_*` |
 | 1 GPU・マルチタイル | nvgpudecode multi | `SRC_NV12_TILE`（2/4/8） | — | `decode_rows_*` |
-| マルチ GPU・圧縮なし | nvgpudecode multi | `SRC_NV12_TILE`（別 GPU 分は `r_y / r_uv`） | 2 段コピー | `decode_rows_*` |
-| マルチ GPU・圧縮あり | nvgpudecode multi | `SRC_NV12_TILE`（詰めたまま or `r_y / r_uv`） | XferCodec | `decode_rows_*`（差分戻しを兼ねる） |
+| マルチ GPU・圧縮なし | nvgpudecode multi | `SRC_NV12_TILE`（別 GPU 分は `ring`） | 2 段コピー | `decode_rows_*` |
+| マルチ GPU・圧縮あり | nvgpudecode multi | `SRC_NV12_TILE`（詰めたまま or `ring`） | XferCodec | `decode_rows_*`（差分戻しを兼ねる） |
 
 ## 8. マルチ GPU デコードの詳細
 
@@ -852,7 +852,7 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 - 重み `GPUInfo::decode_weight`（ini の GPU グループ `decode_weight`）。未設定（-1）は表示用 GPU だけ 10、ほか 0 = 従来どおり 1 枚。
   表示用 GPU の重みは 1 以上（`minDecodeWeight`。ini に 0 が残っていても 1 として扱う）。
-- その形式を NVDEC で扱えない GPU は外す（AV1 は sm_86 以降、タイル分割の 4:2:2 は sm_120 以降。`gpuCanDecode`）。
+- その形式を NVDEC で扱えない GPU は外す（AV1 は sm_86 以降、タイル分割の 4:2:2 は sm_120 以降、4:4:4 は HEVC だけ。`gpuCanDecode`）。
   表示用 GPU が扱えず、ほかの GPU の重みが全部 0 なら、扱える GPU に均等に割り振る。扱える GPU が無ければ全部を表示用 GPU。
   開く前の確かめ（`probeSource`）は、表示用 GPU が扱えなければ、扱える別の GPU で 1 コマ試す。
 - タイル分割していない動画（1 本）は表示用 GPU に固定（別 GPU に回しても分担にならず転送が増えるだけ）。
@@ -872,13 +872,15 @@ decode_thread::processFrame
       ├ read_into_pending / pump_stream（タイルごと。cuvid は avcodec_send_packet の中で
       │   パース → NVDEC 投入 → 完了待ち → 出力コピー発行 まで進む）
       └ publish_decode_frame
-          ├ 表示用 GPU のタイル: hw_frames の面をそのまま Frame.d_y / d_uv に
-          ├ 別 GPU のタイル   : r_y / r_uv（表示用 GPU 上のリング）を Frame に載せ、transfer_remote で送る
+          ├ 表示用 GPU のタイル: hw_frames の面をそのまま Frame.tile_data に
+          ├ 別 GPU のタイル   : ring（表示用 GPU 上のリング）を Frame に載せ、transfer_remote で送る
           └ decode_ready（全タイルの完成）を記録 → GUI は upload でこれだけ待つ
 ```
 
 - 別 GPU の cuvid は、その GPU の FFmpeg デバイスコンテキスト（`primary_ctx=1`、`remote_hw_ctx`）で開く。
   Runtime API と同じ primary context なので、Runtime のイベントで順序を取れる。
+- 渡す前に、コマの形式（色差・1 要素のバイト数）と大きさが開いたときのままか確かめる（`tile_format_ok`）。違えば「途中で映像の形式が変わりました」で止める（面の外を読ませない）。
+- 別 GPU のデバイスコンテキストを作れないタイルは表示用 GPU で開く。表示用 GPU がその色差を扱えなければ、開くのをやめて理由を出す。
 - 転送の準備（`alloc_remote_tile`）はそのタイルの最初のコマで行う。転送先リングは `hw_frames` と同じ段数（`ringSize` = 8）。
   書く前に engine がその枠を読み終えたのを待つ（5.3 の `wait_slot_consumed`）。
 
@@ -887,8 +889,8 @@ decode_thread::processFrame
 #### 8.5.1 圧縮しない（2 段コピー）
 
 ```
-別 GPU  既定ストリーム: [cuvid 出力コピー] → (h2d_ev_[s] 待ち) → D2H → h_y/h_uv[s]（ページ固定）
-表示用 GPU xfer_stream_: (local_ev_[s] と D2H 完了を待つ) → H2D → r_y/r_uv[ringNo] → h2d_ev_[s] → decode_ready
+別 GPU  既定ストリーム: [cuvid 出力コピー] → (h2d_ev_[s] 待ち) → D2H → stage[s]（ページ固定）
+表示用 GPU xfer_stream_: (local_ev_[s] と D2H 完了を待つ) → H2D → ring[ringNo] → h2d_ev_[s] → decode_ready
 ```
 
 - 中継はメインメモリの `kStage` = 3 枠を順に使う。同じ枠の再利用は前回の H2D 完了（`h2d_ev_`）を待つ。
@@ -905,11 +907,11 @@ decode_thread::processFrame
   (local_ev_ と encEnd と consumed[ringNo] を待つ) → xfer_fetch（ヘッダと見込み分は DMA、超過分はカーネル）
   ─┬ 詰めたまま GUI へ（QML 版の通常）: 取り込み先[ringNo] まで。→ h2d_ev_[s] → decode_ready
    │   解凍は engine の変換ストリームで upload のとき（8.5.3）: decode_ready 待ち → nvCOMP 解凍（展開先。1 面）→ 変換
-   └ それ以外: nvCOMP 解凍 → xfer_inv（差分を戻して r_y/r_uv[ringNo]）→ h2d_ev_[s] → decode_ready
+   └ それ以外: nvCOMP 解凍 → xfer_inv（差分を戻して ring[ringNo]）→ h2d_ev_[s] → decode_ready
 ```
 
-- **詰めた並び**: タイルごとに Y（w×h）、UV（w×h/2）を 16 バイト境界で並べ、64KB のチャンクに切って一括圧縮。
-- **前処理（差分あり）**: 行の中で Y は 1 つ左、UV は 2 つ左（U/V 交互）との差を bits ビットで巡回させ、ジグザグで正の数に。
+- **詰めた並び**: タイルごとに Y（w×h）、UV（w×h/2。4:2:2 は w×h、4:4:4 は U と V が w×h ずつ）を 16 バイト境界で並べ、64KB のチャンクに切って一括圧縮。
+- **前処理（差分あり）**: 行の中で Y は 1 つ左、UV は 2 つ左（U/V 交互。4:4:4 の U・V は 1 つ左）との差を bits ビットで巡回させ、ジグザグで正の数に。
   滑らかな絵ほど 0 付近に集まって縮む。可逆。P010 は >>6 して 10bit で扱う（12bit 素材は下位 2bit が落ちるが、表示も 10bit なので実害なし）。
 - **xfer_pack**: チャンクの位置を 1 スレッドで決め（`hdr[0]` = 数、`[1]` = 合計、`[2..2+n)` = 大きさ、`[2+n..)` = 位置）、
   ページ固定・マップ済みのメインメモリへカーネルが直接書く。CPU は圧縮後の大きさを知らずに済み、実際のバイト数だけ PCIe を流れる。
@@ -918,12 +920,12 @@ decode_thread::processFrame
   超えた分だけカーネルがメインメモリから読む。見込みが外れても速さだけの問題。
 - **2 組（kSets）**: 別 GPU の作業領域とストリームを 2 組持ち、前のフレームの送出と次の圧縮を重ねる。
   既定ストリームに積まないので cuvid の出力コピーも待たせない。
-- 初期化に失敗したらそのファイルの間は圧縮なし（5.1）に戻る。
+- 初期化に失敗したらそのファイルの間は圧縮なし（8.5.1）に戻る。
 - **詰めたまま GUI に渡す**（1 行が 16 バイトの倍数・高さ偶数）: 表示用 GPU では展開だけして差分は戻さず、
-  `VideoFrame::tile_packed` を立てて展開先（`XferCodec` が 1 面持つ）を `d_y / d_uv` に載せる。
+  `VideoFrame::tile_packed` を立てて展開先（`XferCodec` が 1 面持つ）を `tile_data` に載せる。
   GUI の変換カーネルが差分を戻しながら RGBA にする（8.6 の「変換」）。差分戻しの書き出しと読み直し（16K 10bit で 1 フレーム約 0.6GB）が無くなる。
   10bit が表示用 GPU のメモリ帯域で頭打ちだったため入れた（8bit も同じ経路に揃えている）。
-  詰めたまま渡すタイルは転送先リング `r_y / r_uv` を確保しない。条件を満たさないときは `xfer_inv` で戻して `r_y / r_uv` へ。
+  詰めたまま渡すタイルは転送先リング `ring` を確保しない。条件を満たさないときは `xfer_inv` で戻して `ring` へ。
 - Bitcomp だけはネイティブ API で全体を 1 本で圧縮する。圧縮後の大きさを `bitcompGetCompressedSizeAsync` で GPU 上に受け、
   `xfer_split` で 64KB の仮想チャンクに切り分けてから同じ `xfer_pack` / `xfer_fetch` を使う（仮想チャンクは隙間なく並ぶので、
   表示用 GPU では取り込んだ先頭からそのまま展開できる）。
@@ -980,7 +982,7 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 
 ### 8.7 同期とバッファの関係（壊さないための条件）
 
-- `hw_frames` / `r_y` / `r_uv` / 詰めたまま渡す取り込み先のリング（8 段。`ringNo` で同じ段を使う）: 同時に使うのは GUI の未受け取り ≦ 3（先行の上限）＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）
+- `hw_frames` / `ring` / 詰めたまま渡す取り込み先のリング（8 段。`ringNo` で同じ段を使う）: 同時に使うのは GUI の未受け取り ≦ 3（先行の上限）＋ GUI の GPU 処理中 2（`VideoEngine::kMaxFramesInFlight`）
   ＋ デコード中 1 = 6。先行の上限を上げるならリングも増やす。超えるとログに `RING OVERRUN`（防ぐ仕組みは無い）。
 - メインメモリの枠（`kStage` = 3）: 再利用は前回の取り込み完了（`h2d_ev_[s]`）を待つ（圧縮なしは別 GPU の既定ストリーム、
   圧縮ありは組のストリームで待つ）。
@@ -1003,7 +1005,7 @@ NVDEC のタイル（GPU 1 枚・マルチ GPU・圧縮あり / なし共通）�
 |---|---|
 | Decode (wait) | `get_decode_image` の実時間。内訳（▸）: Read / GPUn send・recv / Issue copies / Other（CPU 実時間）。待ちはほぼ send に出る |
 | Compress | 別 GPU の前処理＋圧縮（GPU ごとの最大） |
-| Transfer | 圧縮なし: D2H。圧縮あり: メインメモリへの書き出し（枠の空き待ちは除く） |
+| Transfer | 圧縮なし: 送る（D2H。GPU ごとの最大）と受け取る（表示用 GPU への H2D）の遅い方。圧縮あり: メインメモリへの書き出し（枠の空き待ちは除く） |
 | Decompress | 表示用 GPU の取り込み〜差分戻し（GPU ごとの合計）。内訳（▸）: Fetch / nvCOMP decompress / Delta decode + write |
 | ratio · effective GB/s | 元 ÷ 圧縮後、元の大きさ ÷ 圧縮と送出の遅い方 |
 | NVDEC | GPU ごとの使用率（NVML と PDH の VideoDecode の大きい方） |

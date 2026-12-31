@@ -109,7 +109,7 @@ Rectangle {
     }
     // タイル数がエンジン数より少ない（NVDEC の一部が遊んでいる）GPU
     readonly property var idleNvdec: nvdecs.filter(d => d.engines > 1 && d.tiles > 0 && d.tiles < d.engines)
-    // マルチ GPU デコードの転送の上限 = 1000 ÷ 1 フレームの転送時間（1 本の経路で順に送るので、それ以上は出ない）
+    // マルチ GPU デコードの転送の上限 = 1000 ÷ 1 フレームの転送時間（圧縮なしは、送る・受け取るの遅い方。それ以上は出ない）
     //   圧縮転送のときは、別 GPU で前のフレームを送りながら次を圧縮する（重なる）ので、
     //   圧縮・送る・展開（表示用 GPU）のうち一番遅いもので決まる
     readonly property real transferLimitFps: {

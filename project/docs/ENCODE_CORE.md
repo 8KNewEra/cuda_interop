@@ -188,7 +188,7 @@ sequenceDiagram
 
 - 判定は `encode_chroma()`（`encode_chroma.h`。設定画面と `save_encode` で共用）。希望（`EncodeSettings::chroma`）が使えなければ 4:2:0 で書き、設定画面にそう出す。
   4:2:0 以外は HEVC で、GPU の世代（4:4:4 は 7.5 以上、4:2:2 は 12.0 以上）と、FFmpeg の `hevc_nvenc` の対応形式の両方がそろう GPU が 1 枚でもあるとき。
-- 面の大きさ・行数・VRAM の見積もりは `cuda_kernels/chroma_format.h` の式を使う。
+- 面の数・行数・1 行の要素数・VRAM の見積もりは `cuda_kernels/chroma_format.h` の式を使う。書き込み先・中継・転送は面の番号（0 = Y、1 = UV か U、2 = V）で回す（`FrameSlot::d` / `TileSize` / `VideoEncoder::stage`）。
 - タイルは対応する GPU だけに割り振る（`EncodeController::gpuBlock`。表示用の GPU も、対応しなければ外す）。別 GPU への転送は圧縮なし・ありとも 3 形式に対応（6 章）。
 
 #### 4.1.1 HDR 素材の書き出し（2026-12-26）
@@ -269,7 +269,7 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
 
 ```
 0) wait_slot_free     リングの slot を前に使ったフレームが NVENC から離れるまで待つ（全タイル）
-1) 書き込み先         表示用 GPU のタイル: FrameSlot.d_y/d_uv = NVENC の入力フレームの面
+1) 書き込み先         表示用 GPU のタイル: FrameSlot::d[面] = NVENC の入力フレームの面
 2) 変換（st）         入力ができた印を待つ（処理の終わり。`inputReady`）→ encode_rows_*（全タイルを 1 回で）→ [ev]
                       圧縮転送のタイルは XferCodec の詰めた並びへ（encodeRowsTiles）
 3) ev を返す          呼び出し側は ev を変換のストリームに待たせてから、次のコマで入力を書き換える
@@ -295,12 +295,13 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
 |---|---|---|---|---|
 | 1 GPU・1 タイル / 1 GPU・マルチタイル | 表示用 | NVENC の入力フレーム | なし | `st`（表示用 GPU） |
 | マルチ GPU・表示用 GPU のタイル | 表示用 | NVENC の入力フレーム | なし | `st` |
-| マルチ GPU・別 GPU・圧縮なし | 別 | 中継 `d_y / d_uv`（表示用 GPU） | 2 段コピー（`transfer_remote`） | `rst`（別 GPU） |
+| マルチ GPU・別 GPU・圧縮なし | 別 | 中継 `FrameSlot::d`（表示用 GPU） | 2 段コピー（`transfer_remote`） | `rst`（別 GPU） |
 | マルチ GPU・別 GPU・圧縮あり | 別 | XferCodec の詰めた並び（表示用 GPU） | 圧縮転送（`transfer_remote`） | `rst` |
-| 準備に失敗（primary_ctx で開けない等） | 別 | 中継 `d_y / d_uv` | デバイス間コピー（`transfer_peer`。遅い） | `st` |
+| 準備に失敗（primary_ctx で開けない等） | 別 | 中継 `FrameSlot::d` | デバイス間コピー（`transfer_peer`。遅い） | `st` |
 
 - タイルの割り振り: GPU ごとの重み（`GPUInfo::tile_weight`、0〜10）の比で按分（`updateTileAllocation`）。`tile_gpu_map` は
-  表示用 GPU のタイルが先頭。今の設定で使えない GPU（AV1 非対応、選んだ色差に非対応）は外す（`gpuBlock` / `applyGpuRestriction`）。デコードの重み（`decode_weight`）とは別。
+  表示用 GPU のタイルが先頭。今の設定で使えない GPU（AV1 非対応、選んだ色差に非対応）は外す（`gpuBlock` / `applyGpuRestriction`）。
+  表示用の GPU が選んだ色差に対応せず、使える GPU の重みが全部 0 のときは、使える先頭の GPU に任せる（`encodeWeights`。設定の重みは変えない）。デコードの重み（`decode_weight`）とは別。
 
 ### 6.1 別 GPU への転送（save_encode::transfer_remote）
 
@@ -308,11 +309,11 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
 flowchart LR
     subgraph P[表示用 GPU]
         CV[変換 encode_rows_*]
-        RL[中継 d_y/d_uv]
+        RL[中継 FrameSlot::d]
         TG[詰めた並び<br/>差分込み]
     end
     subgraph M[メインメモリ]
-        H[h_y/h_uv 枠 s<br/>ページ固定]
+        H[stage 枠 s<br/>ページ固定]
         HC[圧縮データ 枠 s<br/>マップ済み]
     end
     subgraph R[別 GPU]
@@ -335,7 +336,7 @@ flowchart LR
   |---|---|
   | メインメモリの枠 s | 前回の読み込み完了 `h2d_ev[s]`（別 GPU） |
   | XferCodec の組（2 組を交互） | 変換の前に `nextTight` の `reuseDone`（組の前回の圧縮完了） |
-  | 中継 `d_y / d_uv`、NVENC の入力フレーム | `wait_slot_free`（NVENC が参照を離すまで） |
+  | 中継 `FrameSlot::d`、NVENC の入力フレーム | `wait_slot_free`（NVENC が参照を離すまで） |
   | ワーカーが NVENC へ渡す | `fs.ready`（別 GPU の `rst` の最後） |
 
 - 圧縮するタイルは中継を確保しない。圧縮の設定は `xfer_codec` / `xfer_delta`（既定 ANS・差分あり。選択肢はデコード設定と共用）。
@@ -393,7 +394,7 @@ GPU ごとの重みは ini の GPU グループ（`tile_weight`）。
 - 圧縮は表示用 GPU で行う。ANS は圧縮そのものが重く、前処理の統合が効かない。Bitcomp は圧縮が軽いので統合の効果がそのまま出た。
   既定は ANS（PCIe が細い構成でも安全）。
 - 元の動画のタイルを別 GPU でデコードしているときは、読む側の転送の圧縮（`decode_xfer_codec`）でも速さが決まる
-  （16K 10bit・3 枚で、なし 35.7fps → Bitcomp 82.9fps）。設定画面が知らせる（`sourceXferNote`）。4:2:2 / 4:4:4 の実測は `PLAN_CHROMA.md` 5。
+  （16K 10bit・3 枚で、なし 35.7fps → Bitcomp 82.9fps）。設定画面が知らせる（`sourceXferNote`）。4:2:2 / 4:4:4 の実測は `PLAN_CHROMA.md` 4。
 - ANS で圧縮 0.9ms / 送出 0.84ms / 展開 1.05ms・圧縮率 7〜9。転送はネックではなく、残りは表示用 GPU の負荷。
 - 10bit（P010）も圧縮転送を通して 10bit の段が残ることを確認済み（ramp10 系のテスト素材）。
 - 奇数サイズ（1365×767 → 1364×766）で、右端の列・下端の行が除かれ、内側の色に漏れが無いことを確認済み。

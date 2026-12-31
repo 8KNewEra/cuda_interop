@@ -5,12 +5,12 @@
 //   圧縮（src）: 前処理（詰めた並び・差分）→ nvCOMP → xfer_pack（メインメモリへカーネルが直接書く）
 //   展開（dst）: xfer_fetch（見込みまで DMA、超過分はカーネル）→ nvCOMP
 //                → 詰めたまま GUI へ（変換カーネルが差分を戻す）か、xfer_inv で差分を戻して転送先へ
-//   詰めたまま渡すとき（デコード・QML 版）は、取り込み（fetch。デコーダ）と解凍（expand。GUI が upload で変換の直前）を分ける
+//   詰めたまま渡すとき（デコード）は、取り込み（fetch。デコーダ）と解凍（expand。GUI が upload で変換の直前）を分ける
 //     （docs/DECODE_CORE.md 8.5.3）。解凍するのは表示に出すコマだけ、時刻は Present の直後だけになる
 //
 //   デコードとエンコードで共用している（docs/DECODE_CORE.md 8.12）。向きで違うのは入口だけ
 //     デコード（別 GPU → 表示用 GPU。1 つ = 1 枚の別 GPU のタイル全部。nvgpudecode::transfer_compressed）
-//       compress（前処理は xfer_fwd）→ decompress（詰めたまま渡す ringSize > 0 か、xfer_inv で r_y / r_uv へ）
+//       compress（前処理は xfer_fwd）→ decompress（xfer_inv で表示用 GPU のリングへ）か、詰めたまま渡す fetch・expand（ringSize > 0）
 //     エンコード（表示用 GPU → 別 GPU。1 つ = 1 タイル。save_encode::transfer_remote）
 //       nextTight（変換カーネルが前処理済みの値を書く）→ compressPacked → decompress（xfer_inv で NVENC の入力へ）
 //   ★ 中身（init / 圧縮 / pack / fetch / 展開）を変えたら両方で動作を確かめること。
@@ -77,9 +77,8 @@ public:
     cudaEvent_t compressedEvent(int s) const { return encEnd_[s]; }
 
     // dst のストリーム st で枠 s を展開する（st には先に compressedEvent(s) を待たせる。デコード・エンコード共通）
-    //   普段は差分を戻して dst へ（デコード: 表示用 GPU のリング、エンコード: 別 GPU の NVENC 入力フレーム）。
-    //   詰めたまま渡すとき（デコードだけ）は取り込み先の ring 段から展開先へ展開するだけ（packedPlane で読む）
-    bool decompress(int s, int ring, cudaStream_t st, const std::vector<Dst>& dst);
+    //   差分を戻して dst へ（デコード: 表示用 GPU のリング、エンコード: 別 GPU の NVENC 入力フレーム）。詰めたまま渡すときは使えない
+    bool decompress(int s, cudaStream_t st, const std::vector<Dst>& dst);
     // 詰めたまま渡すときだけ: 取り込みと解凍を分けて行う
     //   fetch: 枠 s（メインメモリ）を dst のリングの ring 段の取り込み先へ（st には先に compressedEvent(s) を待たせる）。
     //     これで枠 s は空く。解凍はしない

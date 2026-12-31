@@ -4,6 +4,7 @@
 #include "src/qmlui/diag/gpumemlog.h"        // 始める前の VRAM の空き
 #include "cuda_kernels/hdr_color.h"   // HdrTrc
 #include <map>
+#include <numeric>
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -109,11 +110,11 @@ bool EncodeController::sessionLimitedGpu(const GPUInfo& g)
 //   GeForce に割り当てた本数は開始の前に確かめる（start）
 bool EncodeController::allEncodeGpusSessionLimited() const
 {
+    const std::vector<int> w = encodeWeights();
     bool any = false;
-    for (const auto& g : g_GPUInfo) {
-        // 今の設定で使えない GPU は数えない（重みは退避してあることがある: applyGpuRestriction）
-        if (!gpuBlock(g).isEmpty() || (g.backup_tile_weight >= 0 ? g.backup_tile_weight : g.tile_weight) <= 0) continue;
-        if (!sessionLimitedGpu(g)) return false;
+    for (size_t i = 0; i < w.size(); i++) {
+        if (w[i] <= 0) continue;
+        if (!sessionLimitedGpu(g_GPUInfo[i])) return false;
         any = true;
     }
     return any;
@@ -347,7 +348,7 @@ QString EncodeController::xferNote() const
 }
 
 // 元の動画のタイルを別の GPU でデコードしていて、その転送が圧縮なし: 書き出しの速さがそこで決まることがある
-//   （16K 10bit の実測 36 → 83fps。docs/PLAN_CHROMA.md 5）
+//   （16K 10bit の実測 36 → 83fps。docs/PLAN_CHROMA.md 4）
 QString EncodeController::sourceXferNote() const
 {
     const bool remote = std::any_of(VideoInfo.tile_gpu.begin(), VideoInfo.tile_gpu.end(), [](int g) { return g != g_openglDeviceID; });
@@ -793,6 +794,23 @@ void EncodeController::applyGpuRestriction()
     }
 }
 
+// 割り振りに使う重み（g_GPUInfo の並び）。今の設定で使えない GPU は 0。
+//   使える GPU の重みが全部 0（表示用の GPU が選んだ色差に対応しないとき）なら、使える先頭の GPU に任せる（設定の重みは変えない）
+std::vector<int> EncodeController::encodeWeights() const
+{
+    std::vector<int> w(g_GPUInfo.size(), 0);
+    int usable = -1, sum = 0;
+    for (size_t i = 0; i < w.size(); i++) {
+        const GPUInfo& g = g_GPUInfo[i];
+        if (!gpuBlock(g).isEmpty()) continue;
+        if (usable < 0 || g.openglEnable) usable = int(i);
+        w[i] = std::max(0, g.backup_tile_weight >= 0 ? g.backup_tile_weight : g.tile_weight);   // 退避したまま（applyGpuRestriction の前）のことがある
+        sum += w[i];
+    }
+    if (sum == 0 && usable >= 0) w[usable] = 1;
+    return w;
+}
+
 void EncodeController::updateTileAllocation()
 {
     // 並びは表示用 GPU（ini の openglEnable）を先頭に
@@ -801,25 +819,20 @@ void EncodeController::updateTileAllocation()
     for (int i = 0; i < (int)g_GPUInfo.size(); i++) if (!g_GPUInfo[i].openglEnable) order.push_back(i);
 
     const int totalTiles = std::max(1, es().encode_tile);
-    // 使える GPU の重みが全部 0（表示用の GPU が色差に対応しないとき）: 使える先頭の GPU に任せる
-    if (std::none_of(order.begin(), order.end(), [](int i) { return g_GPUInfo[i].tile_weight > 0; }))
-        for (int i : order) if (gpuBlock(g_GPUInfo[i]).isEmpty()) { g_GPUInfo[i].tile_weight = 1; break; }
-    int totalWeight = 0;
-    for (int i : order) if (g_GPUInfo[i].tile_weight > 0) totalWeight += g_GPUInfo[i].tile_weight;
-    if (totalWeight <= 0) totalWeight = 1;
+    const std::vector<int> weights = encodeWeights();
+    const int totalWeight = std::max(1, std::accumulate(weights.begin(), weights.end(), 0));
 
     gpu_tiles_.clear();
     int used = 0;
     for (int i : order) {
-        const int w = g_GPUInfo[i].tile_weight;
-        const int t = (w > 0) ? (w * totalTiles) / totalWeight : 0;
+        const int t = weights[i] * totalTiles / totalWeight;
         used += t;
         gpu_tiles_.push_back({ g_GPUInfo[i].deviceID, t });
     }
     // 余りは weight>0 の行へ上から 1 枚ずつ
     int remain = totalTiles - used;
     for (size_t r = 0; r < gpu_tiles_.size() && remain > 0; r++) {
-        if (g_GPUInfo[order[r]].tile_weight <= 0) continue;
+        if (weights[order[r]] <= 0) continue;
         gpu_tiles_[r].second++;
         remain--;
     }
@@ -881,8 +894,7 @@ QVariantList EncodeController::gpus() const
         QString status;
         bool used = true;
         if (g->encode_forced_disabled)   { status = QString("未使用（%1）").arg(gpuBlock(*g)); used = false; }
-        else if (g->tile_weight <= 0)    { status = "未使用"; used = false; }
-        else if (tiles <= 0)             { status = "0 (0%)"; used = false; }
+        else if (tiles <= 0)             { status = g->tile_weight > 0 ? "0 (0%)" : "未使用"; used = false; }
         else status = QString("%1 (%2%)").arg(tiles).arg(int(double(tiles) / totalTiles * 100.0 + 0.5));
         m["status"] = status;
         m["used"]   = used;

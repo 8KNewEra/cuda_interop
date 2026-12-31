@@ -138,7 +138,7 @@ DECODE_ROWS_KERNELS(decode_rows_p010_to_rgba16_color, (SplitSurf in, SplitSurf o
                     unsigned short, 10, 6, WriteRgba16Color{ in, out, area, c, color })
 
 // ##############################################################
-// HDR 素材（PQ / HLG）: NVDEC の P010 タイル → RGBA16F。上の 2 本と読み方は同じで、書く値だけ違う
+// HDR 素材（PQ / HLG）: NVDEC の P010 タイル → RGBA16F。上と読み方は同じで、書く値だけ違う
 // ##############################################################
 namespace {
 struct WriteRgba16f {

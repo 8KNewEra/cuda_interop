@@ -557,14 +557,10 @@ struct VideoFrame {
     int      tile_count = 0;                  // 1 / 2 / 4 / 8 / 16（tileGrid）
     int      tile_w     = 0;                  // 1タイルの幅  (= VideoInfo.width)
     int      tile_h     = 0;                  // 1タイルの高さ(= VideoInfo.height)
-    uint8_t* d_y     [MAX_TILES] = {};
-    size_t   y_pitch [MAX_TILES] = {};
-    uint8_t* d_uv    [MAX_TILES] = {};        // 4:4:4 では U の面
-    size_t   uv_pitch[MAX_TILES] = {};
-    uint8_t* d_v     [MAX_TILES] = {};        // 4:4:4 の V の面（ほかでは使わない）
-    size_t   v_pitch [MAX_TILES] = {};
+    uint8_t* tile_data [MAX_TILES][3] = {};   // 面の順は Y, UV（4:2:0・4:2:2）か Y, U, V（4:4:4）。AVFrame の data / linesize と同じ
+    size_t   tile_pitch[MAX_TILES][3] = {};
     ChromaFmt chroma = CHROMA_420;            // 全タイル共通
-    // 圧縮転送で詰めたまま届いたタイル（docs/DECODE_CORE.md 8.5.2）。tile_packed[i] = 1 なら d_y / d_uv は
+    // 圧縮転送で詰めたまま届いたタイル（docs/DECODE_CORE.md 8.5.2）。tile_packed[i] = 1 なら面は
     //   詰めた並び（pitch = 1 行のバイト数）で値はそのまま（P010 も >>6 済み）。packed_delta = 1 なら差分のまま（変換で戻す）
     uint8_t  tile_packed[MAX_TILES] = {};
     int      packed_delta = 0;
@@ -585,7 +581,7 @@ struct VideoFrame {
 
     // ★ NV12 の GPU 転送完了イベント。
     //   cuvid は出力を cuMemcpy2DAsync で積むだけで同期せずに戻るため
-    //   (libavcodec/cuviddec.c)、受け取った直後の d_y/d_uv はまだ転送中。
+    //   (libavcodec/cuviddec.c)、受け取った直後の面はまだ転送中。
     //   GUI 側は結合カーネルの前に cudaStreamWaitEvent で待つこと。
     //   nullptr なら待ち不要（CPUデコード経路）。
     cudaEvent_t decode_ready = nullptr;

@@ -24,7 +24,8 @@ inline int effectiveDecodeWeight(const GPUInfo& g)
 //   開く前の確かめは NVDEC に聞く（probeSource → nvdecTryStream）。ここは割り振りと設定画面の見込み用に世代で決める
 inline bool gpuCanDecode(const GPUInfo& g, const char* codec, ChromaFmt chroma = CHROMA_420)
 {
-    if (chroma == CHROMA_422 && g.CC_major < 12) return false;   // 4:2:2 は RTX 50 世代（sm_120）以降。HEVC の 4:4:4 は対象 GPU すべて
+    if (chroma == CHROMA_422 && g.CC_major < 12) return false;   // 4:2:2 は RTX 50 世代（sm_120）以降
+    if (chroma == CHROMA_444 && codec && std::strcmp(codec, "hevc") != 0) return false;   // 4:4:4 は HEVC だけ（対象 GPU すべて）
     if (codec && std::strcmp(codec, "av1") == 0)
         return g.CC_major > 8 || (g.CC_major == 8 && g.CC_minor >= 6);   // AV1 の NVDEC は Ampere（GA10x）以降
     return true;   // H.264 / HEVC は対象 GPU（sm_75 以降）すべて

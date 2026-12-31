@@ -74,7 +74,7 @@ bool nvgpudecode::initialized_ffmpeg()
     if (streams.size() > 1) {   // タイル分割: 4:2:0・4:2:2・4:4:4 の 10bit まで。全タイルが同じ形式（probeSource で確かめてある）
         if (depth > 10 || (planeMode_ && !(log2ch_ == 0 && log2cw_ <= 1)))
             return fail_open(QStringLiteral("タイル分割の動画は 10bit まで対応しています"));
-        if (planeMode_) chroma_ = log2cw_ == 1 ? CHROMA_422 : CHROMA_444;
+        if (planeMode_) chroma_ = chromaFromLog2(log2cw_, log2ch_);
         planeMode_ = false;
     }
     VideoInfo.bitdepth = planeMode_ ? depth : depth > 8 ? 10 : 8;
@@ -91,7 +91,7 @@ bool nvgpudecode::initialized_ffmpeg()
     VideoInfo.tile_chroma = chroma_;
     VideoInfo.tile_gpu.clear();
     for (int i = 0; i < int(streams.size()); i++)
-        if (!open_tile_decoder(i, streams[i], i < int(tileGpu.size()) ? tileGpu[i] : g_openglDeviceID)) return false;
+        if (!open_tile_decoder(i, streams[i], tileGpu[i])) return false;
 
     // 動画情報（フレームの間隔は欠番の多いファイルで avg_frame_rate が下振れするので実測で補正する）
     VideoInfo.fps = getFrameRate(fmt_ctx, vd[0].stream_index);
@@ -159,6 +159,9 @@ bool nvgpudecode::open_tile_decoder(int i, int streamIndex, int gpu)
     if (dec.gpu != g_openglDeviceID) {
         devctx = remote_hw_ctx(dec.gpu);
         if (!devctx) {
+            // 戻す先の表示用 GPU が、タイル分割の 4:2:2・4:4:4 を扱えないことがある
+            if (chroma_ != CHROMA_420 && nvdecEngines(g_openglDeviceID, st->codecpar->codec_id, log2cw_, log2ch_, VideoInfo.bitdepth) <= 0)
+                return fail_open(QStringLiteral("GPU %1 を使えません（%2 のデコードに必要です）").arg(dec.gpu).arg(chromaName(chroma_)));
             qWarning() << "[nvgpudecode] GPU" << dec.gpu << "で開けないので表示用 GPU でデコードします tile" << i;
             dec.gpu = g_openglDeviceID;
             devctx = hw_device_ctx;
@@ -497,19 +500,42 @@ void nvgpudecode::emit_decode_breakdown(double totalMs)
     emit decode_breakdown(parts);
 }
 
+namespace {
+AVPixelFormat swFormat(const AVFrame* f)
+{
+    return f->hw_frames_ctx ? reinterpret_cast<const AVHWFramesContext*>(f->hw_frames_ctx->data)->sw_format : AV_PIX_FMT_NONE;
+}
+}
+
+void nvgpudecode::fail_format_changed(const AVFrame* f)
+{
+    const char* name = av_get_pix_fmt_name(swFormat(f));
+    fail_decode(QStringLiteral("途中で映像の形式が変わりました（%1 %2x%3）").arg(QString::fromUtf8(name ? name : "?")).arg(f->width).arg(f->height));
+}
+
+// 変換と転送は、開いたときの形式と大きさで面を読む。途中で変わると面の外を読む（GPU の不正アクセスになる）ので、その前に止める
+bool nvgpudecode::tile_format_ok(const AVFrame* f)
+{
+    const AVPixelFormat sw = swFormat(f);
+    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(sw);
+    if (d && chromaFromLog2(d->log2_chroma_w, d->log2_chroma_h) == chroma_ && av_pix_fmt_count_planes(sw) == chromaPlanes(chroma_)
+        && d->comp[0].step == (VideoInfo.bitdepth > 8 ? 2 : 1) && f->width >= VideoInfo.width && f->height >= VideoInfo.height) return true;
+    fail_format_changed(f);
+    return false;
+}
+
 // 4:2:0 の 10bit までに入らない形式（planeMode_）: NVDEC が出した面を、読み方を付けてそのまま渡す（変換は CPU デコードと同じカーネル）
 bool nvgpudecode::set_frame_planes(const AVFrame* f)
 {
-    const int sw = f->hw_frames_ctx ? int(reinterpret_cast<const AVHWFramesContext*>(f->hw_frames_ctx->data)->sw_format) : int(AV_PIX_FMT_NONE);
+    const int sw = swFormat(f);
     if (sw != planeFmt_ || f->width != VideoInfo.width || f->height != VideoInfo.height) {
-        const char* name = av_get_pix_fmt_name(AVPixelFormat(sw));
         if (f->width != VideoInfo.width || f->height != VideoInfo.height
             || !layout_from_nvdec(sw, VideoInfo.bitdepth, f->width, f->height, planeLayout_)) {
-            fail_decode(QStringLiteral("途中で映像の形式が変わりました（%1 %2x%3）").arg(QString::fromUtf8(name ? name : "?")).arg(f->width).arg(f->height));
+            fail_format_changed(f);
             return false;
         }
         planeFmt_ = sw;
-        qDebug().noquote() << "[nvgpudecode] 出力の面:" << name << "素材" << VideoInfo.bitdepth << "bit";
+        qDebug().noquote() << "[nvgpudecode] 出力の面:" << av_get_pix_fmt_name(AVPixelFormat(sw)) << "素材" << VideoInfo.bitdepth << "bit";
     }
     Frame.src_mode     = SRC_CPU_PLANES;
     Frame.plane_layout = planeLayout_;
@@ -605,9 +631,7 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     if (!planeMode_) {
         Frame.src_mode   = SRC_NV12_TILE;
         Frame.chroma     = chroma_;
-        // ★ d_y/d_uv は MAX_TILES 本しかないので、本数もそこで頭打ちにする。
-        //   ポインタを詰めるループだけ clamp されていて、本数が抜けていた。
-        Frame.tile_count = std::min((int)vd.size(), (int)VideoFrame::MAX_TILES);
+        Frame.tile_count = (int)vd.size();   // MAX_TILES 以下（開くときに tileCountSupported で確かめた）
         Frame.tile_w     = VideoInfo.width;
         Frame.tile_h     = VideoInfo.height;
     }
@@ -616,8 +640,10 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
     std::vector<int> remoteTiles;   // このコマで別の GPU から送るタイル（transfer_remote）
     for (uint8_t& p : Frame.tile_packed) p = 0;   // 詰めたタイルは transfer_compressed が付け直す
     Frame.packed_delta = 0;
-    for (int i = 0; !planeMode_ && i < (int)vd.size() && i < VideoFrame::MAX_TILES; i++) {
+    for (int i = 0; !planeMode_ && i < (int)vd.size(); i++) {
         AVFrame* f = vd[i].hw_frames[ringNo];
+        if (!tile_format_ok(f)) return;
+        const int planes = chromaPlanes(chroma_);
         if (vd[i].gpu >= 0 && vd[i].gpu != g_openglDeviceID) {
             // 別の GPU でデコードしたタイル: 表示用 GPU のリングへ送ってから、そちらを渡す
             if (!alloc_remote_tile(i, f)) {
@@ -625,29 +651,25 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
                 fail_decode(QStringLiteral("GPU %1 のタイルの転送先を確保できません（VRAM かメインメモリの不足）").arg(vd[i].gpu));
                 return;
             }
-            // 詰めたまま渡すときは r_y が無い（transfer_compressed が展開先に向け直す）
-            Frame.d_y[i]      = vd[i].r_y.empty()  ? nullptr : vd[i].r_y[ringNo];
-            Frame.y_pitch[i]  = vd[i].r_ypitch;
-            Frame.d_uv[i]     = vd[i].r_uv.empty() ? nullptr : vd[i].r_uv[ringNo];
-            Frame.uv_pitch[i] = vd[i].r_uvpitch;
-            Frame.d_v[i]      = vd[i].r_v.empty()  ? nullptr : vd[i].r_v[ringNo];
-            Frame.v_pitch[i]  = vd[i].r_vpitch;
+            // 詰めたまま渡すときは ring が無い（transfer_compressed が展開先に向け直す）
+            for (int k = 0; k < planes; k++) {
+                Frame.tile_data [i][k] = vd[i].ring[k].empty() ? nullptr : vd[i].ring[k][ringNo];
+                Frame.tile_pitch[i][k] = vd[i].ringPitch[k];
+            }
             remoteTiles.push_back(i);
             continue;
         }
-        Frame.d_y[i]      = f->data[0];
-        Frame.y_pitch[i]  = (size_t)f->linesize[0];
-        Frame.d_uv[i]     = f->data[1];
-        Frame.uv_pitch[i] = (size_t)f->linesize[1];
-        Frame.d_v[i]      = chroma_ == CHROMA_444 ? f->data[2] : nullptr;
-        Frame.v_pitch[i]  = chroma_ == CHROMA_444 ? (size_t)f->linesize[2] : 0;
+        for (int k = 0; k < planes; k++) {
+            Frame.tile_data [i][k] = f->data[k];
+            Frame.tile_pitch[i][k] = size_t(f->linesize[k]);
+        }
     }
 
     // ==============================================================
     // ★ NVDEC の出力コピー完了を記録する
     //
     //   cuviddec.c の cuvid_output_frame は cuMemcpy2DAsync を積むだけで
-    //   cuStreamSynchronize を呼ばずに戻る。したがって Frame.d_y が指す
+    //   cuStreamSynchronize を呼ばずに戻る。したがって Frame.tile_data が指す
     //   NV12 面はこの時点でまだ転送中。GUI 側に GPU 側で待たせる。
     //   ★ dec_stream は NULL（既定ストリーム）でも正常。判定は
     //     dec_sync_by_event で行うこと。

@@ -37,16 +37,15 @@ struct VideoDecorder {
     AVFrame* tmp_frame = nullptr;
 
     // マルチ GPU デコード（NVDEC 経路のみ。docs/DECODE_CORE.md 8）
-    //   gpu: デコードする GPU（-1 = 表示用 GPU）。別 GPU のタイルは表示用 GPU 上の r_y / r_uv（hw_frames と同じ段数）へ
+    //   gpu: デコードする GPU（-1 = 表示用 GPU）。別 GPU のタイルは表示用 GPU 上の ring（hw_frames と同じ段数）へ
     //   送ってから GUI に渡す（圧縮転送で詰めたまま渡すときは XferCodec の展開先を使うので空）。
-    //   h_y / h_uv は圧縮しない転送の中継（ページ固定、nvgpudecode::kStage 枠）
+    //   stage は圧縮しない転送の中継（ページ固定、nvgpudecode::kStage 枠）。[面] の順は VideoFrame::tile_data と同じ
     int gpu = -1;
-    //   r_v / h_v は 4:4:4 の V の面（ほかでは空。r_uv / h_uv が U の面になる）
-    std::vector<uint8_t*> r_y, r_uv, r_v;
-    size_t r_ypitch = 0, r_uvpitch = 0, r_vpitch = 0;
-    std::vector<uint8_t*> h_y, h_uv, h_v;
-    size_t h_rowBytes = 0;
-    int    h_rows = 0;
+    std::vector<uint8_t*> ring[3];
+    size_t ringPitch[3] = {};
+    std::vector<uint8_t*> stage[3];
+    size_t stageRowBytes = 0;   // 1 行のバイト数（色差の面も同じ。幅は偶数）
+    int    stageRows = 0;       // Y の行数
 };
 
 class decode_thread : public QObject {
