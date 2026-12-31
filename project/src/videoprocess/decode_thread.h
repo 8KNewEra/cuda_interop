@@ -41,9 +41,10 @@ struct VideoDecorder {
     //   送ってから GUI に渡す（圧縮転送で詰めたまま渡すときは XferCodec の展開先を使うので空）。
     //   h_y / h_uv は圧縮しない転送の中継（ページ固定、nvgpudecode::kStage 枠）
     int gpu = -1;
-    std::vector<uint8_t*> r_y, r_uv;
-    size_t r_ypitch = 0, r_uvpitch = 0;
-    std::vector<uint8_t*> h_y, h_uv;
+    //   r_v / h_v は 4:4:4 の V の面（ほかでは空。r_uv / h_uv が U の面になる）
+    std::vector<uint8_t*> r_y, r_uv, r_v;
+    size_t r_ypitch = 0, r_uvpitch = 0, r_vpitch = 0;
+    std::vector<uint8_t*> h_y, h_uv, h_v;
     size_t h_rowBytes = 0;
     int    h_rows = 0;
 };

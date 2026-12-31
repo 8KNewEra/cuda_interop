@@ -104,14 +104,15 @@ bool EncodeController::sessionLimitedGpu(const GPUInfo& g)
         || g.deviceName.contains(QLatin1String("TITAN"), Qt::CaseInsensitive);
 }
 
-// エンコードに使う GPU（重み 1 以上。表示用 GPU は必ず 1 以上）が全部 GeForce か。
+// エンコードに使う GPU（重み 1 以上。表示用 GPU は、使えない色差のときのほかは必ず 1 以上）が全部 GeForce か。
 //   そのときはタイル（= NVENC のセッション）を 8 本までしか出さない。プロ向けの GPU が混ざっていれば 16 本まで出し、
 //   GeForce に割り当てた本数は開始の前に確かめる（start）
 bool EncodeController::allEncodeGpusSessionLimited() const
 {
     bool any = false;
     for (const auto& g : g_GPUInfo) {
-        if (g.tile_weight <= 0) continue;
+        // 今の設定で使えない GPU は数えない（重みは退避してあることがある: applyGpuRestriction）
+        if (!gpuBlock(g).isEmpty() || (g.backup_tile_weight >= 0 ? g.backup_tile_weight : g.tile_weight) <= 0) continue;
         if (!sessionLimitedGpu(g)) return false;
         any = true;
     }
@@ -281,14 +282,16 @@ QVariantList EncodeController::depthOptions() const
     return l;
 }
 
-// 色差。使えるものだけ並べる
+// 色差。使えるものだけ並べる（対応する GPU が 1 枚でもあれば使える）
 QVariantList EncodeController::chromaOptions() const
 {
     QVariantList l{ opt("4:2:0（標準）", 420) };
-    const GPUInfo* g = findGpu(g_openglDeviceID);
-    if (!g || !es().codec.contains("hevc")) return l;
-    if (encodeChromaOk(*g, CHROMA_422, out10())) l << opt("4:2:2", 422);
-    if (encodeChromaOk(*g, CHROMA_444, out10())) l << opt("4:4:4（間引きなし）", 444);
+    if (!es().codec.contains("hevc")) return l;
+    auto any = [&](ChromaFmt c) {
+        return std::any_of(g_GPUInfo.begin(), g_GPUInfo.end(), [&](const GPUInfo& g) { return encodeChromaOk(g, c, out10()); });
+    };
+    if (any(CHROMA_422)) l << opt("4:2:2", 422);
+    if (any(CHROMA_444)) l << opt("4:4:4（間引きなし）", 444);
     return l;
 }
 
@@ -296,7 +299,7 @@ QString EncodeController::chromaNote() const
 {
     const ChromaFmt want = es().chroma, use = chroma();
     if (want != use)
-        return es().codec.contains("hevc") ? QString("この GPU では %1 を使えないため、4:2:0 で書き出します").arg(chromaName(want))
+        return es().codec.contains("hevc") ? QString("%1 に対応する GPU が無いため、4:2:0 で書き出します").arg(chromaName(want))
                                            : QString("%1 は HEVC のときだけ使えます（4:2:0 で書き出します）").arg(chromaName(want));
     if (use == CHROMA_420) return {};
     if (use == CHROMA_422) return es().encode_tile > 1 ? "タイル分割の 4:2:2 の再生には、RTX 50 世代以降の GPU が必要です" : "4:2:2 を GPU で再生するには、RTX 50 世代以降が必要です";
@@ -754,9 +757,9 @@ void EncodeController::setSourceVr(const VrSource& vr, const QSize& size)
 // ==============================================================
 QString EncodeController::gpuBlock(const GPUInfo& g) const
 {
-    if (g.openglEnable) return {};   // 表示用は必ず使う（使えない設定は選べない）
+    if (!encodeChromaOk(g, chroma(), out10())) return QString("%1 非対応").arg(chromaName(chroma()));   // 表示用の GPU も外す
+    if (g.openglEnable) return {};   // そのほかの理由では、表示用は必ず使う（使えない設定は選べない）
     if (es().codec == "av1_nvenc" && primaryAv1() && !av1Capable(g)) return "AV1 非対応";
-    if (chroma() != CHROMA_420) return QString("%1 は表示用の GPU だけ").arg(chromaName(chroma()));   // 別の GPU への転送は 4:2:0 だけ（docs/PLAN_CHROMA.md 段階 2）
     return {};
 }
 
@@ -783,6 +786,9 @@ void EncodeController::updateTileAllocation()
     for (int i = 0; i < (int)g_GPUInfo.size(); i++) if (!g_GPUInfo[i].openglEnable) order.push_back(i);
 
     const int totalTiles = std::max(1, es().encode_tile);
+    // 使える GPU の重みが全部 0（表示用の GPU が色差に対応しないとき）: 使える先頭の GPU に任せる
+    if (std::none_of(order.begin(), order.end(), [](int i) { return g_GPUInfo[i].tile_weight > 0; }))
+        for (int i : order) if (gpuBlock(g_GPUInfo[i]).isEmpty()) { g_GPUInfo[i].tile_weight = 1; break; }
     int totalWeight = 0;
     for (int i : order) if (g_GPUInfo[i].tile_weight > 0) totalWeight += g_GPUInfo[i].tile_weight;
     if (totalWeight <= 0) totalWeight = 1;

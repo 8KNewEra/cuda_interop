@@ -210,8 +210,9 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
         //  別 GPU のタイルは primary_ctx=1 で開く（Runtime API と同じコンテキストにして、
         //  こちらのストリームから AVFrame へ書けるようにする。transfer_remote の条件）
         const int dev = encodeSettings.tile_gpu_map[i];
-        if (chroma != CHROMA_420 && dev != g_openglDeviceID)   // 別の GPU への転送はまだ 4:2:0 だけ（設定画面が割り振らない）
-            throw_text(QStringLiteral("%1 は表示用の GPU だけで書き出せます").arg(chromaName(chroma)));
+        for (const GPUInfo& g : g_GPUInfo)   // 設定画面（EncodeController::gpuBlock）が割り振らないので、普通は来ない
+            if (g.deviceID == dev && !encodeChromaOk(g, chroma, out10))
+                throw_text(QStringLiteral("GPU %1 は %2 を書き出せません").arg(dev).arg(chromaName(chroma)));
         const QString gpuId = QString::number(dev);
         ve[i]->dev = dev;
         bool primaryCtx = false;
@@ -265,6 +266,8 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
             for (FrameSlot& fs : ve[i]->hw_frames) {
                 cuda_check(cudaMallocPitch(&fs.d_y,  &fs.y_pitch,  ts.yBytes,  ts.h),     "転送の中継の確保");
                 cuda_check(cudaMallocPitch(&fs.d_uv, &fs.uv_pitch, ts.uvBytes, ts.uvRows), "転送の中継の確保");
+                if (chroma == CHROMA_444)
+                    cuda_check(cudaMallocPitch(&fs.d_v, &fs.v_pitch, ts.uvBytes, ts.uvRows), "転送の中継の確保");
             }
         }
 
@@ -450,9 +453,14 @@ void save_encode::release_all(bool finalize)
                     cudaFree(ve[i]->hw_frames[j].d_uv);
                     ve[i]->hw_frames[j].d_uv = nullptr;
                 }
+                if (ve[i]->hw_frames[j].d_v) {
+                    cudaFree(ve[i]->hw_frames[j].d_v);
+                    ve[i]->hw_frames[j].d_v = nullptr;
+                }
             } else {
                 ve[i]->hw_frames[j].d_y  = nullptr;
                 ve[i]->hw_frames[j].d_uv = nullptr;
+                ve[i]->hw_frames[j].d_v  = nullptr;
             }
 
             //ハードウェアフレームを解放
@@ -1039,6 +1047,10 @@ NV12Tiles save_encode::encodeRowsTiles(int slot)
             t.yp [i] = e.codec->planeRowBytes(0);
             t.uv [i] = tight + e.codec->planeOffset(1);
             t.uvp[i] = e.codec->planeRowBytes(1);
+            if (e.codec->planesPerTile() == 3) {   // 4:4:4
+                t.v [i] = tight + e.codec->planeOffset(2);
+                t.vp[i] = e.codec->planeRowBytes(2);
+            }
             t.packed[i] = 1;
             t.delta = e.codec->delta() ? 1 : 0;   // 全タイル同じ設定（xfer_delta）
         } else {

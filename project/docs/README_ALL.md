@@ -14,7 +14,7 @@
    | 画像処理・表示ツール・拡大・回転・画像保存 | `IMG_PROCESS_CORE.md` | `src/qmlui/engine/`、`src/imageprocess/`、`cuda_kernels/proc_filters.*`・`display_view.*` |
    | 動画の書き出し | `ENCODE_CORE.md` | `src/videoprocess/encode/`、`src/qmlui/settings/encodecontroller.*` |
    | 画面・操作・設定 | `QML_UI_CORE.md` | `qml/`、`src/qmlui/player/` |
-   | 4:2:2 / 4:4:4 の書き出しとタイル再生（表示用 GPU 1 枚ぶんまで。複数 GPU は未着手） | `PLAN_CHROMA.md` | `src/videoprocess/encode/`、`cuda_kernels/encode_rows.cuh` |
+   | 4:2:2 / 4:4:4 の書き出しとタイル再生（複数 GPU は実機で未確認） | `PLAN_CHROMA.md` | `src/videoprocess/encode/`、`cuda_kernels/encode_rows.cuh` |
    | HDR の動画（読み方・制限・今後）、HDR モニターへの出力 | `PLAN_HDR.md`、出力と検証は `RENDER_CORE.md` 1.5 | `cuda_kernels/hdr_color.h`、`src/qmlui/present/` |
    | 32K の計画と計測 | `PLAN_32K.md` | – |
 
@@ -269,7 +269,7 @@ Log は、S-Log3 を確かめた後に V-Log・C-Log3・Apple Log を足す。�
 | EXR の露出調整、深度の黒と白を手で決める | 1.0 を超える所・深度を細かく見たい | 小 |
 | 連番に音声（WAV）を付ける、残り時間の表示、コマンドラインでの変換 | 連番 → タイル動画の変換を楽にする | 小〜中 |
 | HEIC（iPhone の写真） | そのまま開きたい | 中（1 枚が小さな HEVC に分かれているのを NVDEC で読んで並べる） |
-| 4:4:4 / 4:2:2 の書き出しとタイル分割の再生（**次に進める**） | 高画質のタイル素材 | 中。設計は `PLAN_CHROMA.md` |
+| 4:4:4 / 4:2:2 の書き出しとタイル分割の再生（**複数 GPU の実機確認が残り**） | 高画質のタイル素材 | 中。設計は `PLAN_CHROMA.md` |
 | 色のプロファイル（ICC）と広色域 | 広色域の写真・モニターで正確な色 | 中〜大 |
 | EXR の HDR 表示 | HDR の画像を見る | `PLAN_HDR.md` 7 |
 | カメラの RAW | 現像せずに見る | 大（LibRaw など） |

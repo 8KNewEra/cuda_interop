@@ -760,7 +760,8 @@ void PlayerController::openDecodeSettings()
     const bool gpuDecode = fileOpen() && dynamic_cast<nvgpudecode*>(decodestream) != nullptr;
     const int tiles = (gpuDecode && !VideoInfo.tile_gpu.empty()) ? int(VideoInfo.tile_gpu.size()) : 0;
     const bool seq = fileOpen() && openSeq_.valid();
-    decodeSettings_->open(tiles, tiles > 0 ? QString::fromStdString(VideoInfo.Codec) : QString(), seq, fileOpen());
+    decodeSettings_->open(tiles, tiles > 0 ? QString::fromStdString(VideoInfo.Codec) : QString(),
+                          tiles > 1 ? VideoInfo.tile_chroma : CHROMA_420, seq, fileOpen());
 }
 
 // デコード設定の反映: 今のファイルを開き直し、開き終わったら今のフレームへ戻す（init_decodethread_complete）

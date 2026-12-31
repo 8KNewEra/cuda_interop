@@ -187,9 +187,9 @@ sequenceDiagram
 | 4:4:4 | YUV444P / YUV444P16（U と V が別の面） | 同じ名前 ＋ `_444` | `rext` |
 
 - 判定は `encode_chroma()`（`encode_chroma.h`。設定画面と `save_encode` で共用）。希望（`EncodeSettings::chroma`）が使えなければ 4:2:0 で書き、設定画面にそう出す。
-  4:2:0 以外は HEVC で、表示用の GPU の世代（4:4:4 は 7.5 以上、4:2:2 は 12.0 以上）と、FFmpeg の `hevc_nvenc` の対応形式の両方がそろうときだけ。
+  4:2:0 以外は HEVC で、GPU の世代（4:4:4 は 7.5 以上、4:2:2 は 12.0 以上）と、FFmpeg の `hevc_nvenc` の対応形式の両方がそろう GPU が 1 枚でもあるとき。
 - 面の大きさ・行数・VRAM の見積もりは `cuda_kernels/chroma_format.h` の式を使う。
-- 今は表示用の GPU だけで書き出す（別 GPU への転送は 4:2:0 だけ。`EncodeController::gpuBlock` がほかの GPU を外す）。
+- タイルは対応する GPU だけに割り振る（`EncodeController::gpuBlock`。表示用の GPU も、対応しなければ外す）。別 GPU への転送は圧縮なし・ありとも 3 形式に対応（6 章）。
 
 #### 4.1.1 HDR 素材の書き出し（2026-12-26）
 
@@ -300,7 +300,7 @@ HDR 素材（PQ / HLG / Log。`PLAN_HDR.md`）のときだけ、設定に「色�
 | 準備に失敗（primary_ctx で開けない等） | 別 | 中継 `d_y / d_uv` | デバイス間コピー（`transfer_peer`。遅い） | `st` |
 
 - タイルの割り振り: GPU ごとの重み（`GPUInfo::tile_weight`、0〜10）の比で按分（`updateTileAllocation`）。`tile_gpu_map` は
-  表示用 GPU のタイルが先頭。今の設定で使えない GPU（AV1 非対応、4:2:2 / 4:4:4 のときの表示用以外）は外す（`gpuBlock` / `applyGpuRestriction`）。デコードの重み（`decode_weight`）とは別。
+  表示用 GPU のタイルが先頭。今の設定で使えない GPU（AV1 非対応、選んだ色差に非対応）は外す（`gpuBlock` / `applyGpuRestriction`）。デコードの重み（`decode_weight`）とは別。
 
 ### 6.1 別 GPU への転送（save_encode::transfer_remote）
 

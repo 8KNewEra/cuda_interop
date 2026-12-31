@@ -7,7 +7,7 @@
 // ==============================================================
 // 別 GPU への転送（メインメモリ経由。VideoEncoder::remoteXfer。docs/ENCODE_CORE.md 6）
 //   圧縮なし（2 段コピー）
-//     表示用 GPU e.st : (変換完了 ev 待ち。呼び出し側) → (h2d_ev[s] 待ち) → D2H → h_y/h_uv[s] → d2h_ev[s]
+//     表示用 GPU e.st : (変換完了 ev 待ち。呼び出し側) → (h2d_ev[s] 待ち) → D2H → h_y/h_uv/h_v[s] → d2h_ev[s]
 //     別 GPU   e.rst  : (d2h_ev[s] 待ち) → H2D → AVFrame → h2d_ev[s]、fs.ready
 //   圧縮あり（XferCodec。デコードの圧縮転送と同じもので、向きが逆）
 //     表示用 GPU（codec の組のストリーム）: (ev 待ち) → 圧縮 → (h2d_ev[s] 待ち) → メインメモリの枠 s
@@ -37,7 +37,7 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
     const XferCodec::Algo algo = XferCodec::parse(encodeSettings.xfer_codec);
     if (ok && algo != XferCodec::None) {
         e.codec = std::make_unique<XferCodec>();
-        if (!e.codec->init(g_openglDeviceID, e.dev, algo, encodeSettings.xfer_delta, out10 ? 2 : 1,
+        if (!e.codec->init(g_openglDeviceID, e.dev, algo, encodeSettings.xfer_delta, out10 ? 2 : 1, chroma,
                            { ts.w }, { ts.h }, kXferStage)) {
             qWarning() << "[save_encode] GPU" << e.dev << "圧縮転送の準備に失敗したので圧縮なし";
             e.codec.reset();
@@ -49,9 +49,11 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
     if (ok && !e.codec) {
         e.h_y.assign(kXferStage, nullptr);
         e.h_uv.assign(kXferStage, nullptr);
+        if (chroma == CHROMA_444) e.h_v.assign(kXferStage, nullptr);
         for (int s = 0; s < kXferStage && ok; s++) {
             ok = cudaHostAlloc((void**)&e.h_y[s],  ts.yBytes  * ts.h,       cudaHostAllocPortable) == cudaSuccess
-              && cudaHostAlloc((void**)&e.h_uv[s], ts.uvBytes * ts.uvRows, cudaHostAllocPortable) == cudaSuccess;
+              && cudaHostAlloc((void**)&e.h_uv[s], ts.uvBytes * ts.uvRows, cudaHostAllocPortable) == cudaSuccess
+              && (e.h_v.empty() || cudaHostAlloc((void**)&e.h_v[s], ts.uvBytes * ts.uvRows, cudaHostAllocPortable) == cudaSuccess);
         }
     }
     if (!ok) {
@@ -62,7 +64,7 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
     }
     if (!e.codec)
         qDebug() << "[save_encode] GPU" << e.dev << "メインメモリ経由の 2 段コピー（"
-                 << kXferStage << "枠 ×" << (ts.yBytes * ts.h + ts.uvBytes * ts.uvRows) / (1024 * 1024) << "MB）";
+                 << kXferStage << "枠 ×" << (ts.yBytes * ts.h + ts.uvBytes * ts.uvRows * (chroma == CHROMA_444 ? 2 : 1)) / (1024 * 1024) << "MB）";
     return true;
 }
 
@@ -78,7 +80,8 @@ void save_encode::release_remote_xfer(VideoEncoder& e)
     for (auto& ev : e.d2h_ev) if (ev) { cudaEventDestroy(ev); ev = nullptr; }
     for (auto& p : e.h_y)  if (p) { cudaFreeHost(p); p = nullptr; }
     for (auto& p : e.h_uv) if (p) { cudaFreeHost(p); p = nullptr; }
-    e.h_y.clear(); e.h_uv.clear(); e.d2h_ev.clear(); e.h2d_ev.clear();
+    for (auto& p : e.h_v)  if (p) { cudaFreeHost(p); p = nullptr; }
+    e.h_y.clear(); e.h_uv.clear(); e.h_v.clear(); e.d2h_ev.clear(); e.h2d_ev.clear();
     e.remoteXfer = false;
 }
 
@@ -104,7 +107,8 @@ void save_encode::transfer_remote(VideoEncoder& e, FrameSlot& fs, int s)
         bool ok = ck(cudaSetDevice(e.dev), "GPU の選択")
                && ck(cudaStreamWaitEvent(e.rst, e.codec->compressedEvent(s), 0), "圧縮の完了待ち");
         const bool dec = ok && enc && e.codec->decompress(s, 0, e.rst,
-            { { out->data[0], size_t(out->linesize[0]), out->data[1], size_t(out->linesize[1]) } });
+            { { { out->data[0], out->data[1], out->data[2] },
+                { size_t(out->linesize[0]), size_t(out->linesize[1]), size_t(out->linesize[2]) } } });
         if (!dec) fail(QStringLiteral("GPU %1 への圧縮転送に失敗（フレーム %2）").arg(e.dev).arg(frame_index));
         if (e.codec->deviceError()) fail(QStringLiteral("GPU %1 への圧縮転送で GPU 上のエラー（nvCOMP）").arg(e.dev));
         // 終わりの印は失敗しても記録する（待つ側が止まらないように）
@@ -118,6 +122,8 @@ void save_encode::transfer_remote(VideoEncoder& e, FrameSlot& fs, int s)
     ck(cudaStreamWaitEvent(e.st, e.h2d_ev[s], 0), "転送の枠の空き待ち");
     ck(cudaMemcpy2DAsync(e.h_y[s],  ts.yBytes,  fs.d_y,  fs.y_pitch,  ts.yBytes,  ts.h,     cudaMemcpyDeviceToHost, e.st), "転送（GPU → メインメモリ）");
     ck(cudaMemcpy2DAsync(e.h_uv[s], ts.uvBytes, fs.d_uv, fs.uv_pitch, ts.uvBytes, ts.uvRows, cudaMemcpyDeviceToHost, e.st), "転送（GPU → メインメモリ）");
+    if (chroma == CHROMA_444)
+        ck(cudaMemcpy2DAsync(e.h_v[s], ts.uvBytes, fs.d_v, fs.v_pitch, ts.uvBytes, ts.uvRows, cudaMemcpyDeviceToHost, e.st), "転送（GPU → メインメモリ）");
     ck(cudaEventRecord(e.d2h_ev[s], e.st), "転送の完了の記録");
 
     // 別 GPU: H2D → AVFrame
@@ -125,6 +131,8 @@ void save_encode::transfer_remote(VideoEncoder& e, FrameSlot& fs, int s)
     ck(cudaStreamWaitEvent(e.rst, e.d2h_ev[s], 0), "転送の完了待ち");
     ck(cudaMemcpy2DAsync(out->data[0], out->linesize[0], e.h_y[s],  ts.yBytes,  ts.yBytes,  ts.h,     cudaMemcpyHostToDevice, e.rst), "転送（メインメモリ → GPU）");
     ck(cudaMemcpy2DAsync(out->data[1], out->linesize[1], e.h_uv[s], ts.uvBytes, ts.uvBytes, ts.uvRows, cudaMemcpyHostToDevice, e.rst), "転送（メインメモリ → GPU）");
+    if (chroma == CHROMA_444)
+        ck(cudaMemcpy2DAsync(out->data[2], out->linesize[2], e.h_v[s], ts.uvBytes, ts.uvBytes, ts.uvRows, cudaMemcpyHostToDevice, e.rst), "転送（メインメモリ → GPU）");
     ck(cudaEventRecord(e.h2d_ev[s], e.rst), "転送の完了の記録");
     ck(cudaEventRecord(fs.ready, e.rst), "フレームの完了の記録");
     ck(cudaSetDevice(g_openglDeviceID), "GPU の選択");
@@ -138,6 +146,8 @@ void save_encode::transfer_peer(VideoEncoder& e, FrameSlot& fs)
     AVFrame* out = fs.frame;
     ck(cudaMemcpy2DAsync(out->data[0], out->linesize[0], fs.d_y,  fs.y_pitch,  ts.yBytes,  ts.h,     cudaMemcpyDeviceToDevice, e.st), "転送（デバイス間）");
     ck(cudaMemcpy2DAsync(out->data[1], out->linesize[1], fs.d_uv, fs.uv_pitch, ts.uvBytes, ts.uvRows, cudaMemcpyDeviceToDevice, e.st), "転送（デバイス間）");
+    if (chroma == CHROMA_444)
+        ck(cudaMemcpy2DAsync(out->data[2], out->linesize[2], fs.d_v, fs.v_pitch, ts.uvBytes, ts.uvRows, cudaMemcpyDeviceToDevice, e.st), "転送（デバイス間）");
     ck(cudaEventRecord(fs.ready, e.st), "フレームの完了の記録");
 }
 

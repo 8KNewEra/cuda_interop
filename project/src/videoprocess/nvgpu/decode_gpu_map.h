@@ -20,17 +20,20 @@ inline int effectiveDecodeWeight(const GPUInfo& g)
     return g.deviceID == g_openglDeviceID ? 10 : 0;
 }
 
-// この GPU の NVDEC でデコードできるか（codec は avcodec_get_name の名前）
-inline bool gpuCanDecode(const GPUInfo& g, const char* codec)
+// この GPU の NVDEC でデコードできるか（codec は avcodec_get_name の名前、chroma はタイル分割の色差）
+//   開く前の確かめは NVDEC に聞く（probeSource → nvdecTryStream）。ここは割り振りと設定画面の見込み用に世代で決める
+inline bool gpuCanDecode(const GPUInfo& g, const char* codec, ChromaFmt chroma = CHROMA_420)
 {
+    if (chroma == CHROMA_422 && g.CC_major < 12) return false;   // 4:2:2 は RTX 50 世代（sm_120）以降。HEVC の 4:4:4 は対象 GPU すべて
     if (codec && std::strcmp(codec, "av1") == 0)
         return g.CC_major > 8 || (g.CC_major == 8 && g.CC_minor >= 6);   // AV1 の NVDEC は Ampere（GA10x）以降
     return true;   // H.264 / HEVC は対象 GPU（sm_75 以降）すべて
 }
 
 // gpus: 重みを読む GPU の一覧（設定画面は編集中の値を渡す）。使える GPU が無い・1 タイルなら全部を表示用 GPU に。
-//   表示用 GPU がそのコーデックを扱えるなら、必ず 1 タイル以上を受け持たせる
-inline std::vector<int> assignDecodeTiles(int nTiles, const char* codec,
+//   表示用 GPU がその形式を扱えるなら、必ず 1 タイル以上を受け持たせる。扱えず、ほかの GPU の重みが全部 0 なら、
+//   扱える GPU に均等に割り振る
+inline std::vector<int> assignDecodeTiles(int nTiles, const char* codec, ChromaFmt chroma = CHROMA_420,
                                           const std::vector<GPUInfo>& gpus = g_GPUInfo)
 {
     struct Cand { int id; int w; bool primary; };
@@ -38,10 +41,13 @@ inline std::vector<int> assignDecodeTiles(int nTiles, const char* codec,
     int sum = 0;
     for (const GPUInfo& g : gpus) {
         const int w = effectiveDecodeWeight(g);
-        if (w <= 0 || !gpuCanDecode(g, codec)) continue;
+        if (w <= 0 || !gpuCanDecode(g, codec, chroma)) continue;
         c.push_back({ g.deviceID, w, g.deviceID == g_openglDeviceID });
         sum += w;
     }
+    if (c.empty())
+        for (const GPUInfo& g : gpus)
+            if (gpuCanDecode(g, codec, chroma)) { c.push_back({ g.deviceID, 1, g.deviceID == g_openglDeviceID }); ++sum; }
     std::vector<int> out;
     if (nTiles <= 0) return out;
     // タイル分割していない動画（1 本）は表示用 GPU に固定（別 GPU に回しても分担にならず、転送が増えるだけ）

@@ -34,6 +34,6 @@ ChromaFmt encode_chroma(const EncodeSettings& s, bool tenBit)
 {
     if (s.chroma == CHROMA_420 || !s.codec.contains("hevc")) return CHROMA_420;
     for (const GPUInfo& g : g_GPUInfo)
-        if (g.deviceID == g_openglDeviceID) return encodeChromaOk(g, s.chroma, tenBit) ? s.chroma : CHROMA_420;
+        if (encodeChromaOk(g, s.chroma, tenBit)) return s.chroma;
     return CHROMA_420;
 }

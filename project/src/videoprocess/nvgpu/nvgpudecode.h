@@ -56,7 +56,7 @@ protected:
     //        新しい Frame は作らず前回の Frame を再送する
     void publish_decode_frame(const std::vector<bool>* got = nullptr);
 
-    // タイル分割の色差（全タイル共通）。4:2:0 のほかは表示用 GPU だけでデコードする（別 GPU からの転送は 4:2:0 だけ）
+    // タイル分割の色差（全タイル共通）。4:2:0 のほかは対応する GPU だけでデコードする（decode_gpu_map.h）
     ChromaFmt   chroma_ = CHROMA_420;
     // 4:2:0 の 10bit までに入らない形式（4:2:2・4:4:4・12bit）で、映像 1 本のもの。面を SRC_CPU_PLANES として渡す
     bool        planeMode_ = false;

@@ -85,7 +85,7 @@ struct VideoEncoder {
     bool         remoteXfer = false;
     cudaStream_t rst = nullptr;                 // 別 GPU 側（H2D / 展開）
     std::unique_ptr<XferCodec> codec;           // 圧縮ありのとき（設定 xfer_codec / xfer_delta）
-    std::vector<uint8_t*>    h_y, h_uv;         // 圧縮なしの中継（ページ固定・Portable、kXferStage 枠）
+    std::vector<uint8_t*>    h_y, h_uv, h_v;    // 圧縮なしの中継（ページ固定・Portable、kXferStage 枠。h_v は 4:4:4 だけ）
     std::vector<cudaEvent_t> d2h_ev;            // 表示用 GPU: 枠 s へ書き終えた（圧縮なし）
     std::vector<cudaEvent_t> h2d_ev;            // 別 GPU: 枠 s を読み終えた（枠を再利用してよい）
 

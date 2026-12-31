@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "cuda_kernels/chroma_format.h"
+
 extern "C" {
 #include <libavutil/frame.h>
 }
@@ -33,7 +35,8 @@ public:
     static Algo parse(const QString& s);   // "cascaded" / "bitcomp" / "ans"、それ以外は None
 
     // 転送先（dst 上の 1 タイル。詰めたまま渡すときは使わない）
-    struct Dst { uint8_t* y; size_t yPitch; uint8_t* uv; size_t uvPitch; };
+    //   面の順は Y, UV（4:2:0・4:2:2）か Y, U, V（4:4:4）。AVFrame の data / linesize と同じ
+    struct Dst { uint8_t* p[3]; size_t pitch[3]; };
 
     // 1 フレーム分の計測（性能 HUD）。ms は GPU 上の経過時間
     struct Stats {
@@ -46,9 +49,9 @@ public:
 
     ~XferCodec() { release(); }
 
-    // tileW / tileH: 受け持つタイルの大きさ（タイル順）、bps: 1 = NV12、2 = P010、nStage: メインメモリの枠数
+    // tileW / tileH: 受け持つタイルの大きさ（タイル順）、bps: 1 = 8bit、2 = 10bit、chroma: 色差の形式、nStage: メインメモリの枠数
     //   ringSize > 0 なら詰めたまま渡す（差分は GUI の変換カーネルが戻す）。取り込み先をリングの段数ぶん持つ（展開先は 1 面）
-    bool init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
+    bool init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps, ChromaFmt chroma,
               const std::vector<int>& tileW, const std::vector<int>& tileH, int nStage, int ringSize = 0);
     void release();
 
@@ -56,7 +59,7 @@ public:
     //   stageFree: 枠 s を前回読み終えたイベント（無ければ nullptr）
 
     // デコード用（nvgpudecode::transfer_compressed。別 GPU → 表示用 GPU）
-    //   frames: cuvid の出力（data[0] = Y、data[1] = UV、タイル順）。xfer_fwd で前処理してから圧縮。
+    //   frames: cuvid の出力（タイル順。面は AVFrame の data の順）。xfer_fwd で前処理してから圧縮。
     //   既定ストリーム（cuvid の出力コピー）の後から始め、既定ストリームにも組の前回の完了を待たせる
     //   （以降の出力コピーが読み中の面を上書きしないため）
     bool compress(int s, const std::vector<const AVFrame*>& frames, cudaEvent_t stageFree);
@@ -67,6 +70,8 @@ public:
     //     inputReady: 変換カーネルの完了イベント（src 上）。この後から始める
     uint8_t* nextTight(cudaEvent_t* reuseDone) const;
     bool compressPacked(int s, cudaEvent_t inputReady, cudaEvent_t stageFree);
+    // 面の番号は タイル t × planesPerTile() ＋ k（k: 0 = Y、1 = UV か U、2 = V）
+    int    planesPerTile() const { return perTile_; }
     size_t planeOffset(int plane) const { return planes_[plane].off; }
     bool   delta() const { return delta_; }
     cudaEvent_t compressedEvent(int s) const { return encEnd_[s]; }
@@ -84,7 +89,7 @@ public:
     bool fetch(int s, int ring, cudaStream_t st);
     bool expand(int ring, cudaStream_t st);
     bool     packed() const { return ringSize_ > 0; }
-    uint8_t* packedPlane(int plane) const { return dTight_ + planes_[plane].off; }   // plane: タイル t の Y = 2t、UV = 2t+1
+    uint8_t* packedPlane(int plane) const { return dTight_ + planes_[plane].off; }
     size_t   planeRowBytes(int plane) const { return size_t(planes_[plane].elems) * size_t(bps_); }
 
     // 枠 s の前回の計測（終わっていれば true。待たない）
@@ -99,14 +104,14 @@ private:
     static QString name(Algo a);
     bool fetchImpl(int s, int o, cudaStream_t st);
     bool expandImpl(int o, cudaStream_t st);
-    struct Src { const uint8_t* y; size_t yPitch; const uint8_t* uv; size_t uvPitch; };   // 前処理の入力（デコード: cuvid の面）
-    bool compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inputReady, cudaEvent_t stageFree);
-    struct Plane { size_t off; int elems; int rows; int lag; };   // 詰めた並びの 1 面（lag: 差分の相手。Y = 1、UV = 2）
+    bool compressImpl(int s, const std::vector<const AVFrame*>* src, cudaEvent_t inputReady, cudaEvent_t stageFree);
+    struct Plane { size_t off; int elems; int rows; int lag; };   // 詰めた並びの 1 面（lag: 差分の相手。Y・U・V = 1、UV の交互 = 2）
     bool ready_ = false;
     int  src_ = -1, dst_ = -1, nStage_ = 0, bps_ = 1, ringSize_ = 0;
     Algo algo_ = None;
     bool delta_ = true;
-    std::vector<Plane> planes_;   // タイルごとに Y, UV の順
+    int  perTile_ = 2;            // 1 タイルの面の数（4:4:4 は 3）
+    std::vector<Plane> planes_;   // タイルごとに Y, UV（4:4:4 は Y, U, V）の順
     size_t total_ = 0;            // 詰めた並びの合計バイト
     size_t chunk_ = 64 * 1024;
     size_t maxComp_ = 0;          // 1 チャンクの圧縮後の最大（16 バイト境界に切り上げ）

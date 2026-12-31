@@ -453,6 +453,7 @@ struct DecodeInfo {
     double layer_lo = 0, layer_hi = 0;
     // タイルごとのデコード GPU（CUDA デバイス番号。nvgpudecode が開くときに決める。CPU デコードは空）
     std::vector<int> tile_gpu;
+    ChromaFmt tile_chroma = CHROMA_420;   // タイル分割の色差（デコード設定の割り振りの見込み用）
     // GPU 番号 → NVDEC の基数（このコーデックで使える数。取れない GPU は入れない）。性能 HUD の上限の目安用
     std::map<int, int> gpu_nvdecs;
 

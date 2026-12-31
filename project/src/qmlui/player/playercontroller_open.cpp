@@ -10,6 +10,7 @@
 #include "src/videoprocess/cpu/pixfmt_layout.h"
 #include "src/videoprocess/nvgpu/nvgpudecode.h"
 #include "src/videoprocess/nvgpu/nvdec_probe.h"
+#include "src/videoprocess/nvgpu/decode_gpu_map.h"
 #include "src/videoprocess/seq/image_files.h"
 #include "src/videoprocess/seq/seqdecode.h"
 #include "src/qmlui/engine/videoengine.h"
@@ -528,15 +529,23 @@ PlayerController::SourceProbe PlayerController::probeSource(const QString& filen
     const QString what = QString("%1 · %2 · %3x%4").arg(avcodec_get_name(par->codec_id))
                              .arg(d ? d->name : "?").arg(par->width).arg(par->height);
 
-    // タイル分割の 4:2:2 / 4:4:4（10bit まで）。表示用 GPU に聞いて、1 本目の最初のコマを試してから
+    // タイル分割の 4:2:2 / 4:4:4（10bit まで）。GPU に聞いて、1 本目の最初のコマを試してから
     const bool wideTiles = videoStreams > 1 && d && !(d->flags & AV_PIX_FMT_FLAG_RGB) && d->nb_components >= 3
                         && d->log2_chroma_h == 0 && d->log2_chroma_w <= 1 && d->comp[0].depth <= 10;
+    //   試す GPU: 表示用。扱えなければ、扱えるほかの GPU（タイルはその GPU だけに割り振る。decode_gpu_map.h）
+    int tryGpu = g_openglDeviceID;
+    if (wideTiles) {
+        auto can = [&](int gpu) { return nvdecEngines(gpu, par->codec_id, d->log2_chroma_w, d->log2_chroma_h, d->comp[0].depth) > 0; };
+        if (!can(tryGpu))
+            for (int id : assignDecodeTiles(videoStreams, avcodec_get_name(par->codec_id), d->log2_chroma_w == 1 ? CHROMA_422 : CHROMA_444))
+                if (id != g_openglDeviceID && can(id)) { tryGpu = id; break; }
+    }
 
     if (videoStreams > 1 && !sameFormat) {
         r.why = tr("タイルごとに形式の違う動画は開けません。");
     } else if (nvdecSize && yuv420upTo10) {
         r.route = DecodeRoute::Nvdec;
-    } else if ((videoStreams == 1 || wideTiles) && nvdecTryStream(fmt, videoIndex, g_openglDeviceID)) {
+    } else if ((videoStreams == 1 || wideTiles) && nvdecTryStream(fmt, videoIndex, tryGpu)) {
         r.route = DecodeRoute::Nvdec;
     } else if (wideTiles) {
         r.why = d->log2_chroma_w == 1 ? tr("タイル分割の 4:2:2 は、この PC の GPU では再生できません（RTX 50 世代などが必要です）。\n\n%1").arg(what)

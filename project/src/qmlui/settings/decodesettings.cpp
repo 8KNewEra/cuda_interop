@@ -48,10 +48,10 @@ bool DecodeSettings::multiGpu() const
     const char* codec = key.empty() ? nullptr : key.c_str();
     std::set<int> used;
     if (fileTiles_ > 0) {
-        for (int id : assignDecodeTiles(fileTiles_, codec, tmp)) used.insert(id);
+        for (int id : assignDecodeTiles(fileTiles_, codec, fileChroma_, tmp)) used.insert(id);
     } else {
         for (const GPUInfo& g : tmp)
-            if (effectiveDecodeWeight(g) > 0 && gpuCanDecode(g, codec)) used.insert(g.deviceID);
+            if (effectiveDecodeWeight(g) > 0 && gpuCanDecode(g, codec, fileChroma_)) used.insert(g.deviceID);
     }
     return used.size() > 1;
 }
@@ -69,7 +69,7 @@ QVariantList DecodeSettings::gpus() const
     const char* codec = key.empty() ? nullptr : key.c_str();
     std::map<int, int> tiles;
     if (fileTiles_ > 0)
-        for (int id : assignDecodeTiles(fileTiles_, codec, tmp)) tiles[id]++;
+        for (int id : assignDecodeTiles(fileTiles_, codec, fileChroma_, tmp)) tiles[id]++;
 
     std::vector<const GPUInfo*> order;   // 表示用 GPU を先頭に、残りは番号順
     for (const GPUInfo& g : tmp) order.push_back(&g);
@@ -87,7 +87,7 @@ QVariantList DecodeSettings::gpus() const
         m["sm"]        = QString("sm_%1%2").arg(g->CC_major).arg(g->CC_minor);
         m["weight"]    = effectiveDecodeWeight(*g);
         m["minWeight"] = minDecodeWeight(*g);
-        m["canDecode"] = gpuCanDecode(*g, codec);
+        m["canDecode"] = gpuCanDecode(*g, codec, fileChroma_);
         m["primary"]   = (g->deviceID == g_openglDeviceID);
         m["dec"]       = g->Decoder_Usage;
         m["tiles"]     = fileTiles_ > 0 ? tiles[g->deviceID] : -1;
@@ -195,12 +195,13 @@ bool DecodeSettings::dirty() const
     return false;
 }
 
-void DecodeSettings::open(int tiles, const QString& codec, bool seq, bool fileOpen)
+void DecodeSettings::open(int tiles, const QString& codec, ChromaFmt chroma, bool seq, bool fileOpen)
 {
     weights_.clear();
     for (const GPUInfo& g : g_GPUInfo) weights_[g.deviceID] = effectiveDecodeWeight(g);
     fileTiles_ = tiles;
     fileCodec_ = codec;
+    fileChroma_ = chroma;
     xferCodec_ = g_AppSettings.decode_xfer_codec;
     xferDelta_ = g_AppSettings.decode_xfer_delta;
     seqFps_    = g_AppSettings.seq_fps;

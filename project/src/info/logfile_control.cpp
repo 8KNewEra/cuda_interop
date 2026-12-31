@@ -372,7 +372,8 @@ void logfile_control::save_inifile(){
         settings.setValue("Max_Memory_Usage", g_GPUInfo[i].Max_Memory_Usage);
         settings.setValue("Memory_Usage", g_GPUInfo[i].Memory_Usage);
         settings.setValue("GPU_Usage", g_GPUInfo[i].GPU_Usage);
-        settings.setValue("tile_weight", g_GPUInfo[i].tile_weight);
+        // 今の設定で使えない GPU は重みを退避してある（EncodeController::applyGpuRestriction）。元の重みを書く
+        settings.setValue("tile_weight", g_GPUInfo[i].backup_tile_weight >= 0 ? g_GPUInfo[i].backup_tile_weight : g_GPUInfo[i].tile_weight);
         settings.setValue("decode_weight", g_GPUInfo[i].decode_weight);
 
         settings.endGroup();

@@ -15,7 +15,8 @@ AVPixelFormat encodePixFmt(ChromaFmt c, bool tenBit);
 //   4:2:2 は 12.0 以上（RTX 50 / RTX PRO Blackwell）。10.x の Blackwell（データセンター・Jetson）は数えない: Jetson Thor の NVENC は 4:2:2 に対応しない
 bool encodeChromaOk(const GPUInfo& g, ChromaFmt c, bool tenBit);
 
-// 実際に書き出す色差。希望（s.chroma）が使えなければ 4:2:0。4:2:0 のほかは HEVC で、表示用の GPU が対応しているときだけ
+// 実際に書き出す色差。希望（s.chroma）が使えなければ 4:2:0。4:2:0 のほかは HEVC で、対応する GPU が 1 枚でもあるときだけ
+//   （タイルは対応する GPU だけに割り振る。EncodeController::gpuBlock）
 ChromaFmt encode_chroma(const EncodeSettings& s, bool tenBit);
 
 #endif // ENCODE_CHROMA_H

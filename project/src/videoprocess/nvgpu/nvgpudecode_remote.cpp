@@ -83,17 +83,21 @@ bool nvgpudecode::alloc_remote_tile(int i, AVFrame* f)
     const bool needStage = xferAlgo_ == XferCodec::None && d.h_y.empty();
     if (!needRing && !needStage) return true;
     const int    bps    = VideoInfo.bitdepth > 8 ? 2 : 1;   // P010 は 2 バイト
-    const size_t wBytes = size_t(f->width) * bps;
+    const size_t wBytes = size_t(f->width) * bps;            // 色差の 1 行も同じ（幅は偶数。chroma_format.h）
     const int    h      = f->height;
+    const int    ch     = chromaRows(chroma_, h);
+    const bool   planar = chroma_ == CHROMA_444;             // Y・U・V の 3 面
 
     if (!CUDA_OK(cudaSetDevice(g_openglDeviceID))) return false;
     if (needRing) {
         // 転送先（表示用 GPU。hw_frames と同じ段数）
         d.r_y.assign(ringSize, nullptr);
         d.r_uv.assign(ringSize, nullptr);
+        if (planar) d.r_v.assign(ringSize, nullptr);
         for (int j = 0; j < ringSize; j++) {
             if (cudaMallocPitch((void**)&d.r_y[j],  &d.r_ypitch,  wBytes, h)     != cudaSuccess ||
-                cudaMallocPitch((void**)&d.r_uv[j], &d.r_uvpitch, wBytes, h / 2) != cudaSuccess) {
+                cudaMallocPitch((void**)&d.r_uv[j], &d.r_uvpitch, wBytes, ch)    != cudaSuccess ||
+                (planar && cudaMallocPitch((void**)&d.r_v[j], &d.r_vpitch, wBytes, ch) != cudaSuccess)) {
                 cudaGetLastError();
                 qWarning() << "[nvgpudecode] 転送先の確保に失敗 tile" << i;
                 return false;
@@ -104,9 +108,11 @@ bool nvgpudecode::alloc_remote_tile(int i, AVFrame* f)
         // 中継（ページ固定。Portable = どの GPU からも非同期コピーできる）
         d.h_y.assign(kStage, nullptr);
         d.h_uv.assign(kStage, nullptr);
+        if (planar) d.h_v.assign(kStage, nullptr);
         for (int s = 0; s < kStage; s++) {
             if (cudaHostAlloc((void**)&d.h_y[s],  wBytes * h,       cudaHostAllocPortable) != cudaSuccess ||
-                cudaHostAlloc((void**)&d.h_uv[s], wBytes * (h / 2), cudaHostAllocPortable) != cudaSuccess) {
+                cudaHostAlloc((void**)&d.h_uv[s], wBytes * ch,      cudaHostAllocPortable) != cudaSuccess ||
+                (planar && cudaHostAlloc((void**)&d.h_v[s], wBytes * ch, cudaHostAllocPortable) != cudaSuccess)) {
                 cudaGetLastError();
                 qWarning() << "[nvgpudecode] 中継バッファ（ページ固定メモリ）の確保に失敗 tile" << i;
                 return false;
@@ -115,7 +121,7 @@ bool nvgpudecode::alloc_remote_tile(int i, AVFrame* f)
         d.h_rowBytes = wBytes;
         d.h_rows     = h;
         qDebug().noquote() << QString("[nvgpudecode] tile%1: GPU%2 → メインメモリ → GPU%3 で転送（1 枚 %4 MB）")
-                                  .arg(i).arg(d.gpu).arg(g_openglDeviceID).arg(wBytes * h * 1.5 / 1e6, 0, 'f', 1);
+                                  .arg(i).arg(d.gpu).arg(g_openglDeviceID).arg(wBytes * h * chromaElemsPerPixel(chroma_) / 1e6, 0, 'f', 1);
     }
     return true;
 }
@@ -219,8 +225,11 @@ bool nvgpudecode::transfer_remote(const std::vector<int>& tiles)
               && cudaMemcpy2DAsync(d.h_y[s],  d.h_rowBytes, f->data[0], size_t(f->linesize[0]),
                                    d.h_rowBytes, d.h_rows,     cudaMemcpyDeviceToHost, 0) == cudaSuccess
               && cudaMemcpy2DAsync(d.h_uv[s], d.h_rowBytes, f->data[1], size_t(f->linesize[1]),
-                                   d.h_rowBytes, d.h_rows / 2, cudaMemcpyDeviceToHost, 0) == cudaSuccess;
-            bytes += double(d.h_rowBytes) * d.h_rows * 1.5;
+                                   d.h_rowBytes, chromaRows(chroma_, d.h_rows), cudaMemcpyDeviceToHost, 0) == cudaSuccess
+              && (d.h_v.empty() ||
+                  cudaMemcpy2DAsync(d.h_v[s], d.h_rowBytes, f->data[2], size_t(f->linesize[2]),
+                                    d.h_rowBytes, chromaRows(chroma_, d.h_rows), cudaMemcpyDeviceToHost, 0) == cudaSuccess);
+            bytes += double(d.h_rowBytes) * d.h_rows * chromaElemsPerPixel(chroma_);
         }
         // 終わりの印は失敗しても記録する（待つ側が止まらないように）
         if (cudaEventRecord(r.end[s], 0) != cudaSuccess) ok = false;
@@ -242,7 +251,10 @@ bool nvgpudecode::transfer_remote(const std::vector<int>& tiles)
           && cudaMemcpy2DAsync(d.r_y[ringNo],  d.r_ypitch,  d.h_y[s],  d.h_rowBytes,
                                d.h_rowBytes, d.h_rows,     cudaMemcpyHostToDevice, xfer_stream_) == cudaSuccess
           && cudaMemcpy2DAsync(d.r_uv[ringNo], d.r_uvpitch, d.h_uv[s], d.h_rowBytes,
-                               d.h_rowBytes, d.h_rows / 2, cudaMemcpyHostToDevice, xfer_stream_) == cudaSuccess;
+                               d.h_rowBytes, chromaRows(chroma_, d.h_rows), cudaMemcpyHostToDevice, xfer_stream_) == cudaSuccess
+          && (d.h_v.empty() ||
+              cudaMemcpy2DAsync(d.r_v[ringNo], d.r_vpitch, d.h_v[s], d.h_rowBytes,
+                                d.h_rowBytes, chromaRows(chroma_, d.h_rows), cudaMemcpyHostToDevice, xfer_stream_) == cudaSuccess);
     }
     if (cudaEventRecord(h2d_ev_[s], xfer_stream_) != cudaSuccess) ok = false;
     h2d_used_[s] = true;
@@ -272,7 +284,7 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
             for (int i : idx) { w.push_back(vd[i].hw_frames[ringNo]->width); h.push_back(vd[i].hw_frames[ringNo]->height); }
             c = std::make_shared<XferCodec>();
             const bool pack = packed_eligible(vd[idx[0]].hw_frames[ringNo]);   // 詰めたまま GUI へ（差分は変換で戻す）
-            if (!c->init(g, g_openglDeviceID, xferAlgo_, xferDelta_, bps, w, h, kStage, pack ? ringSize : 0)) {
+            if (!c->init(g, g_openglDeviceID, xferAlgo_, xferDelta_, bps, chroma_, w, h, kStage, pack ? ringSize : 0)) {
                 qWarning() << "[nvgpudecode] 圧縮転送を使えないので、圧縮しない転送に戻します";
                 codecs_.clear();
                 CUDA_OK(cudaSetDevice(g_openglDeviceID));
@@ -316,7 +328,9 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
         XferCodec& c = *codecs_[g];
         if (!c.packed()) {
             std::vector<XferCodec::Dst> dst;
-            for (int i : idx) dst.push_back({ vd[i].r_y[ringNo], vd[i].r_ypitch, vd[i].r_uv[ringNo], vd[i].r_uvpitch });
+            for (int i : idx)
+                dst.push_back({ { vd[i].r_y[ringNo], vd[i].r_uv[ringNo], vd[i].r_v.empty() ? nullptr : vd[i].r_v[ringNo] },
+                                { vd[i].r_ypitch, vd[i].r_uvpitch, vd[i].r_vpitch } });
             ok = ok && c.decompress(s, ringNo, xfer_stream_, dst);
         } else {
             // 詰めたまま渡す: 取り込みだけ。解凍は engine が upload で変換の直前に行う（出すコマだけ・Present の直後だけ。
@@ -326,11 +340,15 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
             pending->codecs.push_back(codecs_[g]);
             // Frame のタイルを展開先（1 面。解凍は upload で変換の直前）に向ける
             for (size_t k = 0; k < idx.size(); k++) {
-                const int i = idx[k];
-                Frame.d_y[i]         = c.packedPlane(int(2 * k));
-                Frame.y_pitch[i]     = c.planeRowBytes(int(2 * k));
-                Frame.d_uv[i]        = c.packedPlane(int(2 * k + 1));
-                Frame.uv_pitch[i]    = c.planeRowBytes(int(2 * k + 1));
+                const int i = idx[k], p = int(k) * c.planesPerTile();
+                Frame.d_y[i]         = c.packedPlane(p);
+                Frame.y_pitch[i]     = c.planeRowBytes(p);
+                Frame.d_uv[i]        = c.packedPlane(p + 1);
+                Frame.uv_pitch[i]    = c.planeRowBytes(p + 1);
+                if (c.planesPerTile() == 3) {   // 4:4:4
+                    Frame.d_v[i]     = c.packedPlane(p + 2);
+                    Frame.v_pitch[i] = c.planeRowBytes(p + 2);
+                }
                 Frame.tile_packed[i] = 1;
             }
             Frame.packed_delta = xferDelta_ ? 1 : 0;
@@ -371,9 +389,11 @@ void nvgpudecode::release_remote()
     for (VideoDecorder& d : vd) {
         for (uint8_t* p : d.r_y)  if (p) cudaFree(p);
         for (uint8_t* p : d.r_uv) if (p) cudaFree(p);
+        for (uint8_t* p : d.r_v)  if (p) cudaFree(p);
         for (uint8_t* p : d.h_y)  if (p) cudaFreeHost(p);
         for (uint8_t* p : d.h_uv) if (p) cudaFreeHost(p);
-        d.r_y.clear(); d.r_uv.clear(); d.h_y.clear(); d.h_uv.clear();
+        for (uint8_t* p : d.h_v)  if (p) cudaFreeHost(p);
+        d.r_y.clear(); d.r_uv.clear(); d.r_v.clear(); d.h_y.clear(); d.h_uv.clear(); d.h_v.clear();
     }
     // デコーダ（codec_ctx）も参照を持っているので、ここで外しても先には壊れない
     for (auto& [g, ctx] : remote_ctx_) if (ctx) av_buffer_unref(&ctx);

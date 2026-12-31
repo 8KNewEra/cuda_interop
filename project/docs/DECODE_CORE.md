@@ -127,7 +127,7 @@ classDiagram
 | HEIC / AVIF のうち、小さな画像に分けて持つもの（`AV_STREAM_GROUP_PARAMS_TILE_GRID`） | 開かない（タイル分割の動画と見分けて、理由を出す） |
 | 4:2:0 で、H.264（8bit・4096×4096 以下）/ HEVC・AV1・VP9（10bit まで・8192×8192 以下） | `nvgpudecode` |
 | 映像 1 本の H.264 / HEVC で上に入らないもの（4:4:4・4:2:2・12bit・H.264 の 10bit と 4096 超）のうち、`nvdecTryStream` が通ったもの | `nvgpudecode`（通らなければ下へ） |
-| タイル分割（映像 2 本以上）の 4:2:2・4:4:4（10bit まで）で、`nvdecTryStream`（1 本目）が通ったもの | `nvgpudecode`（全タイルを表示用 GPU で。`chroma_`。`PLAN_CHROMA.md`） |
+| タイル分割（映像 2 本以上）の 4:2:2・4:4:4（10bit まで）で、`nvdecTryStream`（1 本目）が通ったもの | `nvgpudecode`（対応する GPU だけに割り振る。8.3。`chroma_`。`PLAN_CHROMA.md`） |
 | それ以外で映像が 2 本以上、色差・ビット深度・コーデックの違う映像が混ざったもの | 開かない（NVDEC で扱える形式だけ。理由と映像の形式を出す） |
 | それ以外で CPU デコードの経路が読める画素形式（`pixfmt_readable`。4.1） | `cpudecode`（コーデックは FFmpeg にデコーダがあれば何でも） |
 | その他 | 開かない（「未対応の画素形式です」と映像の形式を出す） |
@@ -852,7 +852,9 @@ RTX 4080 SUPER・Core Ultra 9 285K（P 8 ＋ E 16）・RAM 128GB・NVMe。再生
 
 - 重み `GPUInfo::decode_weight`（ini の GPU グループ `decode_weight`）。未設定（-1）は表示用 GPU だけ 10、ほか 0 = 従来どおり 1 枚。
   表示用 GPU の重みは 1 以上（`minDecodeWeight`。ini に 0 が残っていても 1 として扱う）。
-- そのコーデックを NVDEC で扱えない GPU は外す（AV1 は sm_86 以降）。使える GPU が無ければ全部を表示用 GPU。
+- その形式を NVDEC で扱えない GPU は外す（AV1 は sm_86 以降、タイル分割の 4:2:2 は sm_120 以降。`gpuCanDecode`）。
+  表示用 GPU が扱えず、ほかの GPU の重みが全部 0 なら、扱える GPU に均等に割り振る。扱える GPU が無ければ全部を表示用 GPU。
+  開く前の確かめ（`probeSource`）は、表示用 GPU が扱えなければ、扱える別の GPU で 1 コマ試す。
 - タイル分割していない動画（1 本）は表示用 GPU に固定（別 GPU に回しても分担にならず転送が増えるだけ）。
   設定画面は、GPU が 1 基なら重みを変えられない（`DecodeSettings::weightsNote`）。1 タイルの動画を開いていても変えられ、
   次に開くタイル分割の動画から効く（以前は 1 タイルの動画を開いていると変えられなかった）。

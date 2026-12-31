@@ -1,6 +1,7 @@
 #include "src/videoprocess/nvgpu/nvdec_probe.h"
 #include "src/videoprocess/cpu/pixfmt_layout.h"
 #include "src/main/apicheck.h"
+#include "src/main/__global__.h"
 
 #include <QDebug>
 #include <QElapsedTimer>
@@ -176,9 +177,12 @@ bool nvdecTryStream(AVFormatContext* fmt, int stream, int gpu)
         qWarning().noquote() << QString("[nvdec] GPU%1 は %2 を扱えるが、FFmpeg で開けません（%3）").arg(gpu).arg(what, why);
         return false;
     };
+    struct Back {   // GUI スレッドはいつも表示用 GPU。別の GPU で試したら戻す（t の片付けの後）
+        ~Back() { CUDA_OK(cudaSetDevice(g_openglDeviceID)); }
+    } back;
     Trial t;
     if (!t.frame || !t.pkt) return no(QStringLiteral("メモリ不足"));
-    if (!CUDA_OK(cudaSetDevice(gpu))) return no(QStringLiteral("GPU を選べない"));   // GUI スレッドはいつも表示用 GPU（gpu も同じ）
+    if (!CUDA_OK(cudaSetDevice(gpu))) return no(QStringLiteral("GPU を選べない"));
     bool shared = false;
     if (const int r = nvdecCreateDevice(&t.device, gpu, shared); r < 0) return no(QString("デバイスを開けない: %1").arg(r));
     const AVCodec* dec = avcodec_find_decoder_by_name(nvdecDecoderName(par->codec_id));

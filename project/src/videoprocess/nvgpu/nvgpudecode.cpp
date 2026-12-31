@@ -85,9 +85,10 @@ bool nvgpudecode::initialized_ffmpeg()
     xferDelta_ = g_AppSettings.decode_xfer_delta;
     //   世代で違う形式（表示用 GPU で試してある: nvdecTryStream）は表示用 GPU で開く。planeMode_ は別 GPU からの転送も無い
     const bool probed = planeMode_ || (par->codec_id == AV_CODEC_ID_H264 && (depth > 8 || par->width > 4096 || par->height > 4096));
-    //   タイル分割の 4:2:2・4:4:4 も、別 GPU からの転送が無いので全部を表示用 GPU で（docs/PLAN_CHROMA.md 段階 2）
-    const std::vector<int> tileGpu = chroma_ != CHROMA_420 || (probed && streams.size() == 1) ? std::vector<int>(streams.size(), g_openglDeviceID)
-                                                : assignDecodeTiles(int(streams.size()), avcodec_get_name(par->codec_id));
+    //   タイル分割の 4:2:2・4:4:4 は、対応する GPU だけに割り振る（gpuCanDecode）
+    const std::vector<int> tileGpu = probed && streams.size() == 1 ? std::vector<int>(1, g_openglDeviceID)
+                                                : assignDecodeTiles(int(streams.size()), avcodec_get_name(par->codec_id), chroma_);
+    VideoInfo.tile_chroma = chroma_;
     VideoInfo.tile_gpu.clear();
     for (int i = 0; i < int(streams.size()); i++)
         if (!open_tile_decoder(i, streams[i], i < int(tileGpu.size()) ? tileGpu[i] : g_openglDeviceID)) return false;
@@ -629,6 +630,8 @@ void nvgpudecode::publish_decode_frame(const std::vector<bool>* got){
             Frame.y_pitch[i]  = vd[i].r_ypitch;
             Frame.d_uv[i]     = vd[i].r_uv.empty() ? nullptr : vd[i].r_uv[ringNo];
             Frame.uv_pitch[i] = vd[i].r_uvpitch;
+            Frame.d_v[i]      = vd[i].r_v.empty()  ? nullptr : vd[i].r_v[ringNo];
+            Frame.v_pitch[i]  = vd[i].r_vpitch;
             remoteTiles.push_back(i);
             continue;
         }

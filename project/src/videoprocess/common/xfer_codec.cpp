@@ -77,23 +77,25 @@ QString XferCodec::name(Algo a)
     }
 }
 
-bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
+bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps, ChromaFmt chroma,
                      const std::vector<int>& tileW, const std::vector<int>& tileH, int nStage, int ringSize)
 {
     release();
     src_ = srcGpu; dst_ = dstGpu; algo_ = algo; delta_ = delta; bps_ = bps; nStage_ = nStage; ringSize_ = ringSize;
     if (algo == None || tileW.empty() || tileW.size() != tileH.size()) return false;
 
-    // 詰めた並び: タイルごとに Y（w × h、差は 1 つ左）、UV（uw × h/2、U と V が交互なので差は 2 つ左）
-    //   uw = w を偶数に切り上げ（幅が奇数でも最後の U / V の組を落とさない。例: 1366 の 2 分割 = 683）
+    // 詰めた並び: タイルごとに Y（差は 1 つ左）、UV（U と V が交互なので差は 2 つ左）。4:4:4 は Y, U, V（どれも 1 つ左）
+    //   色差の 1 面の大きさは chroma_format.h
+    perTile_ = chroma == CHROMA_444 ? 3 : 2;
     planes_.clear();
     size_t off = 0;
     for (size_t t = 0; t < tileW.size(); t++) {
-        const int w = tileW[t], h = tileH[t], uw = (w + 1) & ~1;
-        planes_.push_back({ off, w, h, 1 });
-        off = align16(off + size_t(w) * h * bps);
-        planes_.push_back({ off, uw, h / 2, 2 });
-        off = align16(off + size_t(uw) * (h / 2) * bps);
+        for (int k = 0; k < perTile_; k++) {
+            const int elems = k ? chromaRowElems(chroma, tileW[t]) : tileW[t];
+            const int rows  = k ? chromaRows(chroma, tileH[t]) : tileH[t];
+            planes_.push_back({ off, elems, rows, k && perTile_ == 2 ? 2 : 1 });
+            off = align16(off + size_t(elems) * rows * bps);
+        }
     }
     total_ = off;
     n_ = int((total_ + chunk_ - 1) / chunk_);
@@ -235,12 +237,8 @@ bool XferCodec::init(int srcGpu, int dstGpu, Algo algo, bool delta, int bps,
 // デコード用の入口（cuvid の AVFrame）。前処理（xfer_fwd）をして、既定ストリームの順序で圧縮
 bool XferCodec::compress(int s, const std::vector<const AVFrame*>& frames, cudaEvent_t stageFree)
 {
-    if (!ready_ || frames.size() * 2 != planes_.size()) return false;
-    std::vector<Src> src;
-    src.reserve(frames.size());
-    for (const AVFrame* f : frames)
-        src.push_back({ f->data[0], size_t(f->linesize[0]), f->data[1], size_t(f->linesize[1]) });
-    return compressImpl(s, &src, nullptr, stageFree);
+    if (!ready_ || frames.size() * perTile_ != planes_.size()) return false;
+    return compressImpl(s, &frames, nullptr, stageFree);
 }
 
 // エンコード用（変換カーネルが詰めた並びを書き済み。nextTight と組）
@@ -260,7 +258,7 @@ bool XferCodec::compressPacked(int s, cudaEvent_t inputReady, cudaEvent_t stageF
 // 圧縮の本体（デコード・エンコード共通）
 //   src あり（デコード）: xfer_fwd で前処理。inputReady = nullptr なので既定ストリームの後から
 //   src = nullptr（エンコード）: 詰めた並び（組の tight）は変換カーネルが書き済み。inputReady の後から
-bool XferCodec::compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inputReady, cudaEvent_t stageFree)
+bool XferCodec::compressImpl(int s, const std::vector<const AVFrame*>* src, cudaEvent_t inputReady, cudaEvent_t stageFree)
 {
     // CUDA API の失敗は ok に集める（1 つでも失敗したらこのフレームは失敗。呼び出し側が扱う）
     bool ok = true;
@@ -280,12 +278,11 @@ bool XferCodec::compressImpl(int s, const std::vector<Src>* src, cudaEvent_t inp
     }
     cudaStream_t cs = k.stream;
     ck(cudaEventRecord(encBeg_[s], cs));
-    for (size_t t = 0; src && t < src->size(); t++) {
-        const Src& f = (*src)[t];
-        const Plane& py = planes_[2 * t];
-        const Plane& pu = planes_[2 * t + 1];
-        ok = ok && xfer_fwd(f.y,  f.yPitch,  k.tight + py.off, py.elems, py.rows, bps_, py.lag, delta_, cs) == cudaSuccess
-                && xfer_fwd(f.uv, f.uvPitch, k.tight + pu.off, pu.elems, pu.rows, bps_, pu.lag, delta_, cs) == cudaSuccess;
+    for (size_t i = 0; src && i < planes_.size(); i++) {
+        const AVFrame* f = (*src)[i / perTile_];
+        const int      j = int(i % perTile_);
+        const Plane&   p = planes_[i];
+        ok = ok && xfer_fwd(f->data[j], size_t(f->linesize[j]), k.tight + p.off, p.elems, p.rows, bps_, p.lag, delta_, cs) == cudaSuccess;
     }
     nvcompStatus_t st = nvcompSuccess;
     switch (algo_) {
@@ -335,16 +332,16 @@ bool XferCodec::decompress(int s, int ring, cudaStream_t st, const std::vector<D
     if (!ready_) return false;
     const int o = ringSize_ > 0 ? ring : 0;   // 取り込み先
     if (o < 0 || o >= int(dData_.size())) return false;
-    if (ringSize_ == 0 && dst.size() * 2 != planes_.size()) return false;
+    if (ringSize_ == 0 && dst.size() * perTile_ != planes_.size()) return false;
     bool ok = fetchImpl(s, o, st) && expandImpl(o, st);
     auto ck = [&](cudaError_t e) { if (e != cudaSuccess) ok = false; };
     ck(cudaEventRecord(decompEnd_[s], st));
     // 差分戻し（詰めたまま渡すときは GUI の変換カーネルが戻すので、ここでは何もしない）
-    for (size_t t = 0; ok && ringSize_ == 0 && t < dst.size(); t++) {
-        const Plane& py = planes_[2 * t];
-        const Plane& pu = planes_[2 * t + 1];
-        ok = xfer_inv(dTight_ + py.off, dst[t].y,  dst[t].yPitch,  py.elems, py.rows, bps_, py.lag, delta_, st) == cudaSuccess
-          && xfer_inv(dTight_ + pu.off, dst[t].uv, dst[t].uvPitch, pu.elems, pu.rows, bps_, pu.lag, delta_, st) == cudaSuccess;
+    for (size_t i = 0; ok && ringSize_ == 0 && i < planes_.size(); i++) {
+        const Dst&   d = dst[i / perTile_];
+        const int    j = int(i % perTile_);
+        const Plane& p = planes_[i];
+        ok = xfer_inv(dTight_ + p.off, d.p[j], d.pitch[j], p.elems, p.rows, bps_, p.lag, delta_, st) == cudaSuccess;
     }
     ck(cudaEventRecord(decEnd_[s], st));
     if (!ok) qWarning() << "[xfer] 展開に失敗:" << cudaGetErrorString(cudaGetLastError());

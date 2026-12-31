@@ -5,6 +5,7 @@
 #include <QString>
 #include <QVariantList>
 #include <map>
+#include "cuda_kernels/chroma_format.h"
 
 // デコード設定（ファイル → デコード設定…。docs/DECODE_CORE.md 8）
 //   GPU ごとの重み（0..10）と転送の圧縮を編集し、apply() で g_GPUInfo / g_AppSettings へ反映する。
@@ -72,7 +73,7 @@ public:
     int     cpuECount() const;
 
     // 開くたびに現在の設定から作り直す。tiles / codec は今のファイル（GPU デコードでなければ 0 / ""）、seq = 今のファイルが連番
-    void open(int tiles, const QString& codec, bool seq, bool fileOpen);
+    void open(int tiles, const QString& codec, ChromaFmt chroma, bool seq, bool fileOpen);
 
     Q_INVOKABLE void setWeight(int deviceId, int weight);
     Q_INVOKABLE void setXferCodec(const QString& v);
@@ -95,6 +96,7 @@ private:
     int     fileTiles_ = 0;
     QString xferCodec_ = "none";
     bool    xferDelta_ = true;
+    ChromaFmt fileChroma_ = CHROMA_420;   // 今のファイルのタイルの色差（4:2:2 は対応する GPU だけに割り振る）
     QString fileCodec_;            // 今のファイルのコーデック（重みの保存先キー）
     QString seqFps_ = "24";
     bool    fileSeq_ = false;

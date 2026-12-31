@@ -149,7 +149,7 @@ Item {
                                 }
                                 Text {
                                     text: "GPU " + cell.g.id + " · " + (cell.g.sm || "")
-                                          + (cell.g.canDecode === false ? " · 非対応のコーデック" : "")
+                                          + (cell.g.canDecode === false ? " · 非対応の形式" : "")
                                     color: cell.g.canDecode === false ? Theme.marker : Theme.faint
                                     font.family: Theme.font; font.pixelSize: 11
                                 }
