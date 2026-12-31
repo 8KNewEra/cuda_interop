@@ -524,11 +524,10 @@ bool HmdSession::submitBlack(const Frame& f, std::string& error)
     return true;
 }
 
-bool HmdSession::submitPanel(const void* rgba, int bytesPerLine, int height, std::string& error)
+bool HmdSession::submitPanel(const void* rgba, int bytesPerLine, std::string& error)
 {
     return writeChain(panel_, error, [&](ID3D11Texture2D* t) {
-        const D3D11_BOX box = { 0, 0, 0, UINT(panel_.w), UINT(height), 1 };
-        ctx_->UpdateSubresource(t, 0, &box, rgba, UINT(bytesPerLine), 0);
+        ctx_->UpdateSubresource(t, 0, nullptr, rgba, UINT(bytesPerLine), 0);
     });
 }
 
@@ -591,7 +590,7 @@ bool HmdSession::endFrame(const Frame& f, bool show, const Overlay& o, std::stri
         layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
     };
     if (o.show && f.draw) {
-        add(panel_, { { 0, 0 }, { panel_.w, o.pixels } }, o.pose, o.w, o.h);
+        add(panel_, { { 0, 0 }, { panel_.w, panel_.h } }, o.pose, o.w, o.h);
         if (o.ray) {
             float length = 0;
             const XrPosef pose = rayPose(o.from, o.to, f.head(), length);

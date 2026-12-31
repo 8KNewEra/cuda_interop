@@ -329,6 +329,8 @@ __device__ __forceinline__ F3 debanded(const ViewArgs& a, bool sphere, float u, 
 }
 template <> __device__ __forceinline__ F3 debanded<float4>(const ViewArgs&, bool, float, float, float, F3 c) { return c; }
 
+constexpr float kGridLineW = 1.5f;   // タイルの境目の線の太さ（出力の画素）
+
 // VR = false は普通の表示（VR の分岐を持たない）
 // 必ず展開する（debanded も）: 関数の呼び出しが 1 つでも残ると、コンパイラが引数 a を画素ごとにローカルメモリへ写す（RENDER_CORE.md 10）
 template <typename P, bool VR = false>
@@ -436,6 +438,12 @@ __device__ __forceinline__ void viewBody(const ViewArgs& a)
     if (a.outGamma > 0.0f && !toExt(a, useOrig)) {
         c = { powf(clamp01(c.r), a.outGamma), powf(clamp01(c.g), a.outGamma), powf(clamp01(c.b), a.outGamma) };
         if (a.outSrgb) c = { hdrSrgbCurve(c.r), hdrSrgbCurve(c.g), hdrSrgbCurve(c.b) };
+    }
+    // 6) タイルの境目の線（VR・立体。QML の線と同じ濃さ）
+    if (VR && a.gridOn && (sphere ? vrTileLine(a.vr, a.turn, float(a.srcW), float(a.srcH), a.tileCols, a.tileRows, kGridLineW, float(ox) + 0.5f, float(oy) + 0.5f, 1.0f, 1.0f)
+                                  : vrTileLine(a.vr, a.turn, float(a.srcW), float(a.srcH), a.tileCols, a.tileRows, kGridLineW, cx, cy, stepX, stepY))) {
+        constexpr float k = 0.85f;
+        c = { c.r + (a.gridColor[0] - c.r) * k, c.g + (a.gridColor[1] - c.g) * k, c.b + (a.gridColor[2] - c.b) * k };
     }
     if (sphere && cover < 1.0f) c = { c.r * cover, c.g * cover, c.b * cover };
     put(a, ox, oy, c.r, c.g, c.b);

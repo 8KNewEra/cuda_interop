@@ -60,6 +60,7 @@ void PlayerController::start_encode()
 
     set_fps_driving(false);
     setEncodeState(STATE_ENCODING);   // ここで VideoEngine がエンコーダを作る（失敗は encode_error）
+    if (engine_->encodeUncompressed()) encoder_->noteUncompressed();
     engine_->MinFrame = VideoInfo.start_range_framesNo;
     engine_->MaxFrame = VideoInfo.end_range_framesNo;
 

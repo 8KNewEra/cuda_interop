@@ -17,6 +17,7 @@
 #define VR_VIEW_H
 
 #include <math.h>
+#include "orientation.h"   // turnToSource
 
 #ifdef __CUDACC__
 #define VR_HD __host__ __device__ __forceinline__
@@ -270,6 +271,30 @@ VR_HD bool vrUnproject(const VrArgs& a, float px, float py, float& u, float& v)
     v = (a.latTop - lat) * a.pxLat;
     constexpr float e = 0.5f;   // 真上・真下が計算の誤差で外に出ない余裕
     return (a.wrap || (u >= -e && u <= a.ew + e)) && v >= -e && v <= a.eh + e;
+}
+
+// ---- タイル分割の境目の線（タイル境界チェック）----
+// 画素 (px, py) が、元画像（srcW × srcH を cols × rows に分けたもの）の境目の線に当たるか。width = 線の太さ（画素）、stepX・stepY = 1 画素の大きさ
+//   隣の画素までの動きから、境目までの距離を画素で測る。キューブの面の切れ目や一周の継ぎ目では片側だけ大きく飛ぶので、左右・上下の小さい方を使う
+VR_HD bool vrTileLine(const VrArgs& a, int turn, float srcW, float srcH, int cols, int rows, float width, float px, float py, float stepX, float stepY)
+{
+    auto at = [&](float x, float y, float& s, float& t) {
+        float u = x * a.kx, v = y * a.ky;
+        const bool in = a.proj == VR_FLAT || vrUnproject(a, x, y, u, v);
+        turnToSource(turn, srcW, srcH, a.ex + u, a.ey + v, s, t);
+        return in;
+    };
+    float s, t, sl, tl, sr, tr, su, tu, sd, td;
+    if (!at(px, py, s, t)) return false;
+    at(px - stepX, py, sl, tl); at(px + stepX, py, sr, tr);
+    at(px, py - stepY, su, tu); at(px, py + stepY, sd, td);
+    auto hits = [&](float p, int n, float size, float l, float r, float up, float down) {
+        const float tile = size / float(n), edge = floorf(p / tile + 0.5f);
+        if (n <= 1 || edge < 1.0f || edge > float(n) - 1.0f) return false;
+        const float dx = fminf(fabsf(l - p), fabsf(r - p)), dy = fminf(fabsf(up - p), fabsf(down - p));
+        return fabsf(p - edge * tile) <= 0.5f * width * sqrtf(dx * dx + dy * dy);
+    };
+    return hits(s, cols, srcW, sl, sr, su, sd) || hits(t, rows, srcH, tl, tr, tu, td);
 }
 
 // ---- 描いてある絵を、見る向きが変わった分だけかけ直す（画面側。VideoItem）----

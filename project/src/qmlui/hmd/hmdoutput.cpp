@@ -185,6 +185,13 @@ void HmdOutput::setFiles(const HmdFiles& f)
     ++filesRev_;
 }
 
+void HmdOutput::setAlert(bool error, const QString& title, const QString& text)
+{
+    std::lock_guard<std::mutex> lock(playerMutex_);
+    alert_ = { error, title, text };
+    ++alertRev_;
+}
+
 void HmdOutput::act(const HmdPanel::Action& a, quint64 listSerial)
 {
     if (a.item >= HmdPanel::Vr0 && a.item <= HmdPanel::VrLast) { emit setVrProj(a.item - HmdPanel::Vr0); return; }
@@ -292,7 +299,7 @@ void HmdOutput::loop(HmdSession& session)
     int errors = 0;
     HmdControls controls;
     HmdPlayer player;
-    int filesRev = 0;
+    int filesRev = 0, alertRev = 0;
     Rate rate;
     SteadyPeriod steady;
     HmdTick tick;
@@ -324,12 +331,15 @@ void HmdOutput::loop(HmdSession& session)
             std::lock_guard<std::mutex> lock(playerMutex_);
             player = player_;
             if (filesRev != filesRev_) { filesRev = filesRev_; controls.panel.setFiles(files_); }
+            if (alertRev != alertRev_) { alertRev = alertRev_; controls.panel.setAlert(alert_); }
         }
         controls.panel.setPlayer(player);
         controls.rayDown = rayDown_;
         controls.panel.setScreen(screenW_, screenDist_);
         const HmdPanel::Action pushed = controls.update(session, f, recenter, now);
         if (pushed.item == HmdPanel::Recenter) centered = false;   // 次のコマで合わせる
+        else if (pushed.item == HmdPanel::AlertOk)   // その間に PC で閉じて次の知らせに替わっていたら、次のは閉じない
+            QMetaObject::invokeMethod(this, [this, alertRev] { if (alertRev == alertRev_) emit alertClosed(); }, Qt::QueuedConnection);
         else act(pushed, controls.panel.list().serial);
         if (session.playPressed()) emit playPause();
         const float sx = session.stickX(), sy = session.stickY();

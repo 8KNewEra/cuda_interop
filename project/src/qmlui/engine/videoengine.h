@@ -95,6 +95,7 @@ public:
     int MaxFrame = 0;
     int encode_FrameCount = 0;
     int lastEncodeFrames() const { return lastEncodeFrames_; }
+    bool encodeUncompressed() const { return save_encoder && save_encoder->xferUncompressed(); }   // 書き出しの転送の圧縮を準備できなかった
     int lastEncodeFrames_ = 0;   // 前回の書き出しで実際に書いたコマ数（stopEncode で控える。完了の表示）
     int lastEncodedNo_ = -1;   // 最後に書いたコマの番号（先頭へ戻った・送り直しを見分ける。encodeFrame）
 

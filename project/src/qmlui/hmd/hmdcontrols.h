@@ -1,6 +1,7 @@
 // ==============================================================
 // HMD の中の操作パネル（docs/RENDER_CORE.md 10.1）: 出す・消す、置く場所、レーザー。絵と当たり判定は HmdPanel
 //   トリガー: 出ていなければ出す、パネルの上なら押す、外なら閉じる。触らないと 4 秒（設定を開いていれば 10 秒、ファイル一覧は 20 秒）で消える
+//   警告・エラーの知らせ（HmdPanel::setAlert）が来たら、今見ている方に自分で出て、OK を押すか PC で閉じるまで消えない
 //   HmdOutput のスレッドから。毎コマ、beginFrame の後に update、endFrame の後に paint
 // ==============================================================
 #ifndef HMDCONTROLS_H
@@ -23,12 +24,12 @@ public:
 
 private:
     void place(const HmdSession::Frame& f);
-    void resize(int pixels);
     void close();
 
     HmdSession::Overlay overlay_;
-    XrVector3f top_{};            // 板の上の辺のまん中。設定を開くと、ここから下に伸びる
     bool    open_ = false;
+    bool    forAlert_ = false;    // 知らせのために自分で出た（知らせが済んだら閉じる）
+    int     alertRev_ = 0;        // 置き直した知らせ
     bool    ready_ = false;       // 開いてから描いた絵がある（前の絵が一瞬見えないように）
     int     hand_ = 1;            // レーザーを出す手。最後にトリガーを引いた方
     qint64  hideAt_ = 0;

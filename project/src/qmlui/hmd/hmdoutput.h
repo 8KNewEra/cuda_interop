@@ -40,6 +40,8 @@ public:
     bool    showing() const { return showing_; }   // HMD に映っている（つながるのを待っている間は false）
     void    setPlayer(const HmdPlayer& p);         // 操作パネルに出す再生の状態
     void    setFiles(const HmdFiles& f);           // ファイル一覧の 1 ページ分
+    // 警告・エラーの知らせ（MainView.qml が、PC のダイアログと同じものを渡す）。title が空なら消す
+    Q_INVOKABLE void setAlert(bool error, const QString& title, const QString& text);
 
 signals:
     void changed();
@@ -58,6 +60,7 @@ signals:
     void turnFilePage(int step);
     void pickFile(quint64 serial, int index);
     void failed(QString text);
+    void alertClosed();                            // HMD の中で知らせの OK を押した
 
 private:
     void run();                              // スレッドの中身
@@ -75,7 +78,8 @@ private:
     std::mutex playerMutex_;
     HmdPlayer  player_;                      // playerMutex_
     HmdFiles   files_;                       // 同上
-    std::atomic<int> filesRev_{0};           // files_ を替えるたびに増える
+    HmdAlert   alert_;                       // 同上
+    std::atomic<int> filesRev_{0}, alertRev_{0};   // files_・alert_ を替えるたびに増える
     QString status_;
     float   screenW_, screenDist_;           // スクリーンの幅（16:9 のとき）と距離（m）。スレッドだけが触る
 };

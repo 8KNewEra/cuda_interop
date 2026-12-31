@@ -199,12 +199,15 @@ __global__ void xfer_inv_vec_kernel(const uint8_t* src, uint8_t* dst, size_t dst
 
 // 圧縮チャンクの位置（16 バイト境界）を決めてヘッダへ書く（1 スレッド。チャンクは数千まで）
 //   hdr: [0] = チャンク数、[1] = 合計バイト、[2..2+n) = 大きさ、[2+n..2+2n) = 位置（データ域の先頭から）
-__global__ void xfer_scan_kernel(const size_t* compBytes, int n, uint64_t* hdr)
+//   nvCOMP が返した大きさが 1 チャンクの最大を超えていたら（圧縮に失敗したチャンクは不定）、0 バイトにして flag を立てる
+//   （そのまま使うと、詰めるときに範囲外を読み書きする）
+__global__ void xfer_scan_kernel(const size_t* compBytes, int n, uint64_t maxChunk, uint64_t* hdr, int* flag)
 {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     uint64_t off = 0;
     for (int i = 0; i < n; i++) {
-        const uint64_t s = compBytes[i];
+        uint64_t s = compBytes[i];
+        if (s > maxChunk) { s = 0; *flag = 1; }
         hdr[2 + i]     = s;
         hdr[2 + n + i] = off;
         off += (s + 15) & ~uint64_t(15);
@@ -321,10 +324,11 @@ extern "C" cudaError_t xfer_inv(const uint8_t* src, uint8_t* dst, size_t dstPitc
 }
 
 // データはカーネルがメインメモリへ直接書く（CPU が大きさを知らなくても実際のバイト数だけ流れる）。ヘッダは DMA
-extern "C" cudaError_t xfer_pack(const void* const* slots, const size_t* compBytes, int n,
-                                 uint64_t* devHdr, uint64_t* hostHdr, uint8_t* hostData, cudaStream_t st)
+//   maxChunk: 1 チャンクの圧縮後の最大、flag: 超えていたら 1（メインメモリ。Mapped）
+extern "C" cudaError_t xfer_pack(const void* const* slots, const size_t* compBytes, int n, size_t maxChunk,
+                                 uint64_t* devHdr, uint64_t* hostHdr, uint8_t* hostData, int* flag, cudaStream_t st)
 {
-    xfer_scan_kernel<<<1, 1, 0, st>>>(compBytes, n, devHdr);
+    xfer_scan_kernel<<<1, 1, 0, st>>>(compBytes, n, uint64_t(maxChunk), devHdr, flag);
     constexpr int kPackBlocks = 32;
     xfer_pack_kernel<<<n < kPackBlocks ? n : kPackBlocks, 256, 0, st>>>(slots, devHdr, n, hostData);
     const cudaError_t e = cudaGetLastError();

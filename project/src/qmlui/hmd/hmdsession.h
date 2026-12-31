@@ -62,12 +62,11 @@ public:
         bool  show = false;           // 板を出す（先に submitPanel）
         XrPosef pose = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
         float w = 0, h = 0;           // 板の大きさ（m）
-        int   pixels = 0;             // 渡してある絵の高さ（画素）
         bool  ray = false, dot = false;   // レーザーと、当たっている所の点（板が出ているときだけ）
         XrVector3f from{}, to{};
     };
-    // 板の絵（HmdPanel::kW × height の RGBA8。sRGB、アルファは掛けていない）
-    bool submitPanel(const void* rgba, int bytesPerLine, int height, std::string& error);
+    // 板の絵（HmdPanel::kW × kTallest の RGBA8。sRGB、アルファは掛けていない）
+    bool submitPanel(const void* rgba, int bytesPerLine, std::string& error);
     // コマを終える。show なら最後に submit した絵を、描いたときの向きのまま出す（向きのずれはランタイムが直す）
     bool endFrame(const Frame& f, bool show, const Overlay& o, std::string& error);
 

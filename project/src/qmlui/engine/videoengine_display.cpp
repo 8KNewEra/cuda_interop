@@ -320,13 +320,15 @@ bool VideoEngine::renderDisplay()
     a.tileH    = height_ / tileRows;
     a.seamThr  = std::clamp(g.seam_threshold, 1, 64) / 255.0f;
     a.seamBand = std::max(3, height_ / 360);                    // 8K で ±12px
-    // 強調の色（QML の Theme.seamColors と同じ順）
+    // 強調と線の色（QML の Theme.seamColors と同じ順）
     static const float kSeamColors[][3] = {
         {0.31f, 0.82f, 0.77f}, {1.00f, 0.10f, 0.90f}, {1.00f, 0.23f, 0.19f},
         {0.20f, 0.78f, 0.35f}, {1.00f, 0.84f, 0.04f}, {1.00f, 1.00f, 1.00f},
     };
     const float* sc = kSeamColors[std::clamp(g.seam_highlight_color, 0, 5)];
-    for (int c = 0; c < 3; ++c) a.seamColor[c] = sc[c];
+    const float* gc = kSeamColors[std::clamp(g.seam_grid_color, 0, 5)];
+    for (int c = 0; c < 3; ++c) { a.seamColor[c] = sc[c]; a.gridColor[c] = gc[c]; }
+    a.gridOn = vr_.on() && g.seamEnabled && g.seam_grid && tileCols * tileRows > 1 ? 1 : 0;   // ふつうの表示の線は QML（MainView の tileGrid）
 
     perf_.displayCudaBegin(interop_stream);
     a.hdrPeaks = scenePeaks();

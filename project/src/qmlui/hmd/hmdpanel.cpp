@@ -11,10 +11,11 @@
 namespace {
 // 色は Theme.qml と同じ
 const QColor kPanel(20, 22, 25, 240), kBorder(0x2A, 0x2E, 0x35), kHover(0x2E, 0x33, 0x3A), kTrack(0x3A, 0x3F, 0x47);
-const QColor kText(0xE8, 0xEA, 0xED), kMuted(0x9B, 0xA3, 0xAE), kFaint(0x4A, 0x50, 0x59), kAccent(0x4F, 0xD1, 0xC5), kInk(0x06, 0x20, 0x1D), kSlow(0xF2, 0xA5, 0x41);
+const QColor kText(0xE8, 0xEA, 0xED), kMuted(0x9B, 0xA3, 0xAE), kFaint(0x4A, 0x50, 0x59), kAccent(0x4F, 0xD1, 0xC5), kInk(0x06, 0x20, 0x1D), kSlow(0xF2, 0xA5, 0x41), kError(0xFF, 0x7A, 0x7A);
 constexpr double kBarL = 160, kBarR = HmdPanel::kW - 160, kBarY = 140;   // シークバー
 constexpr qint64 kMoveNs = 100'000'000, kHoldNs = 500'000'000, kQuitNs = 3'000'000'000;
 constexpr double kSpeeds[] = { 0.25, 0.5, 0.75, 1, 1.5, 2, 4 };              // ControlPanel.qml と同じ
+constexpr int    kAlertX = 56, kAlertY = 116;                                // 知らせの文の左と上
 constexpr double kVolR = 790;                                              // 音量のつまみの右端
 constexpr double kVolumeY = 420, kVrY = 500, kFishY = 582, kScreenY = 668;   // 設定の行
 
@@ -52,7 +53,7 @@ void drawFolder(QPainter& p, QPointF c, double k, const QColor& color)
 }
 } // namespace
 
-QRectF HmdPanel::rect(Item item)
+QRectF HmdPanel::rect(Item item) const
 {
     auto box = [](double cx, double w, double h) { return QRectF(cx - w / 2, 272 - h / 2, w, h); };
     const double m = kW / 2.0;
@@ -63,6 +64,7 @@ QRectF HmdPanel::rect(Item item)
         return QRectF(130 + 110 * (fish || v >= 8 ? v - 4 : v), (fish ? kFishY : kVrY) - 32, 106, 64);
     }
     switch (item) {
+    case AlertOk: return QRectF(m - 120, alertH_ - 104, 240, 72);
     case Prev:    return box(m - 290, 110, 110);
     case Back:    return box(m - 160, 110, 110);
     case Play:    return box(m, 150, 120);
@@ -93,6 +95,7 @@ QRectF HmdPanel::rect(Item item)
 
 bool HmdPanel::enabled(Item item) const
 {
+    if (alerting() || item == AlertOk) return alerting() && item == AlertOk;
     if (item == None || (item >= Return) != files_) return false;   // 一覧を出している間は、ほかのボタンは無い
     if (item >= File0) return item - File0 < int(list_.entries.size());
     if ((item == Audio || (item >= Volume && item <= Quit)) && !setting_) return false;
@@ -118,7 +121,7 @@ bool HmdPanel::enabled(Item item) const
 
 HmdPanel::Item HmdPanel::hit(QPointF at) const
 {
-    for (int i = Prev; i <= FileLast; ++i) if (enabled(Item(i)) && rect(Item(i)).contains(at)) return Item(i);
+    for (int i = AlertOk; i <= FileLast; ++i) if (enabled(Item(i)) && rect(Item(i)).contains(at)) return Item(i);
     return None;
 }
 
@@ -149,6 +152,20 @@ void HmdPanel::setRate(int hmd, bool hmdSlow, int video, bool videoSlow)
     videoSlow_ = videoSlow;
 }
 
+void HmdPanel::setAlert(const HmdAlert& a)
+{
+    alert_ = a;
+    ++alertRev_;
+    drag_ = hover_ = None;
+    if (!alerting()) return;
+    for (alertPx_ = 28; ; alertPx_ -= 4) {   // 入りきらない長い文は、字を小さくする
+        const int h = QFontMetrics(font(alertPx_)).boundingRect(QRect(0, 0, kW - 2 * kAlertX, 10000), Qt::TextWordWrap, alert_.text).height();
+        alertH_ = kAlertY + h + 28 + 72 + 32;
+        if (alertH_ <= kTallest || alertPx_ <= 20) break;
+    }
+    alertH_ = std::min(alertH_, int(kTallest));
+}
+
 HmdPanel::Action HmdPanel::pointer(bool on, QPointF at, bool down, bool pressed, qint64 nowNs)
 {
     if (drag_ != None && !enabled(drag_)) drag_ = None;   // つかんでいる間にファイルが変わった
@@ -170,6 +187,7 @@ HmdPanel::Action HmdPanel::pointer(bool on, QPointF at, bool down, bool pressed,
     const bool quit = hover_ == Quit && nowNs < quitUntil_;
     quitUntil_ = hover_ == Quit && !quit ? nowNs + kQuitNs : 0;
     switch (hover_) {
+    case AlertOk: alert_ = {}; return { AlertOk };
     case Seek: case Volume:
         drag_ = held_ = hover_;
         heldValue_ = valueAt(hover_, at.x());
@@ -202,6 +220,8 @@ bool HmdPanel::paint(QImage& image, qint64 nowNs)
     k.quit = nowNs < quitUntil_;
     k.files = files_;
     k.listRev = files_ ? listRev_ : 0;
+    k.alert = alerting();
+    k.alertRev = alertRev_;
     k.screenW = screenW_;
     k.screenD = screenD_;
     k.hover = hover_;
@@ -226,8 +246,8 @@ bool HmdPanel::paint(QImage& image, qint64 nowNs)
 
 void HmdPanel::draw(QImage& image, const Look& k, int frame) const
 {
-    const int h = height();
-    if (image.size() != QSize(kW, h)) image = QImage(kW, h, QImage::Format_RGBA8888_Premultiplied);
+    const int h = height();   // 板の高さ。絵はいつも kTallest で、板より下は透明
+    if (image.size() != QSize(kW, kTallest)) image = QImage(kW, kTallest, QImage::Format_RGBA8888_Premultiplied);
     image.fill(Qt::transparent);
     QPainter p(&image);
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
@@ -235,6 +255,7 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
     p.setBrush(kPanel);
     p.drawRoundedRect(QRectF(3, 3, kW - 6, h - 6), 32, 32);
 
+    if (k.alert) { drawAlert(p, k); return; }
     if (k.files) { drawFiles(p, k); return; }
 
     // 上の段: 速さ（右）、ファイル名（左）
@@ -433,6 +454,27 @@ void HmdPanel::drawSetting(QPainter& p, const Look& k) const
         p.setPen(kSlow);
         p.drawText(rect(Quit), Qt::AlignCenter, QStringLiteral("もう一度で終了"));
     } else button(Quit, QStringLiteral("HMD を終了"));
+}
+
+void HmdPanel::drawAlert(QPainter& p, const Look& k) const
+{
+    const QColor tone = alert_.error ? kError : kSlow;
+    p.setPen(QPen(tone, 3));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(QRectF(3, 3, kW - 6, alertH_ - 6), 32, 32);
+    p.setFont(font(34, true));
+    p.setPen(tone);
+    p.drawText(QRectF(kAlertX, 36, kW - 2 * kAlertX, 60), Qt::AlignLeft | Qt::AlignVCenter, alert_.title);
+    const QRectF ok = rect(AlertOk);
+    p.setFont(font(alertPx_));
+    p.setPen(kText);
+    p.drawText(QRectF(kAlertX, kAlertY, kW - 2 * kAlertX, ok.top() - 20 - kAlertY), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, alert_.text);
+    p.setPen(Qt::NoPen);
+    p.setBrush(k.hover == AlertOk ? kAccent.lighter(118) : kAccent);
+    p.drawRoundedRect(ok, 18, 18);
+    p.setFont(font(28, true));
+    p.setPen(kInk);
+    p.drawText(ok, Qt::AlignCenter, QStringLiteral("OK"));
 }
 
 void HmdPanel::drawFiles(QPainter& p, const Look& k) const

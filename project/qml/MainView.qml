@@ -164,6 +164,9 @@ Page {
     // 警告・エラーの知らせ（player.alertRequested）。出している間に来たものは順番待ち
     property var alertCur: null
     property var alertQueue: []
+    //   HMD の中にも同じものを出す（かぶっていると PC の画面は見えない）。どちらで閉じても次へ進む
+    onAlertCurChanged: hmd.setAlert(alertCur !== null && alertCur.level === "error", alertCur ? alertCur.title : "", alertCur ? alertCur.text : "")
+    Connections { target: hmd; function onAlertClosed() { win.nextAlert() } }
     Connections {
         target: player
         function onAlertRequested(level, title, text) {
@@ -533,7 +536,8 @@ Page {
                 }
 
                 // ---- タイル境界線とタイル番号（タイル境界チェック）----
-                //   ズーム・パンに追従（viewRect から画面座標に変換）
+                //   ズーム・パンに追従（viewRect から画面座標に変換）。映像の外（黒い余白）に当たる線は出さない
+                //   VR・立体は線が曲がる・並びが違うので、線だけカーネルが描く（display_view.cu の gridOn）
                 Item {
                     id: tileGrid
                     z: 1          // 各パネルより下
@@ -542,7 +546,7 @@ Page {
                     readonly property int cols: player.videoInfo.tileCols || 1
                     readonly property int rows: player.videoInfo.tileRows || 1
                     visible: player.tileSeam && (player.filterParams.seamGrid ?? true) && cols * rows > 1
-                             && player.fileOpen && video.hasVideo && !player.encoding && !player.vrOn   // VR・立体は並びが違うので出さない
+                             && player.fileOpen && video.hasVideo && !player.encoding && !player.vrOn
                     readonly property rect vr: video.videoRect
                     readonly property rect sr: video.viewRect
                     readonly property color lineColor: (Theme.seamColors[player.filterParams.seamGridColor ?? 0] || Theme.seamColors[0]).c
@@ -555,6 +559,7 @@ Page {
                             required property int index
                             x: Math.round(tileGrid.sx((index + 1) / tileGrid.cols)); y: tileGrid.vr.y
                             width: 1; height: tileGrid.vr.height
+                            visible: x >= tileGrid.vr.x && x < tileGrid.vr.x + tileGrid.vr.width
                             color: tileGrid.lineColor
                             opacity: 0.85
                         }
@@ -565,6 +570,7 @@ Page {
                             required property int index
                             x: tileGrid.vr.x; y: Math.round(tileGrid.sy((index + 1) / tileGrid.rows))
                             width: tileGrid.vr.width; height: 1
+                            visible: y >= tileGrid.vr.y && y < tileGrid.vr.y + tileGrid.vr.height
                             color: tileGrid.lineColor
                             opacity: 0.85
                         }

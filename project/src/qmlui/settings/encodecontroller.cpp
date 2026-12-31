@@ -1072,6 +1072,12 @@ void EncodeController::cancel()
     emit stateChanged();
 }
 
+void EncodeController::noteUncompressed()
+{
+    status_ = "エンコード中 · 転送の圧縮を使えないため遅くなります（VRAM 不足の可能性）";
+    emit stateChanged();
+}
+
 void EncodeController::encodeEnded(const QString& elapsed, int framesWritten)
 {
     // キャンセルしても途中までのファイルは閉じて書き終える

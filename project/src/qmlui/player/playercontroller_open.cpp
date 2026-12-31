@@ -644,6 +644,11 @@ void PlayerController::start_decode_thread(const QString& filePath)
         if (engine_) engine_->perf().addTransferCodec(ratio, compressMs, expandMs);
         if (expandMs > 0) expandMs_.add(std::min(expandMs, 200.0));   // 表示の間隔を決める（presentEveryVblanks）
     }, Qt::QueuedConnection);
+    connect(decodestream, &decode_thread::transfer_uncompressed, this, [this] {
+        emit alertRequested(QStringLiteral("warning"), tr("転送の圧縮を使えません"),
+                            tr("GPU 間の転送を圧縮なしで続けます。動きがカクつくことがあります。\n\n"
+                               "VRAM が不足している可能性があります。ほかのアプリを閉じてから、ファイルを開き直してください。"));
+    }, Qt::QueuedConnection);
     connect(decodestream, &decode_thread::send_slider_info, this, &PlayerController::init_decodethread_complete);
     connect(decodestream, &decode_thread::heavy_process_signal, this, [this](bool done) {
         setControlsEnabled(done && !preparing_);   // 準備中は操作させない（tryFinishPreparing で戻す）

@@ -356,7 +356,7 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 | 比較表示 | `compareEnabled` | compareDir（0 左右 / 1 上下）、comparePos（0..1000） | compareOn / compareDir / comparePos = /1000 |
 | チャンネル | `channelEnabled` | channelMode（0 R / 1 G / 2 B / 3 輝度） | channel（OFF は -1） |
 | ゼブラ | `zebraEnabled` | zebraHighOn / zebraHighLevel、zebraLowOn / zebraLowLevel（輝度 %） | zebraHighOn / zebraHigh = /100、zebraLowOn / zebraLow = /100 |
-| タイル境界 | `seamEnabled` | seamGrid、seamHighlight、seamThreshold（1..64、8bit 階調）、seamGridColor、seamHighlightColor | seamOn、seamThr = /255、seamColor（線は QML 側） |
+| タイル境界 | `seamEnabled` | seamGrid、seamHighlight、seamThreshold（1..64、8bit 階調）、seamGridColor、seamHighlightColor | seamOn、seamThr = /255、seamColor。線は QML 側、VR・立体は gridOn・gridColor |
 | スポイト | `eyedropperEnabled` | eyedropperMode（0 補正後 / 1 補正前 / 2 両方） | —（10 節） |
 
 - ini は `[Filter]` セクション（`logfile_control.cpp`。キーは `g_AppSettings` の名前とほぼ同じ。R/G/B は `rgb_gain_0..2` など、
@@ -457,7 +457,8 @@ QML の書き込み口は 3 種類: ON/OFF は `player.<名前>`（`gaussian` / 
 - **画面**: 見回す形式は表示枠いっぱいに映す。見ている向き・画角（`VrLook`）は VideoItem が持ち、`setView` で渡す（ドラッグ・ホイール・ダブルクリック）。
   再生中は、頼まれた範囲の外側に上下左右 1/4 ずつ余分に描いておき（`kOverscan`）、次のコマが来るまで VideoItem が見る向きの変わった分をかけ直して出す
   （`paintSphere`・`vrReproject`。64×36 の格子に貼る）。コマの間の vblank でも、次のコマに障らないときは描く（`RENDER_CORE.md` 1.2）ので、fps の低い動画でも滑らかに動く。余白を使い切るほど急に振ったときは、収まる所まで追う（`vrWarpLook`）。
-  比較表示のときは境目の線が画面に固定なので、かけ直さない（動画の fps で動く）。比較の境目・ゼブラの縞は画面の上の長さ。タイルの線・画素グリッド・回転と反転は使わない。
+  比較表示のときは境目の線が画面に固定なので、かけ直さない（動画の fps で動く）。比較の境目・ゼブラの縞は画面の上の長さ。画素グリッド・回転と反転は使わない。
+  タイルの境目の線は曲がるので、QML ではなく `display_view.cu` が描く（`vrTileLine`。見回す形式は境目までの距離を画素で測る）。タイル番号は出さない。
 - **立体だけ**（3D 映画。`VR_FLAT`）: 片目の範囲を普通の動画と同じように映す（ズームも同じ）。縮めて並べたものは元の縦横比に伸ばす（縦横比で判定）。
 - 速さ重視のフィルタ（5.7）は使わず、いつも全画素。比較・スポイト・タイル境界のときは、補正前を全部書く（`writeArea`）。
 - **画像保存**: 見えている画面（SDR。表示ツールと画面のガンマなし、画面の画素数）か元の画像かを設定で選ぶ（`screenshot_vr_view`、`drawShotView`）。

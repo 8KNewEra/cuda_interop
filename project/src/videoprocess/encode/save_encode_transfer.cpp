@@ -41,6 +41,7 @@ bool save_encode::init_remote_xfer(VideoEncoder& e)
                            { ts.w }, { ts.h }, kXferStage)) {
             qWarning() << "[save_encode] GPU" << e.dev << "圧縮転送の準備に失敗したので圧縮なし";
             e.codec.reset();
+            xferUncompressed_ = true;
         }
         if (cudaSetDevice(g_openglDeviceID) != cudaSuccess) ok = false;
     }

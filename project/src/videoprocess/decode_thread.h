@@ -69,6 +69,7 @@ signals:
     void finished();
     void decode_end();
     void decode_error(QString error);
+    void transfer_uncompressed();   // 転送の圧縮を準備できず、圧縮なしに切り替えた（ファイルごとに 1 回）
     void heavy_process_signal(bool flag);
     // 性能 HUD: 通常の再生で 1 フレームのデコードにかかった時間（get_decode_image の実時間。ms）
     void decode_time_ms(double ms);

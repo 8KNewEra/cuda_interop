@@ -6,7 +6,7 @@
 //     それより広い（小さい窓）ときは間引く。全画素を読む面積平均は 16K で 3ms 余りかかった（読み出しの帯域）
 //     拡大は最近傍（1 画素が画面の 1.5px 以上）か線形補間
 //   その上に表示ツールをかける（順番は旧 zebra.frag と同じ）:
-//     比較表示 → 透明な所の市松模様 → チャンネル → ゼブラ → タイル境界の段差
+//     比較表示 → 透明な所の市松模様 → チャンネル → ゼブラ → タイル境界の段差（VR・立体は境目の線も）
 //   出力は RGBA16F（上の行が 0 行目）。起動口は CUDA_ImageProcess::display_view（cuda_imageprocess.cpp）
 // ==============================================================
 #ifndef DISPLAY_VIEW_H
@@ -102,6 +102,10 @@ struct ViewArgs
     const float* hdrPeaks = nullptr;    // 場面ごとの明るさ（デバイス。[0] 処理後、[1] 処理前。hdr_peak.h）。null なら上の 2 つを使う
     float hdrOutScale = 0.0f;           // HDR で出すとき: 203 ÷ UI の白（nit）。0 = SDR に圧縮して出す。SDR 素材を HDR で出すとき（原色が BT.709 でない・HDR 化）は 1（SDR の白 = UI の白）
     float hdrOutMax = 0.0f;             // HDR で出すとき: この明るさ（÷ 203 nit）に収まるように圧縮する。0 = 圧縮しない
+
+    // タイルの境目の線（VR・立体だけ。ほかは QML が引く）
+    int   gridOn = 0;
+    float gridColor[3] = {1.0f, 1.0f, 1.0f};
 };
 
 // ブロックは 32×8（出力 1 画素 1 スレッド）

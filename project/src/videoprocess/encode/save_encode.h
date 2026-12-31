@@ -140,6 +140,7 @@ public:
     ChromaFmt chroma = CHROMA_420;
     // HDR のまま（BT.2020 の PQ / HLG）書き出すか（encode_keep_hdr）。true なら encode の srcTex は RGBA16F。コンストラクタで決まる
     bool hdrOut = false;
+    bool xferUncompressed() const { return xferUncompressed_; }
     // hdrOut のうち、元の Log に戻して書き出す（encode_keep_log）
     bool logOut = false;
 
@@ -287,6 +288,7 @@ private:
     NV12Tiles encodeRowsTiles(int slot);
 
     // 別 GPU へのメインメモリ経由の転送（VideoEncoder::remoteXfer）。メインメモリの枠はフレームごとに順に使う
+    bool xferUncompressed_ = false;   // 圧縮する設定なのに、準備できなかった GPU がある
     static constexpr int kXferStage = 3;
     int  xferStage_ = 0;
     bool init_remote_xfer(VideoEncoder& e);

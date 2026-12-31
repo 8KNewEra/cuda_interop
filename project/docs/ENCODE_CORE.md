@@ -339,6 +339,7 @@ flowchart LR
   | 中継 `FrameSlot::d`、NVENC の入力フレーム | `wait_slot_free`（NVENC が参照を離すまで） |
   | ワーカーが NVENC へ渡す | `fs.ready`（別 GPU の `rst` の最後） |
 
+- 圧縮の準備に失敗した GPU は圧縮なしで送る（進捗の所に出す。`xferUncompressed`）。
 - 圧縮するタイルは中継を確保しない。圧縮の設定は `xfer_codec` / `xfer_delta`（既定 ANS・差分あり。選択肢はデコード設定と共用）。
 - 120 フレームごとにログ（`[save_encode] 圧縮転送 …`: 圧縮 / 送出 / 展開の ms（タイルの最大）、圧縮率）。
 

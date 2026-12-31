@@ -146,6 +146,7 @@ public:
     // 素材の VR・立体の形式と、向きを直した大きさ。記載の元になり、保存名の末尾に目印を足す（前に足したものは外す）
     void setSourceVr(const VrSource& vr, const QSize& size);
     void setProgress(int value);
+    void noteUncompressed();       // 転送の圧縮を準備できなかった（進捗の所に出す）
     // 最後まで終わった
     void encodeEnded(const QString& elapsed, int framesWritten);   // framesWritten: 実際に書いたコマ数
     // エンコーダの初期化に失敗した（開始前の状態へ戻す）

@@ -278,6 +278,7 @@ bool nvgpudecode::transfer_compressed(const std::vector<int>& tiles, int s)
                 codecs_.clear();
                 CUDA_OK(cudaSetDevice(g_openglDeviceID));
                 xferAlgo_ = XferCodec::None;
+                emit transfer_uncompressed();
                 return false;
             }
         }

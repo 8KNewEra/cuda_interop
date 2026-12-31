@@ -12,8 +12,8 @@ extern "C" cudaError_t xfer_fwd(const uint8_t* src, size_t srcPitch, uint8_t* ds
                                 int bps, int lag, int delta, cudaStream_t st);
 extern "C" cudaError_t xfer_inv(const uint8_t* src, uint8_t* dst, size_t dstPitch, int elems, int rows,
                                 int bps, int lag, int delta, cudaStream_t st);
-extern "C" cudaError_t xfer_pack(const void* const* slots, const size_t* compBytes, int n,
-                                 uint64_t* devHdr, uint64_t* hostHdr, uint8_t* hostData, cudaStream_t st);
+extern "C" cudaError_t xfer_pack(const void* const* slots, const size_t* compBytes, int n, size_t maxChunk,
+                                 uint64_t* devHdr, uint64_t* hostHdr, uint8_t* hostData, int* flag, cudaStream_t st);
 extern "C" cudaError_t xfer_split(size_t* bytes, int n, size_t chunk, cudaStream_t st);
 extern "C" cudaError_t xfer_fetch(const uint64_t* hostHdr, uint64_t* devHdr, int n, const uint8_t* hostData,
                                   uint8_t* devData, size_t copyBytes, size_t maxChunk, size_t cap,
@@ -311,7 +311,7 @@ bool XferCodec::compressImpl(int s, const std::vector<const AVFrame*>* src, cuda
     if (stageFree) ck(cudaStreamWaitEvent(cs, stageFree, 0));
     ck(cudaEventRecord(sendBeg_[s], cs));
     ok = ok && st == nvcompSuccess
-            && xfer_pack(k.slotPtrs, k.compBytes, n_, k.hdr, hHdr_[s], hData_[s], cs) == cudaSuccess;
+            && xfer_pack(k.slotPtrs, k.compBytes, n_, maxComp_, k.hdr, hHdr_[s], hData_[s], &hFlag_[0], cs) == cudaSuccess;
     // 終わりの印は失敗しても記録する（待つ側が止まらないように）
     ck(cudaEventRecord(encEnd_[s], cs));
     ck(cudaEventRecord(k.done, cs));
