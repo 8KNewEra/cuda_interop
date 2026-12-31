@@ -1,10 +1,12 @@
 #include "src/qmlui/settings/encodecontroller.h"
+#include "src/main/vrampolicy.h"
 #include "src/qmlui/settings/decodesettings.h"   // 転送の圧縮の選択肢（共用）
 #include "src/qmlui/player/vrsource.h"   // vrNameMark
 #include "src/qmlui/diag/gpumemlog.h"        // 始める前の VRAM の空き
 #include "cuda_kernels/hdr_color.h"   // HdrTrc
 #include <map>
 #include <numeric>
+#include <set>
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -39,6 +41,14 @@ EncodeController::EncodeController(QObject* parent)
     }
     loadFromSettings();
     normalize();
+
+    // 始められなかった理由は、設定を変えたら消す（前の設定の数字が残るため）
+    connect(this, &EncodeController::changed, this, [this] {
+        if (!refused_) return;
+        refused_ = false;
+        status_.clear();
+        emit stateChanged();
+    });
 }
 
 // ==============================================================
@@ -639,12 +649,15 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool 
     const double F    = double(tileW()) * double(tileH()) * chromaElemsPerPixel(chroma()) * (out10() ? 2 : 1);   // 1 面
     const bool   comp = es().xfer_codec != "none";
 
+    const double encodeB = (ring + kNvencFrames) * F;       // エンコードする GPU（1 タイル）
+    const double sendB   = (comp ? kSendFrames : ring) * F;  // 別 GPU へ送るときの表示用 GPU（1 タイル）
+    const double recvB   = (comp ? 2 : 0) * F;               // 受け取る GPU（1 タイル）
     std::map<int, double> need;   // CUDA のデバイス → バイト
     for (int dev : tileGpuMap) {
-        need[dev] += ring * F + kNvencFrames * F;
+        need[dev] += encodeB;
         if (dev == g_openglDeviceID) continue;
-        if (comp) { need[g_openglDeviceID] += kSendFrames * F; need[dev] += 2 * F; }
-        else      { need[g_openglDeviceID] += ring * F; }
+        need[g_openglDeviceID] += sendB;
+        need[dev] += recvB;
     }
 
     for (auto& [dev, bytes] : need) {
@@ -654,6 +667,7 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool 
     }
 
     QStringList shortList, logList;
+    std::set<int> shortDevs;
     for (const auto& [dev, bytes] : need) {
         unsigned long long freeB = 0, totalB = 0;
         if (!gpuMemoryInfo(dev, freeB, totalB)) {
@@ -663,14 +677,47 @@ QString EncodeController::vramShortage(const std::vector<int>& tileGpuMap, bool 
         const double usable = double(freeB) - kVramKeepBytes;
         logList << QString("GPU%1 見積もり %2 GB / 使える %3 GB（空き %4 GB）")
                        .arg(dev).arg(bytes / 1e9, 0, 'f', 2).arg(usable / 1e9, 0, 'f', 2).arg(freeB / 1e9, 0, 'f', 2);
-        if (bytes > usable)
+        if (bytes > usable) {
+            shortDevs.insert(dev);
             shortList << QString("GPU%1: 必要 %2 GB / 使える %3 GB")
-                             .arg(dev).arg(bytes / 1e9, 0, 'f', 1).arg(std::max(0.0, usable) / 1e9, 0, 'f', 1);
+                             .arg(dev).arg(bytes / kShownGB, 0, 'f', 1).arg(std::max(0.0, usable) / kShownGB, 0, 'f', 1);
+        }
     }
     qInfo().noquote() << "[encode] VRAM" << (compact ? "（待ち行列を短く）:" : ":") << logList.join("・");
     if (shortList.isEmpty()) return {};
-    return QString("VRAM が足りません（%1）。その GPU の重みを下げてください")
-        .arg(shortList.join("・"));
+
+    // エンコードの重みを変えれば入る割り振りがあるときだけ、重みを下げるよう案内する（空きが不明の GPU は入るとみなす）
+    const auto usableBytes = [&](int dev) {
+        unsigned long long freeB = 0, totalB = 0;
+        return gpuMemoryInfo(dev, freeB, totalB) ? double(freeB) - kVramKeepBytes : 1e15;
+    };
+    const int total = int(tileGpuMap.size());
+    bool   displayEncodes = false;
+    int    others = 0;      // 表示用のほかに使える GPU の数
+    double room   = 0.0;    // そこに入るタイルの数
+    for (const auto& g : g_GPUInfo) {
+        if (!gpuBlock(g).isEmpty()) continue;
+        if (g.deviceID == g_openglDeviceID) { displayEncodes = true; continue; }
+        others++;
+        room += std::floor(std::max(0.0, usableBytes(g.deviceID) - kGpuFixedBytes) / (encodeB + recvB));
+    }
+    int least = 0;          // 表示用 GPU の一番少ないタイル数（重み 1・ほかは 10。updateTileAllocation と同じ丸め）
+    if (displayEncodes) {
+        const int sum = 1 + 10 * others, own = total / sum;
+        least = own + (own + others * (10 * total / sum) < total ? 1 : 0);
+    }
+    const double displayUsable = usableBytes(g_openglDeviceID);
+    bool canMove = false;
+    for (int n = least; n <= (displayEncodes ? total : 0) && !canMove; n++)
+        canMove = total - n <= room && n * encodeB + (total - n) * sendB + (n ? kGpuFixedBytes : 0.0) <= displayUsable;
+    QString advice = "その GPU の重みを下げて";
+    if (!canMove) {
+        const QString decode = g_GPUInfo.size() < 2 ? QString()
+            : QString("デコード設定で%1 GPU の重みを下げて").arg(shortDevs.count(g_openglDeviceID) ? "表示用" : "その");
+        if (chroma() == CHROMA_420) advice = decode.isEmpty() ? QString("ほかのアプリを閉じて") : decode;
+        else                        advice = decode.isEmpty() ? QString("色差を変えて") : "色差を変えるか、" + decode;
+    }
+    return QString("VRAM が足りません（%1）。%2ください").arg(shortList.join("・"), advice);
 }
 
 QString EncodeController::summary() const
@@ -974,6 +1021,7 @@ void EncodeController::setProgress(int value)
 void EncodeController::refuseStart(const QString& why)
 {
     status_ = why;
+    refused_ = true;
     finished_ok_ = false;
     emit stateChanged();
 }
@@ -1008,7 +1056,7 @@ void EncodeController::start()
         si.refresh();
         if (si.isValid() && si.bytesAvailable() >= 0 && need > double(si.bytesAvailable())) {
             refuseStart(QString("保存先の空き容量が足りません（必要 %1 GB / 空き %2 GB）")
-                            .arg(need / 1e9, 0, 'f', 1).arg(si.bytesAvailable() / 1e9, 0, 'f', 1));
+                            .arg(need / kShownGB, 0, 'f', 1).arg(si.bytesAvailable() / kShownGB, 0, 'f', 1));
             return;
         }
     }
@@ -1055,6 +1103,7 @@ void EncodeController::start()
     fpsTimer_.invalidate();
     totalTimer_.start();
     status_ = "エンコード中";
+    refused_ = false;
     emit changed();
     emit stateChanged();
     emit progressChanged();
@@ -1110,6 +1159,7 @@ void EncodeController::encodeFailed(const QString& message)
     progress_ = 0;
     status_ = message;   // 「開始できません: …」「中断: …」（VideoEngine が付ける）
     emit changed();
+    refused_ = message.startsWith("開始できません");   // changed で消えないよう、その後に
     emit stateChanged();
     emit progressChanged();
 }

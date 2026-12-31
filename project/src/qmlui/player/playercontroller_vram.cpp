@@ -24,7 +24,7 @@ QString PlayerController::openVramShortage() const
         if (double(freeB) >= vramKeepBytes(totalB)) continue;
         shortList << QString("GPU%1%2: 空き %3 GB（%4 GB 以上必要）")
                          .arg(d).arg(d == g_openglDeviceID ? tr("（表示用）") : QString())
-                         .arg(freeB / 1e9, 0, 'f', 1).arg(vramKeepBytes(totalB) / 1e9, 0, 'f', 1);
+                         .arg(freeB / kShownGB, 0, 'f', 1).arg(vramKeepBytes(totalB) / kShownGB, 0, 'f', 1);
     }
     if (shortList.isEmpty()) return {};
     return tr("VRAM が不足しているため、この動画を再生できません。\n\n%1\n\n"

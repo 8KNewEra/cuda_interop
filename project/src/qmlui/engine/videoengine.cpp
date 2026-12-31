@@ -811,8 +811,8 @@ bool VideoEngine::ensureSdr()
     if (!frames_.valid()) return false;
     size_t freeB = 0, totalB = 0;
     if (!frames_.hasSdr() && CUDA_OK(cudaMemGetInfo(&freeB, &totalB)) && double(frames_.planeBytes()) > double(freeB) - vramKeepBytes(totalB)) {
-        sdrShortage_ = QString("必要 %1 GB／空き %2 GB（GPU 全体 %3 GB）").arg((frames_.planeBytes() + vramKeepBytes(totalB)) / 1e9, 0, 'f', 1)
-                           .arg(freeB / 1e9, 0, 'f', 1).arg(totalB / 1e9, 0, 'f', 1);
+        sdrShortage_ = QString("必要 %1 GB／空き %2 GB（GPU 全体 %3 GB）").arg((frames_.planeBytes() + vramKeepBytes(totalB)) / kShownGB, 0, 'f', 1)
+                           .arg(freeB / kShownGB, 0, 'f', 1).arg(totalB / kShownGB, 0, 'f', 1);
         qWarning().noquote() << "[VideoEngine] SDR に直すための VRAM が足りない（" + sdrShortage_ + "）";
         return false;
     }

@@ -17,5 +17,8 @@
 
 constexpr double kVramKeepRatio = 0.10;
 
+// 画面に出す量の 1 GB（1024 刻み。性能 HUD・タスク マネージャー・エクスプローラーと同じ数え方）。ログと資料の実測は 1000 刻みのまま
+constexpr double kShownGB = 1024.0 * 1024.0 * 1024.0;
+
 // 全体 totalBytes のうち残しておく量（バイト）
 inline double vramKeepBytes(std::size_t totalBytes) { return double(totalBytes) * kVramKeepRatio; }

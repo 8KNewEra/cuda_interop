@@ -11,6 +11,7 @@
 //   写し先と作業領域を表示用 GPU に常駐させない（32K 10bit で写し先だけ 4.25 GB。再生中の余裕を食っていた）
 // ==============================================================
 #include "src/qmlui/engine/videoengine.h"
+#include "src/main/vrampolicy.h"
 #include "src/qmlui/diag/gpumemlog.h"
 #include "src/main/apicheck.h"
 
@@ -235,7 +236,7 @@ void VideoEngine::doScreenshot(const VideoFrame& Frame, bool keepAlpha)
                       + kEncoderBytes + kShotKeepBytes;
     if (freeB >= 0 && need > freeB) {
         const QString nums = QString("必要 %1 GB／空き %2 GB（GPU%3。いちばん空いている GPU）")
-                                 .arg(need / 1e9, 0, 'f', 1).arg(freeB / 1e9, 0, 'f', 1).arg(job.dev);
+                                 .arg(need / kShownGB, 0, 'f', 1).arg(freeB / kShownGB, 0, 'f', 1).arg(job.dev);
         qWarning().noquote() << "スクリーンショット中止: VRAM が足りない（" + nums + "）";
         emit screenshotFailed(QStringLiteral("warning"), tr("VRAM 不足"),
                               tr("VRAM が不足しているため、画像を保存できません。\n\n%1").arg(nums));

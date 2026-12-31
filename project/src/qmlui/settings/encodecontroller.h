@@ -329,6 +329,7 @@ private:
     bool canceled_ = false;
     bool finished_ok_ = false;
     QString status_;
+    bool refused_ = false;          // status_ が始められなかった理由（設定を変えたら消す）
     int  progress_ = 0;
     QTimer statsTimer_;               // 設定画面を開いている間だけ動く（1 秒）
     // エンコード速度の計測
