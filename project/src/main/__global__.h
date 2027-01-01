@@ -128,6 +128,7 @@ struct AppSettings
     int  log_lut_out = LOG_OUT_LUT_SDR; //   LUT の結果（LogOut の LUT_SDR / LUT_PQ / LUT_HLG）
     bool log_lut_full = false;          //   LUT の 0..1 の意味: false = 64..940（ビデオ）、true = 0..1023（フル）
     int  hmd_screen_w10 = 26, hmd_screen_d10 = 20;   // HMD: 普通の映像を映すスクリーンの幅（16:9 のとき）と距離（0.1 m 単位）
+    bool hmd_on = false;                // HMD に表示（次の起動でも同じ）
     int  hmd_ray_down = 50;             // HMD: レーザーを下げる角度（度。0..60）
     QStringList recent_files;           // 最近開いた動画（新しい順。HMD のファイル一覧）
     QStringList hmd_folders;            // HMD のファイル一覧に出す登録フォルダ

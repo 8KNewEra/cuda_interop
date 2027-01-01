@@ -270,7 +270,7 @@ flowchart LR
 |---|---|---|
 | `player` | PlayerController | 状態（`fileOpen` / `playing` / `controlsEnabled` …）、位置と範囲、表示トグル、画像処理、情報、操作の `Q_INVOKABLE` |
 | `encoder` | EncodeController | エンコード設定の値・選択肢・GPU 表・進捗、`setValue(key, v)` / `start()` / `cancel()` |
-| `hmd` | HmdOutput | HMD への表示の `on`・`busy`（終わりの途中）・`status`（`RENDER_CORE.md` 10） |
+| `hmd` | HmdOutput | HMD への表示の `on`（次の起動でも覚える）・`busy`（終わりの途中）・`status`・`rayDown`（レーザーの角度）（`RENDER_CORE.md` 10） |
 | `audioRoute` | AudioRoute | HMD に映している間の音の出力先 `hmdOutput` と、その候補 `options`（`RENDER_CORE.md` 10.1） |
 | `hmdLibrary` | HmdLibrary | HMD のファイル一覧。登録フォルダ `folders`・`addFolder()`・`removeFolder(i)`（`RENDER_CORE.md` 10.2） |
 | `decodeSettings` | DecodeSettings | GPU ごとの重み、転送の圧縮、`apply(reopen)` / `cancel()` |
@@ -344,7 +344,7 @@ flowchart LR
 - ファイルのドロップで開ける（`isSupportedFile` で判定）。見える窓に来たドロップは QuickInputForwarder が見えない QQuickWindow へ渡し、
   いつも「コピー」と答える（「移動」と答えると、渡した側が元のファイルを消すことがある）。
 - 起動時に渡されたファイル（エクスプローラーの「プログラムから開く」・exe へのドロップ・コマンドライン）は、窓が出てから `openFile` で開く
-  （`main.cpp` の `takeStartupFile` → `QmlApp::run`）。このときだけ作業フォルダを exe のフォルダへ移す: `setting.ini` とログは作業フォルダに置くので、
+  （`main.cpp` の `takeStartupArgs` → `QmlApp::run`）。このとき（と `--hmd` のとき。`RENDER_CORE.md` 10.6）だけ作業フォルダを exe のフォルダへ移す: `setting.ini` とログは作業フォルダに置くので、
   そのままだと開いたファイルのフォルダに作られる。
   - **動いている窓があればそこで開く**（`src/main/openrequest.h`。2026-12-23）: 窓ごとに VRAM を数 GB 使うので、開くたびに窓を増やさない。
     起動した直後（ログ・GPU の準備より前）に、印の付いた窓を手前から順に探して WM_COPYDATA でパスを渡し、受けた窓があればそのまま終わる。

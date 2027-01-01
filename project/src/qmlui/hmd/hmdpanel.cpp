@@ -99,7 +99,7 @@ bool HmdPanel::enabled(Item item) const
     if (item == None || (item >= Return) != files_) return false;   // 一覧を出している間は、ほかのボタンは無い
     if (item >= File0) return item - File0 < int(list_.entries.size());
     if ((item == Audio || (item >= Volume && item <= Quit)) && !setting_) return false;
-    if (item >= Vr0 && item <= Stereo3) return !player_.name.isEmpty();
+    if (item >= Vr0 && item <= Stereo3) return hasVideo();
     if (item >= Smaller && item <= Farther && player_.vrView) return false;   // スクリーンは普通の映像だけ
     switch (item) {
     case Smaller: return screenW_ > int(kScreenMin * 10);
@@ -199,7 +199,7 @@ HmdPanel::Action HmdPanel::pointer(bool on, QPointF at, bool down, bool pressed,
     case Slower: return { Slower, 0, nextSpeed(-1) };
     case Normal: return { Normal, 0, 1.0 };
     case Faster: return { Faster, 0, nextSpeed(1) };
-    case Files:  files_ = true;  return { Files };
+    case Files:  return openFiles();
     case Return: files_ = false; return {};
     default: break;
     }
@@ -271,9 +271,8 @@ void HmdPanel::draw(QImage& image, const Look& k, int frame) const
     if (k.hmd > 0) rate(QStringLiteral("HMD %1 fps").arg(k.hmd), k.hmdSlow);
     p.setFont(font(30, true));
     const QRectF name(40, 28, right - 40 - 12, 44);
-    const bool open = !player_.name.isEmpty();
-    p.setPen(open ? kText : kMuted);
-    p.drawText(name, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(open ? player_.name : QStringLiteral("ファイルを開いていません"), Qt::ElideMiddle, int(name.width())));
+    p.setPen(hasVideo() ? kText : kMuted);
+    p.drawText(name, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(hasVideo() ? player_.name : QStringLiteral("ファイルを開いていません"), Qt::ElideMiddle, int(name.width())));
 
     // シークバーと時刻
     if (enabled(Seek)) {

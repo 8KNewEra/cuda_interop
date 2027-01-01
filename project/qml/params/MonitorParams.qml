@@ -308,7 +308,7 @@ ColumnLayout {
     Choice {
         title: "HMD に表示"
         status: hmd.status
-        tip: "SteamVR でつないだ HMD に表示（Ctrl + H）\nトリガー: 操作パネル、A / X: 再生 / 一時停止、B / Y: 正面を合わせる\nスティック 左右: 10 秒移動、上下: スクリーンの大きさ"
+        tip: "SteamVR でつないだ HMD に表示（Ctrl + H）\nオンのまま終了すると、次の起動でもオン\nトリガー: 操作パネル、A / X: 再生 / 一時停止、B / Y: 正面を合わせる\nスティック 左右: 10 秒移動、上下: スクリーンの大きさ"
         pickable: !hmd.busy
         options: [{ text: "オフ", value: false }, { text: "オン", value: true, tip: "VR 映像は頭の向きに合わせて、普通の映像は正面のスクリーンに表示" }]
         value: hmd.on

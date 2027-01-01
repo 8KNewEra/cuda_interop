@@ -2,7 +2,6 @@
 #include "src/qmlui/hmd/hmdpanel.h"
 
 #include <QDebug>
-#include <tlhelp32.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -38,21 +37,6 @@ const char* stateName(XrSessionState s)
     default:                            return "不明";
     }
 }
-// SteamVR のプロセス。vrcompositor は HMD がつながってから動く
-HmdSession::SteamVr findSteamVr()
-{
-    HmdSession::SteamVr s;
-    const HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (h == INVALID_HANDLE_VALUE) return s;
-    PROCESSENTRY32W e{};
-    e.dwSize = sizeof(e);
-    for (BOOL more = Process32FirstW(h, &e); more; more = Process32NextW(h, &e)) {
-        if      (!_wcsicmp(e.szExeFile, L"vrserver.exe"))     s.server = e.th32ProcessID;
-        else if (!_wcsicmp(e.szExeFile, L"vrcompositor.exe")) s.compositor = e.th32ProcessID;
-    }
-    CloseHandle(h);
-    return s;
-}
 template <size_t N> void copyText(char (&to)[N], const char* from) { snprintf(to, N, "%s", from); }
 } // namespace
 
@@ -75,7 +59,7 @@ bool HmdSession::open(const std::atomic<bool>& stop, std::string& error)
 {
     if (!xr_.load(error)) return false;
     logLine("ランタイム: %s", xr_.json.c_str());
-    steam_ = xr_.json.find("steamxr") != std::string::npos;
+    steam_ = SteamVr::isRuntime();
     if (!connect(stop, error)) return false;
 
     XrGraphicsBindingD3D11KHR gfx{ XR_TYPE_GRAPHICS_BINDING_D3D11_KHR };
@@ -96,7 +80,7 @@ bool HmdSession::createSpace(std::string& error)
     XrReferenceSpaceType kind[16] = {};
     if (!ok(xr_.EnumerateReferenceSpaces(session_, 16, &kinds, kind), "xrEnumerateReferenceSpaces", error)) return false;
     const bool stage = std::find(kind, kind + kinds, XR_REFERENCE_SPACE_TYPE_STAGE) != kind + kinds;
-    rs.referenceSpaceType = stage ? XR_REFERENCE_SPACE_TYPE_STAGE : XR_REFERENCE_SPACE_TYPE_LOCAL;
+    rs.referenceSpaceType = spaceType_ = stage ? XR_REFERENCE_SPACE_TYPE_STAGE : XR_REFERENCE_SPACE_TYPE_LOCAL;
     logLine("位置の基準: %s", stage ? "STAGE（部屋の床）" : "LOCAL");
     rs.poseInReferenceSpace = kIdentity;
     return ok(xr_.CreateReferenceSpace(session_, &rs, &space_), "xrCreateReferenceSpace", error);
@@ -137,7 +121,7 @@ bool HmdSession::connect(const std::atomic<bool>& stop, std::string& error)
     for (;;) {
         if (!createInstance(stop, error)) return false;
         if (createDevice(stop, error)) return true;
-        if (stop || !steam_ || findSteamVr() == steamVr_) return false;
+        if (stop || !steam_ || SteamVr::find() == steamVr_) return false;
         logLine("SteamVR が起動し直したので、つなぎ直す");
         dropInstance();
     }
@@ -153,41 +137,35 @@ bool HmdSession::createInstance(const std::atomic<bool>& stop, std::string& erro
     gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     XrResult r = XR_ERROR_FORM_FACTOR_UNAVAILABLE;
     const ULONGLONG start = GetTickCount64();
-    ULONGLONG since = 0;   // steamVr_ になった時刻（0 = 始めから動いていた）
     bool waited = false;
-    if (steam_) steamVr_ = findSteamVr();
+    SteamVrWatch watch;
+    if (steam_) watch.seen = SteamVr::find();
     while (!stop) {
         const ULONGLONG now = GetTickCount64();
-        if (steam_)
-            if (const SteamVr p = findSteamVr(); !(p == steamVr_)) {
-                dropInstance();
-                steamVr_ = p;
-                since = now;
-            }
-        // 動き出した直後は待つ。vrcompositor が見つからない環境でも、20 秒たてば試す
-        const bool ready = !steam_ || (steamVr_.server && now - since >= (steamVr_.compositor ? 3000u : 20000u));
-        if (ready) {
+        if (steam_ && watch.update(SteamVr::find(), now)) dropInstance();
+        if (!steam_ || watch.ready(now)) {
             if (!instance_ && !makeInstance(error)) {
                 if (!waited) return false;   // 待たずに失敗したのは、設定などの問題
                 logLine("つなげないので、やり直す: %s", error.c_str());
                 error.clear();
                 dropInstance();
-                since = now;
+                watch.since = now;
             } else {
                 r = xr_.GetSystem(instance_, &gi, &system_);
                 if (r == XR_ERROR_INSTANCE_LOST || r == XR_ERROR_RUNTIME_FAILURE) {   // SteamVR が終わりかけている
                     dropInstance();
-                    since = now;
+                    watch.since = now;
                     r = XR_ERROR_FORM_FACTOR_UNAVAILABLE;
                 } else if (r != XR_ERROR_FORM_FACTOR_UNAVAILABLE) break;
             }
         }
         if (now - start >= 180000) break;
-        if (!waited) logLine("HMD がつながるのを待つ（3 分まで%s）", !steam_ ? "" : steamVr_.server ? "。SteamVR は起動している" : "。SteamVR は起動していない");
+        if (!waited) logLine("HMD がつながるのを待つ（3 分まで%s）", !steam_ ? "" : watch.seen.server ? "。SteamVR は起動している" : "。SteamVR は起動していない");
         waited = true;
         for (int i = 0; i < 5 && !stop; ++i) Sleep(200);
     }
     if (stop) return false;
+    steamVr_ = watch.seen;
     if (waited && XR_SUCCEEDED(r)) logLine("HMD がつながった（%.0f 秒）", (GetTickCount64() - start) / 1000.0);
     if (r == XR_ERROR_FORM_FACTOR_UNAVAILABLE) { error = "HMD が見つかりません。HMD を PC につなぎ、SteamVR の部屋が見える状態にしてください。"; return false; }
     if (!ok(r, "xrGetSystem", error)) return false;
@@ -216,7 +194,7 @@ bool HmdSession::createDevice(const std::atomic<bool>& stop, std::string& error)
     // HMD をつないだ直後は、GPU がまだ決まっていない（どの GPU とも合わない番号が返る）ことがあるので、30 秒まで聞き直す
     for (int t = 0; t < 60 && !stop; ++t) {
         if (t) Sleep(500);
-        if (steam_ && !(findSteamVr() == steamVr_)) { error = "SteamVR が起動し直した"; return false; }
+        if (steam_ && !(SteamVr::find() == steamVr_)) { error = "SteamVR が起動し直した"; return false; }
         XrGraphicsRequirementsD3D11KHR need{ XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR };
         if (!ok(xr_.GetD3D11GraphicsRequirementsKHR(instance_, system_, &need), "xrGetD3D11GraphicsRequirementsKHR", error)) return false;
         for (UINT i = 0; factory->EnumAdapters1(i, adapter_.ReleaseAndGetAddressOf()) == S_OK; ++i) {
@@ -439,6 +417,13 @@ bool HmdSession::poll()
         if (r == XR_EVENT_UNAVAILABLE) break;
         if (XR_FAILED(r)) { logLine("xrPollEvent: %s", text(r).c_str()); lost_ = true; return false; }
         if (e.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) { logLine("ランタイムが終了した"); lost_ = true; return false; }
+        if (e.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+            const auto& c = reinterpret_cast<const XrEventDataReferenceSpaceChangePending&>(e);
+            if (c.referenceSpaceType != spaceType_) continue;
+            logLine("位置の基準が替わる");
+            spaceMoveAt_ = std::max<XrTime>(c.changeTime, 1);
+            continue;
+        }
         if (e.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
         state_ = reinterpret_cast<const XrEventDataSessionStateChanged&>(e).state;
         logLine("[状態] %s", stateName(state_));
@@ -457,6 +442,13 @@ bool HmdSession::poll()
         }
     }
     return !ended_;
+}
+
+bool HmdSession::spaceMoved(XrTime now)
+{
+    if (!spaceMoveAt_ || now < spaceMoveAt_) return false;
+    spaceMoveAt_ = 0;
+    return true;
 }
 
 bool HmdSession::beginFrame(Frame& f, std::string& error)
@@ -518,10 +510,15 @@ bool HmdSession::submitBlack(const Frame& f, std::string& error)
     });
     if (!done) return false;
     if (FAILED(hr)) { error = "黒い絵を作れない（" + std::to_string(hr) + "）"; return false; }
-    shown_[0] = f.eye[0];
-    shown_[1] = f.eye[1];
+    movePicture(f);
     hasPicture_ = true;
     return true;
+}
+
+void HmdSession::movePicture(const Frame& f)
+{
+    shown_[0] = f.eye[0];
+    shown_[1] = f.eye[1];
 }
 
 bool HmdSession::submitPanel(const void* rgba, int bytesPerLine, std::string& error)

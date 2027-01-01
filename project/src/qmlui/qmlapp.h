@@ -12,11 +12,11 @@
 // ==============================================================
 
 class QApplication;
-class QString;
+struct StartupArgs;   // src/main/startupfile.h
 
 namespace QmlApp {
 void prepare();
-int  run(QApplication& app, const QString& startupFile);   // startupFile: 窓が出たら開くファイル（空 = 無し）
+int  run(QApplication& app, const StartupArgs& args);   // args: 窓が出たらすること
 }
 
 #endif // QMLAPP_H

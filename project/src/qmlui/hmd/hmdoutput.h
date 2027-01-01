@@ -13,11 +13,15 @@
 
 #include <QObject>
 #include <QString>
+#include <QThreadPool>
+#include <QTimer>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 
 class VideoEngine;
+struct SteamVrWatch;
 
 class HmdOutput : public QObject
 {
@@ -34,7 +38,9 @@ public:
     bool    on() const     { return on_; }
     bool    busy() const   { return thread_.joinable() && !on_; }
     QString status() const { return status_; }
-    void    setOn(bool on);
+    void    setOn(bool on);                        // 画面のスイッチ・Ctrl + H・HMD の中の「終了」。設定に残す
+    void    show();                                // オンにする。設定には残さない（--hmd）。終わりの途中なら、終わってから
+    void    restore();                             // 起動したとき: 前にオンのままだったら、オンにする
     int     rayDown() const { return rayDown_; }
     void    setRayDown(int degrees);
     bool    showing() const { return showing_; }   // HMD に映っている（つながるのを待っている間は false）
@@ -63,6 +69,9 @@ signals:
     void alertClosed();                            // HMD の中で知らせの OK を押した
 
 private:
+    void start(bool quiet);
+    void begin();                            // スレッドを始める
+    void look();                             // SteamVR が動き出したか（待っている間、2 秒ごと）
     void run();                              // スレッドの中身
     void loop(class HmdSession& session);
     void act(const HmdPanel::Action& a, quint64 listSerial);   // スレッドから: パネルで押されたもの（正面合わせは loop）
@@ -75,6 +84,12 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<int>  rayDown_;
     bool    on_ = false, showing_ = false;
+    QTimer  waitTimer_;                      // SteamVR が動き出すのを待っている間だけ動く（on_ は true、スレッドは無い）
+    QThreadPool lookPool_;                   // プロセスの一覧は数 ms かかるので、裏で調べる
+    bool    looking_ = false;
+    std::unique_ptr<SteamVrWatch> watch_;   // 待っている間の SteamVR の様子
+    bool    again_ = false;                  // 終わりの途中に show が来た: 終わったら始める
+    bool    quiet_ = false;                  // 自分で始めた: 映る前の失敗は知らせない（ログだけ）
     std::mutex playerMutex_;
     HmdPlayer  player_;                      // playerMutex_
     HmdFiles   files_;                       // 同上

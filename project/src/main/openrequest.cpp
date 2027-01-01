@@ -21,6 +21,12 @@ BOOL CALLBACK collect(HWND w, LPARAM p)
     if (GetPropW(w, kWindowProp) && IsWindowVisible(w)) reinterpret_cast<std::vector<HWND>*>(p)->push_back(w);
     return TRUE;
 }
+std::vector<HWND> markedWindows()   // 手前の窓から順に = 最後に使った窓が先
+{
+    std::vector<HWND> w;
+    EnumWindows(collect, reinterpret_cast<LPARAM>(&w));
+    return w;
+}
 }
 
 bool sendOpenRequest(const std::wstring& path)
@@ -31,13 +37,11 @@ bool sendOpenRequest(const std::wstring& path)
         if (r != WAIT_OBJECT_0 && r != WAIT_ABANDONED) { CloseHandle(g_startMutex); g_startMutex = nullptr; }
     }
 
-    std::vector<HWND> windows;
-    EnumWindows(collect, reinterpret_cast<LPARAM>(&windows));   // 手前の窓から順に来る = 最後に使った窓が先
     COPYDATASTRUCT cd = {};
     cd.dwData = kMagic;
     cd.cbData = DWORD(path.size() * sizeof(wchar_t));
     cd.lpData = const_cast<wchar_t*>(path.data());
-    for (HWND w : windows) {
+    for (HWND w : markedWindows()) {
         DWORD pid = 0;
         GetWindowThreadProcessId(w, &pid);
         AllowSetForegroundWindow(pid);   // 受けた窓が自分を前に出せるように（前に出す権利は今起動したこのプロセスにある）
@@ -57,6 +61,8 @@ void openRequestStartupDone()
     CloseHandle(g_startMutex);
     g_startMutex = nullptr;
 }
+
+bool openRequestWindowExists() { return !markedWindows().empty(); }
 
 void markOpenRequestWindow(void* hwnd)
 {

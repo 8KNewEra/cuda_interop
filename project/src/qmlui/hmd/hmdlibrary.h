@@ -29,7 +29,6 @@ public:
     Q_INVOKABLE void removeFolder(int index);
 
     void noteOpened(const QString& path);     // 開けた動画。最近のファイルの先頭に入れる
-    const QString& current() const { return current_; }
 
     // ---- HMD のパネルから ----
     void open();                              // 一覧を開いた

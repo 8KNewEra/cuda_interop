@@ -64,9 +64,14 @@ int main(int argc, char *argv[])
         return DriverProfile::applyFromCommandLine();
     }
 
-    const QString startupFile = takeStartupFile();   // ログ・設定より先（作業フォルダを移す）
+    const StartupArgs args = takeStartupArgs();   // ログ・設定より先（作業フォルダを移す）
     // もう動いている窓があれば、そこで開いてもらって終わる（ログのファイルを作り直すより前に）
-    if (!startupFile.isEmpty() && sendOpenRequest(startupFile.toStdWString())) return 0;
+    if (args.hmd) {
+        if (sendOpenRequest(kOpenRequestHmd)) {
+            if (!args.file.isEmpty()) sendOpenRequest(args.file.toStdWString());
+            return 0;
+        }
+    } else if (!args.file.isEmpty() && sendOpenRequest(args.file.toStdWString())) return 0;
     installFileLog();
     FfmpegLog::install();   // FFmpeg のログも Qt のログへ（同じ内容はファイルごとに 1 回）
     QmlApp::prepare();   // QApplication を作る前（vsync の方針・グラフィックス API・スタイル）
@@ -85,7 +90,7 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    const int rc = QmlApp::run(app, startupFile);
+    const int rc = QmlApp::run(app, args);
     closeFileLog();
     return rc;
 }

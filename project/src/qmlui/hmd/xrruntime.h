@@ -39,7 +39,7 @@ struct XrRuntime
     XR_FUNCTIONS(X)
 #undef X
 
-    std::string json, dll;   // 見つけた場所（記録用）
+    std::string json;   // 登録されていた JSON（記録用）
 
     // DLL を読み込んで、インスタンスを作るまでに使う関数を取る
     bool load(std::string& error);
@@ -48,6 +48,25 @@ struct XrRuntime
 
 private:
     PFN_xrGetInstanceProcAddr getProc_ = nullptr;
+};
+
+// 動いている SteamVR のプロセス（0 = 動いていない）。vrcompositor は HMD がつながってから動く
+struct SteamVr
+{
+    DWORD server = 0, compositor = 0;
+    bool operator==(const SteamVr& o) const { return server == o.server && compositor == o.compositor; }
+    static bool isRuntime();     // 登録されている OpenXR のランタイムが SteamVR か
+    static SteamVr find();       // 数 ms かかる
+};
+// SteamVR が動き出すのを待つ。動き出した直後につなぐと HMD の側からの起動とぶつかるので、落ち着くまで待つ
+//   （理由は HmdSession::createInstance）。時刻は GetTickCount64
+struct SteamVrWatch
+{
+    SteamVr   seen;              // 最後に見たもの
+    ULONGLONG since = 0;         // それを見始めた時刻（0 = 始めから動いていた）
+    bool update(const SteamVr& now, ULONGLONG ms) { if (now == seen) return false; seen = now; since = ms; return true; }   // true = 替わった
+    // vrcompositor が見つからない環境でも、20 秒たてば試す
+    bool ready(ULONGLONG ms) const { return seen.server && ms - since >= (seen.compositor ? 3000u : 20000u); }
 };
 
 std::string toUtf8(const std::wstring& s);

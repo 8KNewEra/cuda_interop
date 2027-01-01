@@ -1,5 +1,6 @@
 #include "src/qmlui/hmd/xrruntime.h"
 #include <openxr_loader_negotiation.h>
+#include <tlhelp32.h>
 #include <cstdio>
 #include <cstring>
 
@@ -59,6 +60,23 @@ std::string jsonString(const std::string& s, const char* key)
 }
 } // namespace
 
+bool SteamVr::isRuntime() { return activeRuntime().find(L"steamxr") != std::wstring::npos; }
+
+SteamVr SteamVr::find()
+{
+    SteamVr s;
+    const HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (h == INVALID_HANDLE_VALUE) return s;
+    PROCESSENTRY32W e{};
+    e.dwSize = sizeof(e);
+    for (BOOL more = Process32FirstW(h, &e); more; more = Process32NextW(h, &e)) {
+        if      (!_wcsicmp(e.szExeFile, L"vrserver.exe"))     s.server = e.th32ProcessID;
+        else if (!_wcsicmp(e.szExeFile, L"vrcompositor.exe")) s.compositor = e.th32ProcessID;
+    }
+    CloseHandle(h);
+    return s;
+}
+
 bool XrRuntime::load(std::string& error)
 {
     const std::wstring path = activeRuntime();
@@ -75,11 +93,10 @@ bool XrRuntime::load(std::string& error)
     wchar_t full[1024];
     const DWORD n = GetFullPathNameW(lib.c_str(), 1024, full, nullptr);
     if (n > 0 && n < 1024 && lib.find_first_of(L"\\/") != std::wstring::npos) lib = full;
-    dll = toUtf8(lib);
     // 読み込んだ DLL は放さない（ランタイムのスレッドが残っていることがある。2 回目からは同じものが返る）
     const HMODULE m = lib.find_first_of(L"\\/") != std::wstring::npos ? LoadLibraryExW(lib.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)
                                                                       : LoadLibraryW(lib.c_str());
-    if (!m) { error = "ランタイムの DLL を読み込めない（" + std::to_string(GetLastError()) + "）: " + dll; return false; }
+    if (!m) { error = "ランタイムの DLL を読み込めない（" + std::to_string(GetLastError()) + "）: " + toUtf8(lib); return false; }
 
     std::string entry = jsonString(text, "xrNegotiateLoaderRuntimeInterface");   // 名前を変えているランタイムがある
     if (entry.empty()) entry = "xrNegotiateLoaderRuntimeInterface";

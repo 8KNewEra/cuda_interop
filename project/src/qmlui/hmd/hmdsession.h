@@ -27,13 +27,8 @@ public:
     bool running() const { return running_; }
     bool lost() const    { return state_ == XR_SESSION_STATE_LOSS_PENDING || lost_; }   // 接続が切れて終わった
     bool visible() const { return state_ == XR_SESSION_STATE_VISIBLE || state_ == XR_SESSION_STATE_FOCUSED; }
+    bool spaceMoved(XrTime now);   // 位置の基準が替わった（HMD のメニューで正面を合わせたなど）。1 回だけ true
     void requestExit();
-
-    struct SteamVr   // 動いている SteamVR のプロセス（0 = 動いていない）
-    {
-        DWORD server = 0, compositor = 0;
-        bool operator==(const SteamVr& o) const { return server == o.server && compositor == o.compositor; }
-    };
 
     struct Eye { XrPosef pose{}; XrFovf fov{}; };
     struct Frame
@@ -55,6 +50,9 @@ public:
     // 何も映さない間の、真っ黒の絵。外している間も、映すものが無くても、いつも同じレイヤーを渡し続ける:
     //   1 枚も渡さないコマを挟むと、SteamVR が絵の分の GPU のメモリを取り直し、前の分を放さない（RENDER_CORE.md 10.5）
     bool submitBlack(const Frame& f, std::string& error);
+    // 渡してある絵（真っ黒）を、今の頭の向きと位置で描いたことにする。毎コマ呼ぶ。
+    //   ランタイムは板とレーザーも絵の向きと位置を基準に重ねるので、古いままだと手や頭とずれて見える（SteamVR ＋ PICO 4 Ultra。2027-01-02）
+    void movePicture(const Frame& f);
     bool hasPicture() const { return hasPicture_; }
     // 操作パネルの板と、コントローラーから伸びるレーザー（映像の手前に、ランタイムが重ねる）
     struct Overlay
@@ -109,10 +107,12 @@ private:
     XrInstance instance_ = XR_NULL_HANDLE;
     XrSystemId system_ = XR_NULL_SYSTEM_ID;
     bool    steam_ = false;     // ランタイムは SteamVR
-    SteamVr steamVr_;           // instance_ を作ったときの（待っている間は、最後に見た）SteamVR
+    SteamVr steamVr_;           // instance_ を作ったときの SteamVR
     XrSession  session_ = XR_NULL_HANDLE;
     XrSpace    space_ = XR_NULL_HANDLE;   // 頭の位置の基準（部屋に固定）
     XrSessionState state_ = XR_SESSION_STATE_UNKNOWN;
+    XrReferenceSpaceType spaceType_ = XR_REFERENCE_SPACE_TYPE_STAGE;
+    XrTime spaceMoveAt_ = 0;   // 位置の基準が替わる時刻（0 = 無い）
     bool running_ = false, ended_ = false, lost_ = false;
     Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter_;
     Microsoft::WRL::ComPtr<ID3D11Device> dev_;

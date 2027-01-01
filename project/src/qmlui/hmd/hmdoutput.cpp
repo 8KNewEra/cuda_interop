@@ -125,7 +125,11 @@ HmdEye eyeFrom(const HmdSession::Eye& v, const XrVector3f& center, float yaw)
 } // namespace
 
 HmdOutput::HmdOutput(VideoEngine* engine, QObject* parent) : QObject(parent), engine_(engine), rayDown_(g_AppSettings.hmd_ray_down),
-      screenW_(std::clamp(g_AppSettings.hmd_screen_w10 / 10.0f, kScreenMin, kScreenMax)), screenDist_(std::clamp(g_AppSettings.hmd_screen_d10 / 10.0f, kDistMin, kDistMax)) {}
+      screenW_(std::clamp(g_AppSettings.hmd_screen_w10 / 10.0f, kScreenMin, kScreenMax)), screenDist_(std::clamp(g_AppSettings.hmd_screen_d10 / 10.0f, kDistMin, kDistMax))
+{
+    lookPool_.setMaxThreadCount(1);
+    connect(&waitTimer_, &QTimer::timeout, this, &HmdOutput::look);
+}
 
 void HmdOutput::setRayDown(int degrees)
 {
@@ -138,6 +142,8 @@ void HmdOutput::setRayDown(int degrees)
 
 HmdOutput::~HmdOutput()
 {
+    waitTimer_.stop();
+    lookPool_.waitForDone();
     stop_ = true;
     if (thread_.joinable()) thread_.join();
     engine_->setHmdOn(false);
@@ -146,16 +152,67 @@ HmdOutput::~HmdOutput()
 void HmdOutput::setOn(bool on)
 {
     if (on == on_ || (on && busy())) return;
-    if (!on) {
-        on_ = showing_ = false;
-        stop_ = true;             // スレッドが終わると finished が来る
-        status_ = tr("終了しています…");
+    g_AppSettings.hmd_on = on;
+    if (on) { start(false); return; }
+    const bool waiting = waitTimer_.isActive();
+    waitTimer_.stop();
+    on_ = showing_ = false;
+    stop_ = true;             // スレッドが終わると finished が来る
+    status_ = waiting ? QString() : tr("終了しています…");
+    emit changed();
+}
+
+void HmdOutput::show()
+{
+    if (busy()) again_ = true;
+    else start(false);
+}
+
+void HmdOutput::restore() { if (g_AppSettings.hmd_on) start(true); }
+
+// SteamVR が動いていなければ、動き出すまで待つ。待っている間はスレッドも engine の準備も始めない
+//   （hmdOn_ の間は、画面の速さ優先の処理（一部だけ作る・速いフィルタ）が使えなくなるため）
+void HmdOutput::start(bool quiet)
+{
+    if (on_ || busy()) return;
+    on_ = true;
+    quiet_ = quiet;
+    const SteamVr s = SteamVr::find();
+    if (!SteamVr::isRuntime() || (s.server && s.compositor)) { begin(); return; }
+    watch_ = std::make_unique<SteamVrWatch>();
+    status_ = tr("SteamVR を待っています…");
+    waitTimer_.start(2000);
+    emit changed();
+}
+
+void HmdOutput::look()
+{
+    if (looking_) return;
+    looking_ = true;
+    lookPool_.start([this] {
+        const SteamVr s = SteamVr::find();
+        QMetaObject::invokeMethod(this, [this, s] {
+            looking_ = false;
+            if (!waitTimer_.isActive()) return;   // その間にオフにした
+            const ULONGLONG now = GetTickCount64();
+            watch_->update(s, now);
+            if (!watch_->ready(now)) return;
+            waitTimer_.stop();
+            begin();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void HmdOutput::begin()
+{
+    if (!engine_->setHmdOn(true)) {
+        on_ = false;
+        status_.clear();
         emit changed();
+        emit failed(tr("CUDA の準備に失敗しました。"));
         return;
     }
-    if (!engine_->setHmdOn(true)) { emit failed(tr("CUDA の準備に失敗しました。")); return; }
     qInfo().noquote() << "[mem] HMD を始める:" << gpuMemoryText();
-    on_ = true;
     stop_ = false;
     status_ = tr("HMD を待っています…");
     thread_ = std::thread([this] { run(); });
@@ -167,6 +224,7 @@ void HmdOutput::postShowing()
     QMetaObject::invokeMethod(this, [this] {
         if (!on_ || showing_) return;
         showing_ = true;
+        quiet_ = false;
         status_ = tr("表示中");
         emit changed();
     }, Qt::QueuedConnection);
@@ -232,12 +290,15 @@ void HmdOutput::finished(const QString& error)
     engine_->setHmdOn(false);
     qInfo().noquote() << "[mem] HMD を終えた:" << gpuMemoryText();
     on_ = showing_ = false;
+    const bool tell = !quiet_;
+    quiet_ = false;
     status_.clear();
     emit changed();
     if (!error.isEmpty()) {
         qWarning().noquote() << "[HMD]" << error;
-        emit failed(error);
+        if (tell) emit failed(error);
     }
+    if (std::exchange(again_, false)) start(false);
 }
 
 void HmdOutput::run()
@@ -295,6 +356,7 @@ void HmdOutput::loop(HmdSession& session)
     float   yaw = 0;
     XrVector3f center{};
     bool centered = false, stickUsed = false, shown = false, worn = false;
+    bool greeted = false;               // 始めてかぶったときの用を済ませた
     bool black = false;                 // 今渡してあるのは真っ黒の絵
     int errors = 0;
     HmdControls controls;
@@ -319,6 +381,7 @@ void HmdOutput::loop(HmdSession& session)
         if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
         if (std::exchange(worn, session.visible()) && !worn)
             QMetaObject::invokeMethod(this, [] { qInfo().noquote() << "[mem] HMD を外した:" << gpuMemoryText(); }, Qt::QueuedConnection);
+        if (f.draw && (session.spaceMoved(f.time) || controls.follow(f, now))) centered = false;
         const bool recenter = f.draw && session.visible() && (!centered || session.recenterPressed());
         if (recenter) {
             const XrQuaternionf& q = f.eye[0].pose.orientation;
@@ -341,6 +404,10 @@ void HmdOutput::loop(HmdSession& session)
         else if (pushed.item == HmdPanel::AlertOk)   // その間に PC で閉じて次の知らせに替わっていたら、次のは閉じない
             QMetaObject::invokeMethod(this, [this, alertRev] { if (alertRev == alertRev_) emit alertClosed(); }, Qt::QueuedConnection);
         else act(pushed, controls.panel.list().serial);
+        if (!greeted && f.draw && session.visible()) {
+            greeted = true;
+            if (!controls.panel.hasVideo()) act(controls.openFiles(f, now), 0);   // 動画を開いていない: 真っ暗なので、ファイル一覧を出す
+        }
         if (session.playPressed()) emit playPause();
         const float sx = session.stickX(), sy = session.stickY();
         if (!stickUsed && std::fabs(sx) > 0.7f) {
@@ -391,6 +458,7 @@ void HmdOutput::loop(HmdSession& session)
                 if (!black && ++errors >= 10) throw QString::fromStdString(err);
             }
         } else if (!session.hasPicture()) black = session.submitBlack(f, err);   // まだかぶっていない。外している間は、最後の絵を渡し続ける（endFrame）
+        if (black && f.draw) session.movePicture(f);
         const qint64 t0 = mono_now_ns();
         if (session.endFrame(f, black || drawn != HmdDrawn::None, controls.overlay(), err)) { if (!f.draw) errors = 0; }
         else if (++errors >= 10) throw QString::fromStdString(err);

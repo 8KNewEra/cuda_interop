@@ -33,6 +33,8 @@ void HmdControls::place(const HmdSession::Frame& f)
     const float yaw = std::atan2(d.x, -d.z), look = std::asin(std::clamp(d.y, -1.0f, 1.0f));
     const float pitch = std::max((std::fabs(look) > kLevel ? look : 0.0f) - kBelow, -1.4f);
     const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+    placedYaw_ = yaw;
+    placedHead_ = f.head();
     const XrVector3f center = add(f.head(), { sy * cp, sp, -cy * cp }, kDist);   // 閉じているとき（kH）のまん中
     // 縦軸で yaw、その後に横軸で pitch だけ回す（板の表は +z で、頭を向く）
     const float a = -0.5f * yaw, b = 0.5f * pitch;
@@ -49,8 +51,35 @@ void HmdControls::keep(qint64 nowNs)
 
 void HmdControls::close()
 {
-    open_ = ready_ = forAlert_ = false;
+    open_ = ready_ = forAlert_ = untouched_ = false;
     panel.release();
+}
+
+HmdPanel::Action HmdControls::openFiles(const HmdSession::Frame& f, qint64 nowNs)
+{
+    if (open_) return {};
+    place(f);
+    open_ = untouched_ = true;
+    const HmdPanel::Action act = panel.openFiles();
+    keep(nowNs);
+    return act;
+}
+
+bool HmdControls::follow(const HmdSession::Frame& f, qint64 nowNs)
+{
+    if (!open_ || !untouched_) return false;
+    const XrVector3f d = basisOf(f.eye[0].pose.orientation).forward, head = f.head();
+    const float yaw = std::atan2(d.x, -d.z);
+    auto moved = [&](float fromYaw, const XrVector3f& from, float angle, float dist) {
+        const XrVector3f v = add(head, from, -1);
+        return std::fabs(std::remainder(yaw - fromYaw, 2 * kVrPi)) > angle || dot(v, v) > dist * dist;
+    };
+    if (moved(stillYaw_, stillHead_, 0.07f, 0.05f)) {   // 4°・5 cm
+        stillYaw_ = yaw;
+        stillHead_ = head;
+        stillNs_ = nowNs;
+    }
+    return nowNs - stillNs_ > 400'000'000 && moved(placedYaw_, placedHead_, 0.52f, 0.25f);   // 30°（板の端を見る向きより外）・25 cm
 }
 
 HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession::Frame& f, bool recentered, qint64 nowNs)
@@ -65,6 +94,7 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
             pressed = !open_;                                         //   持ち替えただけでは押さない
             keep(nowNs);
         }
+        if (session.hand(0).pressed || session.hand(1).pressed) untouched_ = false;
         const HmdSession::Hand& h = session.hand(hand_);
         const bool alert = panel.alerting(), fresh = alert && panel.alertRev() != alertRev_;
         if (forAlert_ && !alert) close();   // PC の画面で閉じた
@@ -107,7 +137,7 @@ HmdPanel::Action HmdControls::update(const HmdSession& session, const HmdSession
                 moved_ = at;
                 keep(nowNs);
             }
-            if (nowNs > hideAt_) close();
+            if (nowNs > hideAt_ && !(panel.files() && !panel.hasVideo())) close();   // 動画が無いときの一覧は、選ぶまで残す
         }
     }
     overlay_.show = open_ && ready_;

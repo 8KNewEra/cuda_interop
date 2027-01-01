@@ -84,11 +84,13 @@ public:
     int  height() const { return alerting() ? alertH_ : files_ ? kTall : setting_ ? kTallest : kH; }
     bool setting() const { return setting_; }
     bool files() const { return files_; }         // ファイル一覧を出している
+    bool hasVideo() const { return !player_.name.isEmpty(); }
     void setFiles(const HmdFiles& f) { list_ = f; ++listRev_; }
     void setAlert(const HmdAlert& a);             // 出している間は、ほかのものの代わりに知らせだけを出す
     bool alerting() const { return !alert_.title.isEmpty(); }
     int  alertRev() const { return alertRev_; }   // setAlert のたびに増える
     const HmdFiles& list() const { return list_; }
+    Action openFiles() { files_ = true; return { Files }; }   // ファイル一覧に替える
     Action turnPage(int step) const { const Item i = step < 0 ? PageBack : PageNext; return { enabled(i) ? i : None }; }   // スティックで
 
     // レーザーの当たっている所。on = 板の上、down = トリガーを引いている、pressed = 今引いた

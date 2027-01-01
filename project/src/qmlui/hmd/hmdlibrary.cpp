@@ -99,6 +99,8 @@ void HmdLibrary::noteOpened(const QString& path)
 
 void HmdLibrary::open()
 {
+    if (tab_ == HmdFiles::Here && current_.isEmpty())   // まだ何も開いていない: 中身のある方を先に
+        tab_ = g_AppSettings.recent_files.isEmpty() && !g_AppSettings.hmd_folders.isEmpty() ? HmdFiles::Folders : HmdFiles::Recent;
     reload(true);
 }
 

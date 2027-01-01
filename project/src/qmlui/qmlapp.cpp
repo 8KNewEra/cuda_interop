@@ -27,6 +27,7 @@
 #include <QQuickWindow>
 #include <QQuickStyle>
 #include "src/main/openrequest.h"
+#include "src/main/startupfile.h"
 #include <QAbstractNativeEventFilter>
 #include <QCoreApplication>
 #include <QDebug>
@@ -159,13 +160,17 @@ void attachVisibleWindow(QWindow* w, PlayerController& player, WindowChrome& chr
 class OpenRequestFilter : public QAbstractNativeEventFilter
 {
 public:
-    OpenRequestFilter(void* hwnd, PlayerController& player) : hwnd_(hwnd), player_(player) { QCoreApplication::instance()->installNativeEventFilter(this); }
+    OpenRequestFilter(void* hwnd, PlayerController& player, HmdOutput& hmd) : hwnd_(hwnd), player_(player), hmd_(hmd) { QCoreApplication::instance()->installNativeEventFilter(this); }
     ~OpenRequestFilter() override { QCoreApplication::instance()->removeNativeEventFilter(this); }
     bool nativeEventFilter(const QByteArray& type, void* message, qintptr* result) override
     {
         std::wstring path;
         if (type != "windows_generic_MSG" || !readOpenRequest(message, hwnd_, path)) return false;
-        const bool ok = player_.requestOpen(QString::fromStdWString(path));
+        bool ok;
+        if (path == kOpenRequestHmd) {
+            hmd_.show();
+            ok = hmd_.on() || hmd_.busy();   // 終わりの途中なら、終わってから映す
+        } else ok = player_.requestOpen(QString::fromStdWString(path));
         if (ok) bringToFront(hwnd_);
         *result = ok ? 1 : 0;
         return true;
@@ -173,6 +178,7 @@ public:
 private:
     void* hwnd_;
     PlayerController& player_;
+    HmdOutput& hmd_;
 };
 
 int execAndStop(QApplication& app)
@@ -185,7 +191,7 @@ int execAndStop(QApplication& app)
 
 // ---- 自前の表示（PresentHost）。host.initialize が済んでいること ----
 int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome& chrome, PresentHost& host,
-                       const QString& startupFile)
+                       const StartupArgs& args)
 {
     QQuickWindow* qw = host.quickWindow();
     AudioRoute audio;
@@ -230,9 +236,11 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
 
     host.show();
     void* const hwnd = reinterpret_cast<void*>(host.winId());
-    OpenRequestFilter openRequests(hwnd, player);
+    OpenRequestFilter openRequests(hwnd, player, hmd);
     // 起動時に渡されたファイル（exec に入ってから開く）。ほかの起動から渡される分と同じ道で、先に入れる（最後に渡されたものが残る）
-    if (!startupFile.isEmpty()) player.requestOpen(startupFile);
+    if (!args.file.isEmpty()) player.requestOpen(args.file);
+    if (args.hmd) hmd.show();
+    else if (!openRequestWindowExists()) hmd.restore();   // 窓が 2 つのとき、HMD を取り合わない（印を付ける前なので、自分は数えない）
     markOpenRequestWindow(hwnd);
     openRequestStartupDone();   // 同時に起動したほかのプロセスは、この窓へ渡せる
     const int rc = execAndStop(app);
@@ -262,7 +270,7 @@ void QmlApp::prepare()
     QQuickStyle::setStyle("Basic");
 }
 
-int QmlApp::run(QApplication& app, const QString& startupFile)
+int QmlApp::run(QApplication& app, const StartupArgs& args)
 {
     PlayerController player;
     if (!player.initialize()) {
@@ -291,5 +299,5 @@ int QmlApp::run(QApplication& app, const QString& startupFile)
                                           "NVIDIA のドライバを最新にしてから、もう一度起動してください。\n\n詳細: %1").arg(err));
         return 1;
     }
-    return runWithPresentHost(app, player, chrome, host, startupFile);
+    return runWithPresentHost(app, player, chrome, host, args);
 }
