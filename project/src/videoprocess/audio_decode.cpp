@@ -9,6 +9,7 @@
 #include <QAudioDevice>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 audio_decode::audio_decode(const QString& path,
                            const VideoPosClock* video_pos,
@@ -147,6 +148,10 @@ bool audio_decode::openFile()
                 break;
             }
         }
+
+        // MKV・WebM の索引（Cues）は、ふつう映像にしか無い。音声で探すと、FFmpeg は索引を作りながら目的の場所までファイルを全部読む
+        //   （2027-01-02。48 分の 12K の MKV で 23 分へ飛ぶと、1.7 GB/秒で読み続けた）
+        seek_video_ = vst && std::strstr(fmt_ctx_->iformat->name, "matroska") ? vst->index : -1;
 
         const double a0 = (st->start_time != AV_NOPTS_VALUE)
                               ? st->start_time * time_base_ : 0.0;
@@ -411,9 +416,20 @@ void audio_decode::seekToSeconds(double sec)
     if (sec < 0.0) sec = 0.0;
 
     avcodec_flush_buffers(ctx_);
-    const int64_t ts = (time_base_ > 0.0) ? (int64_t)(sec / time_base_) : 0;
-    // 失敗したら前の位置のまま鳴るので、警告に出す
-    FF_OK(av_seek_frame(fmt_ctx_, stream_index_, ts, AVSEEK_FLAG_BACKWARD));
+    int r = -1;
+    if (seek_video_ >= 0) {
+        // 手前のキーフレームから読み、目標までは skip_until_ が捨てる。シークの間だけ映像を捨てない設定にする
+        //   （捨てたままだと、索引の無いファイルで映像の索引が増えず、終わりまで全部読む）
+        AVStream* v = fmt_ctx_->streams[seek_video_];
+        v->discard = AVDISCARD_DEFAULT;
+        r = av_seek_frame(fmt_ctx_, seek_video_, (int64_t)(sec / av_q2d(v->time_base)), AVSEEK_FLAG_BACKWARD);
+        v->discard = AVDISCARD_ALL;
+    }
+    if (r < 0) {
+        const int64_t ts = (time_base_ > 0.0) ? (int64_t)(sec / time_base_) : 0;
+        // 失敗したら前の位置のまま鳴るので、警告に出す
+        FF_OK(av_seek_frame(fmt_ctx_, stream_index_, ts, AVSEEK_FLAG_BACKWARD));
+    }
 
     flushDevice();
 

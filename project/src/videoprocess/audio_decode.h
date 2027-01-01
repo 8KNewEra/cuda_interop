@@ -143,6 +143,8 @@ private:
     int              out_rate_ = 0;   // 出力のレート（素材と同じ。機器が対応しなければ機器のレート）
     double           speed_    = 1.0; // いまグラフに入れてある再生速度
     AVRational       stream_tb_{0, 1};
+    // シークを映像の索引で行うときの映像のストリーム（MKV・WebM。seekToSeconds）。-1 = 音声で探す
+    int              seek_video_ = -1;
 
     // abuffer に宣言した入力形式。デコーダの出力が途中で変わったら（チャンネル
     // 数・レートの切り替わり）ここを書き換えてグラフを作り直す。

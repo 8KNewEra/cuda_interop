@@ -283,7 +283,7 @@ sequenceDiagram
 | 開く時に表示用 GPU を選べない（`cudaSetDevice`） | `initialized_ffmpeg` が false（`Error_String` に理由）→ `decode_error` |
 | 転送の途中で GPU を選べない・戻せない | その転送の失敗として扱う（上の「別 GPU のタイルの転送の失敗」） |
 | GPU で待つ印（`decode_ready` のイベント）を付けられない | デコーダの側でコピーの終わりを CPU で待ってから渡す（`decode_ready` なし） |
-| 音声のシーク・壊れた音声パケット | 警告を出して続ける（`FF_OK`） |
+| 音声のシーク・壊れた音声パケット | 警告を出して続ける（`FF_OK`）。MKV・WebM は索引が映像にしか無いので、映像の索引でシークする（`seek_video_`。2027-01-02。音声で探すと目的の場所までファイルを全部読んだ） |
 
 - `fail_decode` は 1 回だけ `decode_error` を出し、以降の `processFrame` は何もしない。
 - FFmpeg 自身のログ（`av_log`。壊れたパケットでパーサが出す `missing picture in access unit with size N` など）は
