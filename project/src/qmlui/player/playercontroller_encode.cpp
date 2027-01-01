@@ -80,18 +80,17 @@ void PlayerController::start_encode()
         emit frameChanged();
 
         const double seconds = timer.nsecsElapsed() / 1e9;
-        encoder_->encodeEnded(QString::number(seconds, 'f', 3) + " 秒", engine_->lastEncodeFrames());
+        encoder_->encodeEnded(QString::number(seconds, 'f', 3) + " 秒", engine_->lastEncodeFrames(), engine_->lastEncodePosition());
     }, Qt::SingleShotConnection);
 
     // 進捗の更新（イベントを回しながら待つ。GUI スレッドを止めている: docs/PLAN_32K.md 3-5）
     while (true) {
-        encoder_->setProgress(engine_->encode_FrameCount);
+        if (!wasCanceled) encoder_->setProgress(engine_->encodePosition(), engine_->encode_FrameCount);   // 終わった後は 0 に戻っている
         if (wasCanceled) {
             engine_->MaxFrame = slider_No;
             break;
         }
-        if (engine_->encode_FrameCount > (engine_->MaxFrame - engine_->MinFrame))
-            break;
+        if (engine_->encodeReachedEnd()) break;   // 枚数ではなく番号で見る（番号の重なるコマがあると、枚数では最後の数コマが切れる）
         QCoreApplication::processEvents();
     }
     // エンコードはここで終わり。エンコーダをすぐ閉じる（次のコマが来るのを待たない。

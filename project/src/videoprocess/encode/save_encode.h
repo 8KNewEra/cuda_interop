@@ -175,7 +175,7 @@ private:
     int height_,width_;          // 書き出す大きさ（偶数に切り下げ済み）
     int texW_ = 0, texH_ = 0;    // 入力（全解像度の画像）の大きさ。width_ / height_ は偶数に切り下げた書き出す大きさ
 
-    void encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, cudaEvent_t* convertDone);
+    void encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, cudaEvent_t* convertDone, int64_t pts);
 
     // --- FFmpeg 関連 ---
     std::vector<std::unique_ptr<VideoEncoder>> ve;   // デフォルトコンストラクタで N 個作成
@@ -189,7 +189,11 @@ private:
     std::vector<AVFormatContext*> files_;
     bool separate_ = false;
 
-    int64_t frame_index = 0;                         // PTS 管理用
+    int64_t frame_index = 0;                         // 書いたコマ数（エラーの文言用）
+    // 付ける時刻（1 コマ単位）= 最初のコマからの番号の差。書いた順の連番だと、コマの抜けた素材（スマホの画面録画など）が
+    //   詰まって早送りになり、音ともずれる（2027-01-02）。番号の重なるコマは 1 つ後ろへずらす（必ず増やす）
+    int     firstNo_ = 0;
+    int64_t nextPts_ = 0;
 
     //エンコード設定
     const EncodeSettings& encodeSettings = EncodeSettingsManager::getInstance().getSettings();

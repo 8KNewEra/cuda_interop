@@ -62,6 +62,7 @@ void save_encode::init(int h,int w,bool srcRgba16_, bool srcHdr) {
     if (width_ != w || height_ != h)
         qDebug() << "[save_encode] 幅・高さが奇数なので" << w << "x" << h << "→" << width_ << "x" << height_ << "で書き出す";
     frame_index = 0;
+    nextPts_ = 0;
     int ret = 0;
 
     // ★ 出力の形は最初に確定させる。下のログも分岐も参照する。
@@ -864,11 +865,14 @@ void save_encode::encode(VideoFrame Frame, const SplitTex& srcTex,
         audioCV.notify_one();
     }
 
-    encode_video(srcTex, inputReady, convertDone);
+    if (frame_index == 0) firstNo_ = Frame.FrameNo;
+    const int64_t pts = std::max<int64_t>(nextPts_, int64_t(Frame.FrameNo) - firstNo_);
+    nextPts_ = pts + 1;
+    encode_video(srcTex, inputReady, convertDone, pts);
 }
 
 //映像エンコード（メインスレッド側 = 変換と発行のみ。CPUはブロックしない）
-void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, cudaEvent_t* convertDone)
+void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, cudaEvent_t* convertDone, int64_t pts)
 {
     if (convertDone) *convertDone = nullptr;
 
@@ -978,7 +982,7 @@ void save_encode::encode_video(const SplitTex& srcTex, cudaEvent_t inputReady, c
     // ==========================================================
     for (int i = 0; i < (int)ve.size(); i++)
     {
-        submit_job(*ve[i], slot, frame_index);
+        submit_job(*ve[i], slot, pts);
     }
 
     encodeRingNo++;

@@ -95,9 +95,16 @@ public:
     int MaxFrame = 0;
     int encode_FrameCount = 0;
     int lastEncodeFrames() const { return lastEncodeFrames_; }
+    // 書き出しの位置 = 範囲の先頭から何コマ目まで進んだか（素材にコマの抜けがあると、書いた枚数より大きい）
+    int encodePosition() const { return encode_FrameCount > 0 ? lastEncodedNo_ - MinFrame + 1 : 0; }
+    int lastEncodePosition() const { return lastEncodePosition_; }
     bool encodeUncompressed() const { return save_encoder && save_encoder->xferUncompressed(); }   // 書き出しの転送の圧縮を準備できなかった
     int lastEncodeFrames_ = 0;   // 前回の書き出しで実際に書いたコマ数（stopEncode で控える。完了の表示）
-    int lastEncodedNo_ = -1;   // 最後に書いたコマの番号（先頭へ戻った・送り直しを見分ける。encodeFrame）
+    int lastEncodePosition_ = 0;   // 前回の書き出しで着いた位置（encodePosition）
+    int lastEncodedNo_ = -1;   // 最後に書いたコマの番号（先頭へ戻った・範囲の終わりに着いたのを見分ける。encodeFrame）
+    int firstEncodedNo_ = -1;  // 最初に書いたコマの番号
+    quint32 lastEncodedSeq_ = 0;   // 最後に書いたコマの decode_seq（送り直しを見分ける）
+    bool encodeReachedEnd() const { return encode_FrameCount > 0 && lastEncodedNo_ >= MaxFrame; }   // 範囲の最後のコマまで書いた
 
     double fps = 0.0;            // 処理したコマの FPS（表示用）
 

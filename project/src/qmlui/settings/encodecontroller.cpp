@@ -1014,18 +1014,18 @@ void EncodeController::prepare(int progressMax)
     emit progressChanged();
 }
 
-void EncodeController::setProgress(int value)
+void EncodeController::setProgress(int value, int framesWritten)
 {
     if (value == progress_) return;
     progress_ = std::clamp(value, 0, progress_max_);
 
-    // エンコード速度: 0.5 秒ごとに「その区間で進んだフレーム数 / 経過時間」
+    // エンコード速度: 0.5 秒ごとに「その区間で書いたフレーム数 / 経過時間」
     if (encoding_) {
-        if (!fpsTimer_.isValid()) { fpsTimer_.start(); fpsBase_ = progress_; }
+        if (!fpsTimer_.isValid()) { fpsTimer_.start(); fpsBase_ = framesWritten; }
         const qint64 ms = fpsTimer_.elapsed();
         if (ms >= 500) {
-            encode_fps_ = (progress_ - fpsBase_) * 1000.0 / ms;
-            fpsBase_ = progress_;
+            encode_fps_ = (framesWritten - fpsBase_) * 1000.0 / ms;
+            fpsBase_ = framesWritten;
             fpsTimer_.restart();
         }
     }
@@ -1141,21 +1141,24 @@ void EncodeController::noteUncompressed()
     emit stateChanged();
 }
 
-void EncodeController::encodeEnded(const QString& elapsed, int framesWritten)
+void EncodeController::encodeEnded(const QString& elapsed, int framesWritten, int position)
 {
     // キャンセルしても途中までのファイルは閉じて書き終える
     encoding_ = false;
     finished_ok_ = !canceled_;
-    // 進捗は実際に書いたコマ数にする（以前は完了なら総数で埋めていて、範囲の終わりより前でファイルが終わっても 100% と出た）
-    progress_ = std::clamp(framesWritten, 0, progress_max_);
+    // 進捗は実際に着いた位置にする（以前は完了なら総数で埋めていて、範囲の終わりより前でファイルが終わっても 100% と出た）
+    progress_ = std::clamp(position, 0, progress_max_);
     // 平均速度 = 書き出したフレーム数 / 開始からの時間
     const double sec = totalTimer_.isValid() ? totalTimer_.nsecsElapsed() / 1e9 : 0.0;
-    const QString avg = sec > 0.0 ? QString(" · 平均 %1 fps").arg(progress_ / sec, 0, 'f', 2) : QString();
+    const QString avg = sec > 0.0 ? QString(" · 平均 %1 fps").arg(framesWritten / sec, 0, 'f', 2) : QString();
     encode_fps_ = 0.0;
     fpsTimer_.invalidate();
     // ファイルが範囲の終わりより前で終わった（docs/DECODE_CORE.md 3.1）: 書いた分は正しいが、足りないことを出す
     const QString shortNote = (!canceled_ && progress_ < progress_max_)
         ? QString(" · 範囲の途中でファイル終了（%1 / %2 フレーム）").arg(progress_).arg(progress_max_)
+        // 範囲の終わりまで書いたが、素材にコマの抜けがある（画面録画など）。抜けた分は前のコマが続く
+        : (!canceled_ && framesWritten < progress_max_)
+        ? QString(" · 素材に無いコマ %1").arg(progress_max_ - framesWritten)
         : QString();
     status_ = canceled_ ? QString("キャンセル · 途中まで保存（%1%2）").arg(elapsed, avg)
                         : QString("完了 · 処理時間 %1%2%3").arg(elapsed, avg, shortNote);

@@ -1344,16 +1344,20 @@ void VideoEngine::encodeFrame(const VideoFrame& Frame)
     cudaEvent_t convertDone = nullptr;
     // 範囲の終わりより前でファイルが終わると、デコーダは前のコマを送り直すか（同じ番号）、範囲の先頭へ戻ったコマを送ってくる
     //   （前の番号）。送り直しは書かず、先頭へ戻ったら終える（以前は先頭のコマを最後に 1 枚書くことがあった。docs/DECODE_CORE.md 3.1）
-    const bool resent  = encode_FrameCount > 0 && Frame.FrameNo == lastEncodedNo_;
+    //   送り直しは番号ではなく decode_seq で見分ける（2027-01-02。番号は pts から丸めて作るので、コマの間隔が一定でない素材では
+    //   別のコマが同じ番号になり、1 コマ落ちていた）。最初の番号のままのときだけは、先頭へ戻ったコマと見分けられないので書かない
+    const bool resent  = encode_FrameCount > 0 && (Frame.decode_seq == lastEncodedSeq_
+                         || (Frame.FrameNo == lastEncodedNo_ && lastEncodedNo_ == firstEncodedNo_));
     const bool wrapped = encode_FrameCount > 0 && Frame.FrameNo <  lastEncodedNo_;
     if (resent) {
         // 書かない（番号も数えない）
-    } else if (!wrapped && save_encoder != nullptr && !save_encoder->failed() && encode_FrameCount <= (MaxFrame - MinFrame)) {
+    } else if (!wrapped && save_encoder != nullptr && !save_encoder->failed() && !encodeReachedEnd()) {
         // 途中で失敗（ディスクの空き不足・エンコーダのエラー等）していたら、下の else で終える
         // HDR のままなら処理後（RGBA16F）を、HDR 素材を SDR にするなら SDR の画像を渡す
         save_encoder->encode(Frame, (save_encoder->hdrOut ? procPlane() : sdrPlane()).tex, encode_ready_event, &convertDone);
-        encode_FrameCount++;
-        lastEncodedNo_ = Frame.FrameNo;
+        if (encode_FrameCount++ == 0) firstEncodedNo_ = Frame.FrameNo;
+        lastEncodedNo_  = Frame.FrameNo;
+        lastEncodedSeq_ = Frame.decode_seq;
     } else {
         finished = true;
     }
@@ -1377,7 +1381,8 @@ void VideoEngine::stopEncode()
     const QString failMsg = ok ? QString() : save_encoder->failMessage();
     delete save_encoder;
     save_encoder = nullptr;
-    lastEncodeFrames_ = encode_FrameCount;
+    lastEncodeFrames_   = encode_FrameCount;
+    lastEncodePosition_ = encodePosition();
     encode_FrameCount = 0;
     lastEncodedNo_ = -1;
     if (ok) emit encode_finished();

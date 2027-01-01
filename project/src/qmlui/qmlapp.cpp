@@ -19,6 +19,7 @@
 #include "src/main/__global__.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QMessageBox>
 #include <QQmlEngine>
 #include <QQmlComponent>
@@ -276,6 +277,10 @@ void QmlApp::prepare()
 
 int QmlApp::run(QApplication& app, const StartupArgs& args)
 {
+    // ほかのアプリのコピーやスクリーンショットのたびに、入力欄（TextInput）が 1 つずつクリップボードの中身を読みに行き、
+    //   画面が 70〜90 ms 止まる（2027-01-02。render_stalls.txt の q_canPasteChanged）。知らせを止める。貼り付けはそのとき読むので動く
+    if (QClipboard* cb = QGuiApplication::clipboard()) cb->blockSignals(true);
+
     PlayerController player;
     if (!player.initialize()) {
         QMessageBox::critical(nullptr, QObject::tr("初期化エラー"),
