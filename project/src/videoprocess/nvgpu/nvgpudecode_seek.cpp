@@ -36,6 +36,7 @@ void nvgpudecode::high_res_seek_frame_multi(int targetFrameNo, bool allowCommonR
     };
 
     flush_decoders();
+    begin_seek_audio();
     seek_file(vd[0].stream_index, frame_to_pts(targetFrameNo), AVSEEK_FLAG_BACKWARD);
 
     // 1 つ手前のコマ（コマ戻し用。最初は目標の 1 つ前）
@@ -118,6 +119,7 @@ void nvgpudecode::high_res_seek_frame_multi(int targetFrameNo, bool allowCommonR
 
         //ターゲットフレームの番号かどうか判定（番号はタイル 0 のもの。終端でほかのタイルが届いていなければ、下でそろうコマを探す）
         if(targetFrameNo<=FrameNo && (!eof || tiles_in_step())){
+            finish_seek_audio();
             publish_decode_frame(&got_frame);
             break;
         }
@@ -142,6 +144,7 @@ void nvgpudecode::high_res_seek_frame_multi(int targetFrameNo, bool allowCommonR
             // ★ 目標へ届かないまま終端。黙って抜けると
             //   「末尾へシークしたのに画が変わらない」になるので、
             //   取れている最後のコマを出す。
+            finish_seek_audio();
             publish_seek_fallback(targetFrameNo);
             break;
         }

@@ -186,6 +186,20 @@ protected:
     bool   fail_open(const QString& msg);
     void get_decode_audio();
 
+    // ---- エンコード用の音声の頭と終わりを映像にそろえる（docs/ENCODE_CORE.md 8）----
+    //   シーク中に読んだ音声は時刻付きで控え（seek_audio_）、出すコマが決まったら、その時刻より前を捨てて Frame へ移す。
+    //   begin は flush の後、finish はコマを送る直前（Frame.audio_pcm はコマと一緒に渡る）
+    struct AudioChunk { double sec; QByteArray pcm; };   // sec = 先頭のサンプルの時刻（NaN = 不明）
+    void begin_seek_audio();
+    void finish_seek_audio();
+    void push_encode_audio(double sec, QByteArray pcm);
+    std::vector<AudioChunk> seek_audio_;
+    bool   audio_seeking_   = false;   // シーク中（音声は控えるか捨てる）
+    bool   audio_from_seek_ = false;   // 指定の位置へのシーク（終端からの回り込みでは false = 音声は捨てる）
+    bool   audio_head_      = false;   // 次に渡す音声が頭（audio_start_sec_ にそろえる）
+    double audio_start_sec_ = 0.0;     // 先頭のコマの時刻
+    double audio_end_sec_   = 0.0;     // 範囲の終わりの時刻（無限大 = 切らない）
+
     // デコードできたコマの pts から、表示用のフレーム番号と時刻を決める。
     //   3 派生クラス共通。0 除算と AV_NOPTS_VALUE もここでふさいでいる。
     void advance_frame_no(int64_t ts);

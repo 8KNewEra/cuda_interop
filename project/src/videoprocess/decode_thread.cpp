@@ -7,6 +7,7 @@
 #include <QThread>
 #include <QElapsedTimer>
 #include <cstring>
+#include <limits>
 #include <cmath>
 
 extern "C" {
@@ -220,6 +221,9 @@ void decode_thread::flush_decoders()
     slip_last_ts_ = INT64_MIN;   // シーク: 前のコマとの間隔は続かない
     slip_acc_ = 0;
     play_pos_.clearHold();
+    seek_audio_.clear();
+    audio_seeking_ = false;
+    audio_head_ = false;
     if (audio_ctx) avcodec_flush_buffers(audio_ctx);
     for (auto& dec : vd) avcodec_flush_buffers(dec.codec_ctx);
 }
@@ -286,20 +290,23 @@ void decode_thread::seek_to(int targetFrameNo)
 void decode_thread::seek_single(int targetFrameNo)
 {
     flush_decoders();
+    begin_seek_audio();
     seek_file(vd[0].stream_index, frame_to_pts(targetFrameNo), AVSEEK_FLAG_BACKWARD);
 
     int FrameNo = std::max(0, targetFrameNo - 1);   // 1 つ手前のコマ（コマ戻し用。最初は目標の 1 つ前）
     for (;;) {
-        const Step step = decode_one_frame(false);
+        const Step step = decode_one_frame(audio_from_seek_);
         if (step == Step::Stopped) return;
         if (step == Step::FileEnd) {
             // 目標はファイルの終わりより後ろ（終わりが壊れている等）。キーフレームから終わりまで読み切って取れた最後のコマを出す
+            finish_seek_audio();
             publish_seek_fallback(targetFrameNo);
             return;
         }
         back1FrameNo = FrameNo;
         if (VideoInfo.pts_per_frame > 0.0) FrameNo = pts_to_frame(vd[0].hw_frames[ringNo]->best_effort_timestamp);
         if (targetFrameNo <= FrameNo) {
+            finish_seek_audio();
             publish_frame();
             return;
         }
@@ -466,6 +473,7 @@ void decode_thread::open_audio_decoder()
     if (!audio_decoder) return give_up(QStringLiteral("デコーダがありません（%1）").arg(avcodec_get_name(par->codec_id)));
     audio_ctx = avcodec_alloc_context3(audio_decoder);
     if (!audio_ctx)     return give_up(QStringLiteral("メモリ不足"));
+    audio_ctx->pkt_timebase = fmt_ctx->streams[audio_stream_index]->time_base;   // 先頭の捨てるサンプル（AAC・Opus の遅れ）の分、時刻も進めてもらう
     int ret = avcodec_parameters_to_context(audio_ctx, par);
     if (ret >= 0) ret = avcodec_open2(audio_ctx, audio_decoder, nullptr);
     if (ret < 0)        return give_up(ffmpegErrStr(ret));
@@ -1058,6 +1066,7 @@ void decode_thread::sync_audio_state()
 void decode_thread::get_decode_audio()
 {
     if (encode_state.load() == STATE_NOT_ENCODE) return;
+    if (audio_seeking_ && !audio_from_seek_) return;
 
     if (avcodec_send_packet(audio_ctx, packet) < 0)
         return;
@@ -1102,8 +1111,72 @@ void decode_thread::get_decode_audio()
 
         // ★ エンコード入力なので音量は掛けない（掛けるとスライダーの位置が
         //   録画結果に焼き付く）。
-        Frame.audio_pcm.push_back(pcm);
+        const int64_t ts = audio_frame->best_effort_timestamp;
+        const double sec = ts == AV_NOPTS_VALUE ? std::numeric_limits<double>::quiet_NaN()
+                                                : ts * av_q2d(fmt_ctx->streams[audio_stream_index]->time_base);
+        if (audio_seeking_) seek_audio_.push_back({sec, pcm});
+        else                push_encode_audio(sec, pcm);
     }
+}
+
+void decode_thread::begin_seek_audio()
+{
+    seek_audio_.clear();
+    audio_seeking_ = true;
+}
+
+// 出すコマ（リングの今の枠のタイル 0）が決まった: 控えた音声を、その時刻から渡す
+void decode_thread::finish_seek_audio()
+{
+    audio_seeking_ = false;
+    std::vector<AudioChunk> chunks;
+    chunks.swap(seek_audio_);
+    if (!audio_from_seek_ || audio_stream_index < 0 || encode_state.load() == STATE_NOT_ENCODE) return;
+
+    const AVFrame* f = vd[0].hw_frames[ringNo];
+    if (!f || f->best_effort_timestamp == AV_NOPTS_VALUE) {   // 映像の時刻が分からない: そろえずにそのまま渡す
+        audio_end_sec_ = std::numeric_limits<double>::infinity();
+        for (AudioChunk& c : chunks) push_encode_audio(c.sec, std::move(c.pcm));
+        return;
+    }
+    const double tb = av_q2d(fmt_ctx->streams[vd[0].stream_index]->time_base);
+    audio_start_sec_ = f->best_effort_timestamp * tb;
+    // 範囲の終わりがファイルの終わりなら切らない（映像より少し長い音声をそのまま残す）
+    audio_end_sec_ = VideoInfo.end_range_framesNo < VideoInfo.max_framesNo && VideoInfo.pts_per_frame > 0.0
+                         ? (VideoInfo.end_range_framesNo + 1) * VideoInfo.pts_per_frame * tb
+                         : std::numeric_limits<double>::infinity();
+    audio_head_ = true;
+    for (AudioChunk& c : chunks) push_encode_audio(c.sec, std::move(c.pcm));
+}
+
+// エンコード用の音声を Frame に足す。頭は先頭のコマの時刻にそろえ（早ければ捨て、遅ければ無音で埋める）、範囲の終わりより後は捨てる
+void decode_thread::push_encode_audio(double sec, QByteArray pcm)
+{
+    const int bytes = out_ch_layout.nb_channels * av_get_bytes_per_sample(VideoInfo.out_format);
+    const int rate  = VideoInfo.out_sample_rate;
+    if (bytes <= 0 || rate <= 0 || pcm.isEmpty()) return;
+
+    if (audio_head_ && !std::isnan(sec)) {
+        const qint64 n   = pcm.size() / bytes;
+        const qint64 pos = llround((sec - audio_start_sec_) * rate);   // 先頭のコマから何サンプル後か
+        if (pos + n <= 0) return;
+        if (pos < 0) {
+            pcm.remove(0, -pos * bytes);
+            sec = audio_start_sec_;
+        } else if (pos > 0 && sec < audio_end_sec_) {
+            // 無音は 1 秒ずつ（音声がずっと後から始まる素材で、1 つの塊を大きくしない）
+            for (qint64 left = pos; left > 0; left -= rate)
+                Frame.audio_pcm.push_back(QByteArray(std::min<qint64>(left, rate) * bytes, '\0'));
+        }
+    }
+    audio_head_ = false;
+
+    if (!std::isnan(sec) && std::isfinite(audio_end_sec_)) {
+        const qint64 keep = llround((audio_end_sec_ - sec) * rate);
+        if (keep <= 0) return;
+        if (keep < pcm.size() / bytes) pcm.truncate(keep * bytes);
+    }
+    Frame.audio_pcm.push_back(pcm);
 }
 
 // ==============================================================
@@ -1284,7 +1357,9 @@ void decode_thread::processFrame() {
 
     //高精度スライダー
     if(high_res_slider_flag){
+        audio_from_seek_ = true;    // 書き出しの開始もここを通る
         high_res_seek_frame(high_res_sliderNo,true);
+        audio_from_seek_ = false;
         high_res_slider_flag = false;
         return;
     }
