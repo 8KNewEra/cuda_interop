@@ -22,6 +22,7 @@ HDR のままの書き出しを確かめるとき:
 共通:
 
 - Python は `../test_data/.venv` を使う。無ければ PATH の Python（numpy と Pillow が要る）。
+- 素材を作る FFmpeg には libx265（AV1 の素材は libsvtav1）が要る。`3rdparty/ffmpeg` は LGPL 版で入っていないので、環境変数 `FFMPEG` に GPL 版の ffmpeg.exe のフルパスを入れる（例 `3rdparty/ffmpeg_gpl_20250520/bin/ffmpeg.exe`）。
 - 保存する値は、どの表示モードでも同じ（SDR に圧縮した値）。
 - 保存するときは、「モニター」タブの「ピーク輝度」を「動画全体」、「トーンマッピング」を「BT.2390」、「色域外の色」を「クリップ」にする（期待値の式と同じ設定）。
 - 保存するときは、画像処理と回転・反転をオフにする。PNG で保存する（JPEG は値がずれる）。

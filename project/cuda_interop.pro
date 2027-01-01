@@ -397,13 +397,13 @@ win32 {
         $$CUDA_BIN_DIR/nppim64_13.dll \
         $$CUDA_BIN_DIR/nppist64_13.dll \
         $$CUDA_BIN_DIR/nppisu64_13.dll \
-        $$FFMPEG_BIN_DIR/avcodec-62.dll \
-        $$FFMPEG_BIN_DIR/avformat-62.dll \
-        $$FFMPEG_BIN_DIR/avfilter-11.dll \
-        $$FFMPEG_BIN_DIR/avdevice-62.dll \
-        $$FFMPEG_BIN_DIR/avutil-60.dll \
-        $$FFMPEG_BIN_DIR/swresample-6.dll \
-        $$FFMPEG_BIN_DIR/swscale-9.dll \
+        $$FFMPEG_BIN_DIR/avcodec-63.dll \
+        $$FFMPEG_BIN_DIR/avformat-63.dll \
+        $$FFMPEG_BIN_DIR/avfilter-12.dll \
+        $$FFMPEG_BIN_DIR/avdevice-63.dll \
+        $$FFMPEG_BIN_DIR/avutil-61.dll \
+        $$FFMPEG_BIN_DIR/swresample-7.dll \
+        $$FFMPEG_BIN_DIR/swscale-10.dll \
         $$GPUIMG_BIN_DIR/gpuimg.dll \
         $$THIRDPARTY_DIR/nvcomp/bin/nvcomp64_6.dll
 

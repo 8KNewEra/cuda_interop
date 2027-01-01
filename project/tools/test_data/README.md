@@ -4,7 +4,7 @@
 
 ## 使い方
 
-1. `project` フォルダごと写す（`3rdparty\ffmpeg\bin\ffmpeg.exe` を使う。別の場所の FFmpeg を使うときは環境変数 `FFMPEG` に ffmpeg.exe の場所を入れる）
+1. `project` フォルダごと写す（`3rdparty\ffmpeg\bin\ffmpeg.exe` を使う。別の場所の FFmpeg を使うときは環境変数 `FFMPEG` に ffmpeg.exe の場所を入れる）。`3rdparty\ffmpeg` は LGPL 版で libx264・libx265・libvpx が無いので、動画の組などを作るときは `FFMPEG` に GPL 版を入れる（例 `3rdparty\ffmpeg_gpl_20250520\bin\ffmpeg.exe` のフルパス）
 2. Python 3.11〜3.14 を入れておく（python.org のもの）
 3. 作りたい組の bat を実行する。最初の 1 回だけ、必要な部品を `.venv` に入れる（インターネットが要る）
 

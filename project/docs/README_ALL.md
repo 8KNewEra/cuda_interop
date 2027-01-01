@@ -189,7 +189,7 @@ PC 側でビルドと実行をする。Claude はビルドできないので、�
 | Windows | 10 / 11（64bit） |
 | Qt | 6.8 以降（6.8.3・6.10.3 で使っている）、MSVC 2022 64bit。`rhi/qrhi.h` を使うので 6.6 より前は不可 |
 | CUDA Toolkit | 13.0。`3rdparty/NVIDIAGPUComputingToolkit/CUDA/v13.0`。nvcc の対象は sm_75 / 86 / 89 / 90 / 120（Turing 以降） |
-| FFmpeg | 8.0 の開発版（avcodec-62。BtbN の GPL 版、2025-05-20）。`3rdparty/ffmpeg` |
+| FFmpeg | 9.1（avcodec-63。自前でビルドした LGPL v2.1 以降の共有ライブラリ版）。`3rdparty/ffmpeg`。外部の部品は libdav1d・libjxl・zlib・NVENC / NVDEC だけ（ビルドの手順とソースは `source/`、部品のライセンスは `licenses/`）。x264 / x265 などは入っていないので、素材を作る `tools/test_data`・`tools/test_hdr` は環境変数 `FFMPEG` で GPL 版を指す（前の版を `3rdparty/ffmpeg_gpl_20250520` に残してある） |
 | nvCOMP | 6.0。`3rdparty/nvcomp`（マルチ GPU の圧縮転送） |
 | NVAPI | `3rdparty/nvapi`（ドライバの設定の読み書き） |
 | gpuimg | 0.9。`3rdparty/gpuimg`（2 節） |

@@ -47,11 +47,11 @@ debug_and_release {
 DEPLOY_DLLS = \
     $$RTX_DIR/bin/Windows/x64/rel/nvngx_vsr.dll \
     $$RTX_DIR/bin/Windows/x64/rel/nvngx_truehdr.dll \
-    $$FFMPEG_DIR/bin/avcodec-62.dll \
-    $$FFMPEG_DIR/bin/avformat-62.dll \
-    $$FFMPEG_DIR/bin/avutil-60.dll \
-    $$FFMPEG_DIR/bin/swresample-6.dll \
-    $$FFMPEG_DIR/bin/swscale-9.dll
+    $$FFMPEG_DIR/bin/avcodec-63.dll \
+    $$FFMPEG_DIR/bin/avformat-63.dll \
+    $$FFMPEG_DIR/bin/avutil-61.dll \
+    $$FFMPEG_DIR/bin/swresample-7.dll \
+    $$FFMPEG_DIR/bin/swscale-10.dll
 for(dll, DEPLOY_DLLS) {
     !exists($$dll): warning("コピーする DLL が見つかりません: $$dll")
     QMAKE_POST_LINK += xcopy /D /Y /Q $$shell_quote($$shell_path($$dll)) $$shell_quote($$shell_path($$EXE_DIR)) >nul $$escape_expand(\n\t)

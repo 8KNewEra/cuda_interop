@@ -65,7 +65,7 @@ NVIDIA の GPU（CUDA・NVDEC・NVENC）専用で、マルチ GPU にも対応�
 | 置き場 | 中身 |
 |---|---|
 | `3rdparty/NVIDIAGPUComputingToolkit/CUDA/v13.0/` | [CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit) 13.0（インストールしたフォルダの中身） |
-| `3rdparty/ffmpeg/` | FFmpeg 8 系の開発用（include / lib / bin。共有ライブラリ版） |
+| `3rdparty/ffmpeg/` | FFmpeg 9.1 の開発用（include / lib / bin。LGPL 構成の共有ライブラリ版。DLL 名は `avcodec-63` など） |
 | `3rdparty/nvcomp/` | [nvCOMP](https://developer.nvidia.com/nvcomp) 6.0 |
 | `3rdparty/nvapi/` | [NVAPI](https://github.com/NVIDIA/nvapi) |
 | `3rdparty/gpuimg/` | gpuimg 0.9 以降（作者の GPU 画像ライブラリ。include / lib / bin） |
