@@ -329,20 +329,14 @@ void nvgpudecode::send_eof(int i)
 }
 
 // 1 本（タイル分割なし）: packet を送り、出たコマをリングへ受け取る。コマが出たら true
-//   ★ EAGAIN（出力が満杯）でパケットを捨てない（そのぶんコマが欠けてカクつく）。1 枚受け取って空けてから送り直す。
-//     受け取れたときも送り直す（以前は受け取れたらそのパケットを捨てていた）
+//   decode_one_frame が先に受け取り切っているので、EAGAIN（出力がつかえている）にはならない
 bool nvgpudecode::send_video_packet()
 {
     if (VideoInfo.tag.dvReadable) read_dovi(packet);
-    int r = avcodec_send_packet(vd[0].codec_ctx, packet);
-    bool got = false;
-    if (r == AVERROR(EAGAIN)) {
-        got = receive_into_slot(0);
-        r = avcodec_send_packet(vd[0].codec_ctx, packet);
-    }
+    const int r = avcodec_send_packet(vd[0].codec_ctx, packet);
     if (r < 0 && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
-    if (got) return true;
-    return r == 0 && receive_into_slot(0);
+    if (r == 0) note_sent(0, packet);
+    return r == 0 && receive_next();
 }
 
 // ---- Dolby Vision プロファイル 5 の補正の情報 ----
@@ -380,7 +374,7 @@ void nvgpudecode::attach_dovi(int64_t pts)
 bool nvgpudecode::drain_one()
 {
     send_eof(0);
-    return receive_into_slot(0);
+    return receive_next();
 }
 
 // 各タイルから 1 枚ずつ取り出す。戻り値 = 終端に当たった

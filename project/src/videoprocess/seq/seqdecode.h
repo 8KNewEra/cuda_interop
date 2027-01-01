@@ -46,6 +46,7 @@ protected:
     bool    uses_upload_ring() const override { return !gpu_; }
     bool    uses_alpha() const override { return true; }
     int     read_packet() override;            // ファイルは読まない（作業スレッドが読む）。pts = コマ番号の空のパケット
+    bool    receive_next() override { return false; }   // 残るコマは無い（drain_one と同じ）
     bool    send_video_packet() override;      // コマ番号のコマを作業スレッドから受け取る
     bool    drain_one() override { return false; }   // デコーダに溜めない（1 パケット = 1 コマ）
     int     seek_file(int stream_index, int64_t ts, int flags) override;

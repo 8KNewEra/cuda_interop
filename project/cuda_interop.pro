@@ -165,6 +165,7 @@ HEADERS += \
     $$PWD/src/videoprocess/common/source_color.h \
     $$PWD/src/videoprocess/common/dovi_rpu.h \
     $$PWD/src/videoprocess/common/nal_units.h \
+    $$PWD/src/videoprocess/common/sent_pts.h \
     $$PWD/src/info/info_thread.h \
     $$PWD/src/info/logfile_control.h \
     $$PWD/src/imageprocess/cuda_imageprocess.h \

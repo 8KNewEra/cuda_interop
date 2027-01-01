@@ -127,7 +127,7 @@ protected:
     virtual void flush_decoders();
 
     // ---- 1 本の動画の再生・シーク（CPU の 2 つと NVDEC の 1 本で共通。docs/DECODE_CORE.md 3.1）----
-    //   経路で違うのは下の 4 つだけ。既定は FFmpeg のソフトウェアデコード（cpudecode）、NVDEC が上書きする
+    //   経路で違うのは下の 5 つだけ。既定は FFmpeg のソフトウェアデコード（cpudecode）、NVDEC が上書きする
     enum class Step {
         Frame,     // 受け取れた（リングの今の枠 vd[0].hw_frames[ringNo]）
         FileEnd,   // ファイルの終わりで、デコーダにも残っていない
@@ -136,6 +136,7 @@ protected:
     Step decode_one_frame(bool withAudio);   // 1 コマ受け取れるまで読む。withAudio = 再生中（音声のパケットもデコードする）
     void play_single();                      // 順再生の 1 コマ
     void seek_single(int targetFrameNo);     // 目標の手前のキーフレームから目標のコマまで
+    virtual bool receive_next();             // デコーダに残っているコマを 1 つ受け取れたら true（パケットは送らない）
     virtual bool send_video_packet();        // 今の packet を送り、1 コマ受け取れたら true
     virtual bool drain_one();                // 終わり: デコーダに残りを出させて 1 コマ受け取れたら true
     virtual void publish_frame() = 0;        // リングの今の枠のコマを送る（枠が空なら前のコマを送り直す）
@@ -153,6 +154,8 @@ protected:
     hdrlight::Light stream_light_;                      // read_hdr_light が読んだもの
     // インデックスから 1 フレームぶんの pts を実測する。0 = 判定不能。
     int    detect_pts_per_frame(int stream_index);
+    // インデックスの間隔が最後まで同じなら、その 1 コマぶんの pts。0 = 一定でない・判定不能。
+    int    uniform_pts_per_frame(int stream_index);
     // 宣言値と実測値を突き合わせ、食い違っていれば実測値へ寄せる。
     void   fix_frame_grid(int stream_index, double time_base_d);
 

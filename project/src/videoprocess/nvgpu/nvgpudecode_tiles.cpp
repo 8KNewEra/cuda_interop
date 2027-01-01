@@ -44,9 +44,26 @@ bool nvgpudecode::receive_into_slot(int i, int64_t* out_pts)
     if ((vd[i].gpu < 0 || vd[i].gpu == g_openglDeviceID) && dst->data[0]) wait_slot_consumed(dec_stream);
     av_frame_unref(dst);                    // move_ref は dst が空であることを要求する
     av_frame_move_ref(dst, tmp);
+    fix_pts(i, dst);
 
     if (out_pts) *out_pts = dst->best_effort_timestamp;
     return true;
+}
+
+
+void nvgpudecode::note_sent(int i, const AVPacket* p)
+{
+    if (vd[i].codec_ctx->codec_id != AV_CODEC_ID_VP9 || p->pts == AV_NOPTS_VALUE || !vp9PacketShows(p->data, p->size)) return;
+    if (sentPts_.size() < vd.size()) sentPts_.resize(vd.size());
+    sentPts_[size_t(i)].push(p->pts);
+}
+
+void nvgpudecode::fix_pts(int i, AVFrame* f)
+{
+    if (size_t(i) >= sentPts_.size()) return;
+    const int64_t t = f->pts != AV_NOPTS_VALUE ? f->pts : f->best_effort_timestamp;
+    if (t == AV_NOPTS_VALUE) return;
+    f->pts = f->best_effort_timestamp = sentPts_[size_t(i)].take(t, f->flags & AV_FRAME_FLAG_KEY, 1);
 }
 
 
@@ -60,6 +77,7 @@ void nvgpudecode::clear_pending()
     readyFifo_.clear();   // 送り出しの深さの待ちは取り直す（シーク・flush をまたがない）
     // ★ シーク/flush をまたいで見送り回数を持ち越さない
     mismatch_skips_ = 0;
+    sentPts_.clear();
 
     for (auto& q : pending_) {
         while (!q.empty()) {
@@ -161,6 +179,7 @@ bool nvgpudecode::pump_stream(int i, std::vector<bool>& got,
     }
 
     // 送れたので保留から外す
+    if (r == 0) note_sent(i, p);
     pending_[i].pop_front();
     av_packet_free(&p);
 

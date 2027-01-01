@@ -4,6 +4,7 @@
 #include "src/videoprocess/decode_thread.h"
 #include "src/videoprocess/common/xfer_codec.h"
 #include "src/videoprocess/common/dovi_rpu.h"
+#include "src/videoprocess/common/sent_pts.h"
 
 #include <deque>
 #include <QSet>
@@ -36,7 +37,8 @@ protected:
     // ---- 1 コマの下ごしらえ（単一・マルチ共通）----
     void flush_decoders() override; // decode_thread のもの ＋ 保留パケット（pending_）も捨てる
     void send_eof(int i);           // 終端: デコーダの残りを出させる
-    // 1 本（タイル分割なし）の 3 つ: 送って受け取る・終わりで残りを出させる・送る（流れは decode_thread の play_single / seek_single）
+    // 1 本（タイル分割なし）の 4 つ: 残りを受け取る・送って受け取る・終わりで残りを出させる・送る（流れは decode_thread の play_single / seek_single）
+    bool receive_next() override { return receive_into_slot(0); }
     bool send_video_packet() override;
     bool drain_one() override;
     // Dolby Vision プロファイル 5: 送るパケットから補正の情報（RPU）を読み、出てきたコマに pts で付ける（docs/PLAN_HDR.md 6）
@@ -111,6 +113,11 @@ protected:
     //   move_ref でリングへ移す（失敗しても ring は無傷）。
     //   戻り値 true = フレームが 1 枚リングへ入った。
     bool receive_into_slot(int i, int64_t* out_pts = nullptr);
+
+    // VP9: 送ったパケットの時刻を控え、出てきたコマに付け直す（sent_pts.h）。ほかのコーデックでは何もしない
+    void note_sent(int i, const AVPacket* p);
+    void fix_pts(int i, AVFrame* f);
+    std::vector<SentPts> sentPts_;
 
     // タイル間 pts 不一致の検出。false = 揃っていない（絵が割れる）。
     //   publish 側はその場合コマを出さず前フレームを再送する。

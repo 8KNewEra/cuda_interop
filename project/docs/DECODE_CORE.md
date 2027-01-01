@@ -135,9 +135,9 @@ classDiagram
 - **1 本の動画の再生・シークは `decode_thread` に 1 つ**（CPU の 2 つと NVDEC の 1 本で共通。2026-12-17 にまとめた）:
   順再生 `play_single`（`prepare_next_frame` → `decode_one_frame` → `publish_frame` / ファイルの終わりなら `finish_at_end`）、
   高精度シーク `high_res_seek_frame`（`clamp_seek_target`・UI を止める）→ `seek_to` → `seek_single`（届かなければ `publish_seek_fallback`）。
-  経路で違うのは `send_video_packet`（送って 1 コマ受け取る。EAGAIN なら 1 コマ受け取ってから送り直す）・`drain_one`（終わりで残りを出させる）・
-  `publish_frame`（CPU は GPU の面へ上げる、NVDEC は `publish_decode_frame`）・`publish_seek_fallback` の 4 つだけ。
-  前の 3 つは FFmpeg のソフトウェアデコードが既定で、NVDEC が上書きする。タイル分割は `nvgpudecode` の `get_multidecode_image` / `high_res_seek_frame_multi`。
+  経路で違うのは `receive_next`（デコーダに残っているコマを受け取る）・`send_video_packet`（送って 1 コマ受け取る）・`drain_one`（終わりで残りを出させる）・
+  `publish_frame`（CPU は GPU の面へ上げる、NVDEC は `publish_decode_frame`）・`publish_seek_fallback` の 5 つだけ。
+  前の 4 つは FFmpeg のソフトウェアデコードが既定で、NVDEC が上書きする。タイル分割は `nvgpudecode` の `get_multidecode_image` / `high_res_seek_frame_multi`。
   以前は cpudecode・avidecode・nvgpudecode（1 本）が同じ流れを持ち、終端まわりの直しを 3 か所に入れていた。
 - CPU デコードは以前、H.264 / HEVC / AV1 の 4:2:0 を `cpudecode`、それ以外を `avidecode`（画素形式 6 つだけ）に分けていた。
   読み込みを画素形式の表で汎用にしたので違いが「AV1 は libdav1d」だけになり、2026-12-17 に `cpudecode` 1 つにまとめた。
@@ -236,7 +236,8 @@ sequenceDiagram
 - **エンコード中**: タイマーを切り、「1 枚受け取ったら 1 枚デコード」で自己駆動（`receve_decode_flag` の `self_drive`）。先行しない。
 - **シーク**: スライダー・1 コマ送り / 戻し・高精度シークは `high_res_seek_frame`（経路ごと）。重い間は `heavy_process_signal(false)` で操作を止める。
 - フレーム番号 ↔ pts の変換は `frame_to_pts` / `pts_to_frame` だけを使う（丸めを 1 か所に）。fps の宣言が怪しいファイルは
-  インデックスの最小間隔で補正（`fix_frame_grid`）。
+  インデックスの最小間隔で補正（`fix_frame_grid`）。間隔が最後まで一定なら、`avg_frame_rate`（枚数 ÷ 尺）ではなくその間隔を使う（2027-01-02。
+  最後のコマの長さが 0 と書かれたファイルで fps が 61.44 → 61.45 に上振れし、番号が途中で 1 つ飛んで Source gaps が 1 出た）。
 
 ### 3.3 受け渡し（`VideoFrame`。`__global__.h`）
 
@@ -467,8 +468,13 @@ flowchart TD
 - cuvid は出力コピーを積むだけで戻るので、完了は `decode_ready` イベントで GUI に待たせる（`VideoEngine::upload` が `cudaStreamWaitEvent`）。
 - 受信は `receive_into_slot`（`tmp_frame` へ受けて成功時だけリングへ移す。失敗でリングのコマを壊さない）。
 - 1 タイルの動画は常に表示用 GPU でデコードする（マルチ GPU の重みは効かない）。
-- パケットの投入は `send_video_packet`、終わりは `drain_one`（再生・シーク共通。流れは CPU デコードと同じ `decode_thread`）。EAGAIN（出力が満杯）なら 1 枚受け取ってから同じパケットを送り直す
-  （受け取れたときも送り直す。以前は受け取れたらそのパケットを捨てていて、そのぶんコマが欠けた）。
+- パケットの投入は `send_video_packet`、終わりは `drain_one`（再生・シーク共通。流れは CPU デコードと同じ `decode_thread`）。**次のパケットを読む前に、残っているコマを
+  `receive_next` で受け取る**（残りが無ければ EAGAIN にならない）。以前は EAGAIN のとき 1 枚受け取って 1 回だけ送り直していた。FFmpeg 9.1 の `*_cuvid` は
+  出力が残っている間は次のパケットを取り込まないので、1 パケットから何コマもまとまって出る AV1 では送り直しも断られ、そのパケットを失った
+  （2027-01-02。8K・30fps の AV1 で 16 コマごとに 2 コマ欠けて 26.3fps。HUD の Source gaps に出る）。タイル分割は `pending_` に残して送り直すので起きない。
+- **VP9 の時刻は送ったパケットのものを付け直す**（`sent_pts.h`。2027-01-02）。`vp9_cuvid` は、ファイルの時刻が等間隔でも、キーフレームの近くの数コマ〜十数コマだけ
+  1 コマ先の時刻を付けてくることがある（357, 359, 360, 360, 361。コマは全部出ている）。番号が飛んで表示が 1 コマ分止まり（HUD の Source gaps）、
+  書き出しは同じ番号を送り直しとみなして 1 コマ落としていた。AV1・HEVC・H.264 では見ていないので触らない。
 
 - **MV-HEVC（空間ビデオ。1 本の映像に左右の目が層で入っている）は基本の映像だけをデコードする**（2026-12-28）。NVDEC でもう一方の目まで出せるのは Blackwell から。
   FFmpeg は `*_cuvid` に全部の層をそのまま渡すので、手前で抜いて普通の HEVC と同じにする（`nal_units.h`）:

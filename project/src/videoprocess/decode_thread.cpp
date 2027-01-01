@@ -7,6 +7,7 @@
 #include <QThread>
 #include <QElapsedTimer>
 #include <cstring>
+#include <climits>
 #include <limits>
 #include <cmath>
 
@@ -234,6 +235,9 @@ void decode_thread::flush_decoders()
 // ==============================================================
 decode_thread::Step decode_thread::decode_one_frame(bool withAudio)
 {
+    // ★ 読む前に、残っているコマを受け取り切る。1 つのパケットから 2 コマ以上出ることがあり（AV1）、残したまま送ると
+    //   EAGAIN で断られる。FFmpeg 9.1 の *_cuvid は残りがある間ずっと断るので、そのパケットを失ってコマが欠けた（2027-01-02）
+    if (!thread_stop_flag && receive_next()) return Step::Frame;
     while (!thread_stop_flag) {
         if (read_packet() < 0) {   // 終わり（読めない失敗も。そのときは read_packet が fail_decode 済み）
             av_packet_unref(packet);
@@ -313,28 +317,24 @@ void decode_thread::seek_single(int targetFrameNo)
     }
 }
 
-// 送る: EAGAIN（出力がつかえている）ならパケットを捨てずに 1 コマ受け取ってから送り直す。
-//   送る → 1 コマ受け取る の繰り返しでは CPU デコードでは起きない（2026-12-17 に実測）が、NVDEC と同じにしておく
+bool decode_thread::receive_next()
+{
+    return receive_decoded(vd[0].codec_ctx, vd[0].hw_frames[ringNo]);
+}
+
+// 送って 1 コマ受け取る。decode_one_frame が先に受け取り切っているので、EAGAIN（出力がつかえている）にはならない
 bool decode_thread::send_video_packet()
 {
     give_palette(packet);
-    AVCodecContext* ctx = vd[0].codec_ctx;
-    AVFrame* slot = vd[0].hw_frames[ringNo];
-    int r = avcodec_send_packet(ctx, packet);
-    bool got = false;
-    if (r == AVERROR(EAGAIN)) {
-        got = receive_decoded(ctx, slot);
-        r = avcodec_send_packet(ctx, packet);
-    }
-    if (r < 0 && r != AVERROR(EAGAIN) && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
-    if (got) return true;
-    return r == 0 && receive_decoded(ctx, slot);
+    const int r = avcodec_send_packet(vd[0].codec_ctx, packet);
+    if (r < 0 && r != AVERROR_EOF) warn_ffmpeg("avcodec_send_packet", r);   // 壊れたパケット等。捨てて続ける
+    return r == 0 && receive_next();
 }
 
 bool decode_thread::drain_one()
 {
     avcodec_send_packet(vd[0].codec_ctx, nullptr);   // 2 回目以降は AVERROR_EOF が返るだけ
-    return receive_decoded(vd[0].codec_ctx, vd[0].hw_frames[ringNo]);
+    return receive_next();
 }
 
 void decode_thread::publish_seek_fallback(int)
@@ -731,10 +731,36 @@ int decode_thread::detect_pts_per_frame(int stream_index)
     return (int)best;
 }
 
+int decode_thread::uniform_pts_per_frame(int stream_index)
+{
+    AVStream* st = fmt_ctx->streams[stream_index];
+    const int n = avformat_index_get_entries_count(st);
+    if (n < 8) return 0;
+    int64_t step = 0, prev = 0;
+    for (int i = 0; i < n; i++) {
+        const AVIndexEntry* e = avformat_index_get_entry(st, i);
+        if (!e) return 0;
+        if (i == 1) step = e->timestamp - prev;
+        else if (i > 1 && e->timestamp - prev != step) return 0;
+        prev = e->timestamp;
+    }
+    return step > 0 && step <= INT_MAX ? int(step) : 0;
+}
+
 void decode_thread::fix_frame_grid(int stream_index, double time_base_d)
 {
     // audio_decode へ渡す位置を pts から作るのに使う（play_pos_ 参照）
     video_time_base_ = time_base_d;
+
+    // 間隔が最後まで一定: その値をそのまま使う。avg_frame_rate は「枚数 ÷ 尺」なので、最後のコマの長さが 0 と書かれた
+    //   ファイルではわずかに上振れし、番号が途中で 1 つ飛ぶ（2027-01-02。間隔 250・4198 コマが 249.94 になり、2165 の次が 2167）。
+    //   MKV のキーフレームだけのインデックスは間隔が大きく違うので、宣言値に近いときだけ
+    const int uniform = uniform_pts_per_frame(stream_index);
+    if (uniform > 0 && time_base_d > 0.0 && std::fabs(uniform - VideoInfo.pts_per_frame) < VideoInfo.pts_per_frame * 0.02) {
+        VideoInfo.pts_per_frame = uniform;
+        VideoInfo.fps           = 1.0 / (uniform * time_base_d);
+        return;
+    }
 
     const int observed = detect_pts_per_frame(stream_index);
 
