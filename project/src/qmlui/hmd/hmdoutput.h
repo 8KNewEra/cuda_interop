@@ -66,6 +66,7 @@ signals:
     void turnFilePage(int step);
     void pickFile(quint64 serial, int index);
     void failed(QString text);
+    void ended();                                  // HMD の側から終えた（パネルの「HMD を終了」・SteamVR のメニュー）。切断や、PC でオフにしたときは出さない
     void alertClosed();                            // HMD の中で知らせの OK を押した
 
 private:
@@ -77,7 +78,7 @@ private:
     void act(const HmdPanel::Action& a, quint64 listSerial);   // スレッドから: パネルで押されたもの（正面合わせは loop）
     void saveScreen();                       // スレッドから: スクリーンの大きさと距離を設定に覚える
     void postShowing();                      // スレッドから: 映り始めた
-    void finished(const QString& error);     // スレッドが終わる直前に、GUI スレッドで
+    void finished(const QString& error, bool left);   // スレッドが終わる直前に、GUI スレッドで。left = SteamVR のメニューから終えた
 
     VideoEngine* engine_;
     std::thread  thread_;
@@ -88,6 +89,7 @@ private:
     QThreadPool lookPool_;                   // プロセスの一覧は数 ms かかるので、裏で調べる
     bool    looking_ = false;
     std::unique_ptr<SteamVrWatch> watch_;   // 待っている間の SteamVR の様子
+    bool    leaving_ = false;                // パネルの「HMD を終了」を押した
     bool    again_ = false;                  // 終わりの途中に show が来た: 終わったら始める
     bool    quiet_ = false;                  // 自分で始めた: 映る前の失敗は知らせない（ログだけ）
     std::mutex playerMutex_;

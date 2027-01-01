@@ -239,7 +239,11 @@ int runWithPresentHost(QApplication& app, PlayerController& player, WindowChrome
     OpenRequestFilter openRequests(hwnd, player, hmd);
     // 起動時に渡されたファイル（exec に入ってから開く）。ほかの起動から渡される分と同じ道で、先に入れる（最後に渡されたものが残る）
     if (!args.file.isEmpty()) player.requestOpen(args.file);
-    if (args.hmd) hmd.show();
+    if (args.hmd) {
+        hmd.show();
+        // SteamVR の一覧から起動したときは、HMD の側から終えたらアプリも終える（PC に残ると、気づかないまま GPU のメモリを使い続ける）。書き出しは続ける
+        QObject::connect(&hmd, &HmdOutput::ended, &host, [&host, &player] { if (!player.encoding()) host.close(); }, Qt::QueuedConnection);
+    }
     else if (!openRequestWindowExists()) hmd.restore();   // 窓が 2 つのとき、HMD を取り合わない（印を付ける前なので、自分は数えない）
     markOpenRequestWindow(hwnd);
     openRequestStartupDone();   // 同時に起動したほかのプロセスは、この窓へ渡せる

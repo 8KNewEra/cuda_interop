@@ -213,7 +213,7 @@ void HmdOutput::begin()
         return;
     }
     qInfo().noquote() << "[mem] HMD を始める:" << gpuMemoryText();
-    stop_ = false;
+    stop_ = leaving_ = false;
     status_ = tr("HMD を待っています…");
     thread_ = std::thread([this] { run(); });
     emit changed();
@@ -268,7 +268,7 @@ void HmdOutput::act(const HmdPanel::Action& a, quint64 listSerial)
     case HmdPanel::Larger:  screenW_ = std::min(screenW_ * 1.1f, kScreenMax); break;
     case HmdPanel::Nearer:  screenDist_ = std::max(screenDist_ - kDistStep, kDistMin); break;
     case HmdPanel::Farther: screenDist_ = std::min(screenDist_ + kDistStep, kDistMax); break;
-    case HmdPanel::Quit:    QMetaObject::invokeMethod(this, [this] { setOn(false); }, Qt::QueuedConnection); break;
+    case HmdPanel::Quit:    QMetaObject::invokeMethod(this, [this] { leaving_ = true; setOn(false); }, Qt::QueuedConnection); break;
     case HmdPanel::Files:   emit openFiles(); break;
     case HmdPanel::Tab0: case HmdPanel::Tab1: case HmdPanel::Tab2: emit setFileTab(a.item - HmdPanel::Tab0); break;
     case HmdPanel::PageBack: emit turnFilePage(-1); break;
@@ -284,7 +284,7 @@ void HmdOutput::saveScreen()
     QMetaObject::invokeMethod(this, [w, d] { g_AppSettings.hmd_screen_w10 = w; g_AppSettings.hmd_screen_d10 = d; }, Qt::QueuedConnection);
 }
 
-void HmdOutput::finished(const QString& error)
+void HmdOutput::finished(const QString& error, bool left)
 {
     if (thread_.joinable()) thread_.join();
     engine_->setHmdOn(false);
@@ -299,6 +299,7 @@ void HmdOutput::finished(const QString& error)
         if (tell) emit failed(error);
     }
     if (std::exchange(again_, false)) start(false);
+    else if (leaving_ || left) emit ended();
 }
 
 void HmdOutput::run()
@@ -322,8 +323,9 @@ void HmdOutput::run()
             error = tr("HMD との接続が切れました。");
         }
     }
-    if (stop_) error.clear();   // 自分で止めた。HMD の中のメニューから終えたときも、静かにオフにする（error は空）
-    QMetaObject::invokeMethod(this, [this, error] { finished(error); }, Qt::QueuedConnection);
+    const bool left = !stop_ && error.isEmpty();   // SteamVR のメニューから終えた。静かにオフにする
+    if (stop_) error.clear();   // 自分で止めた
+    QMetaObject::invokeMethod(this, [this, error, left] { finished(error, left); }, Qt::QueuedConnection);
 }
 
 void HmdOutput::loop(HmdSession& session)
@@ -356,7 +358,7 @@ void HmdOutput::loop(HmdSession& session)
     float   yaw = 0;
     XrVector3f center{};
     bool centered = false, stickUsed = false, shown = false, worn = false;
-    bool greeted = false;               // 始めてかぶったときの用を済ませた
+    bool greeted = false;               // かぶったときの用を済ませた
     bool black = false;                 // 今渡してあるのは真っ黒の絵
     int errors = 0;
     HmdControls controls;
@@ -378,7 +380,7 @@ void HmdOutput::loop(HmdSession& session)
         if (!session.beginFrame(f, err)) throw QString::fromStdString(err);
         f.period = steady.add(f.period);
         const qint64 tickNs = tick.add(f.time, f.period, mono_now_ns());
-        if (!session.visible()) centered = false;   // かぶり直したら、正面を合わせ直す
+        if (!session.visible()) centered = greeted = false;   // かぶり直したら、正面を合わせ直す
         if (std::exchange(worn, session.visible()) && !worn)
             QMetaObject::invokeMethod(this, [] { qInfo().noquote() << "[mem] HMD を外した:" << gpuMemoryText(); }, Qt::QueuedConnection);
         if (f.draw && (session.spaceMoved(f.time) || controls.follow(f, now))) centered = false;
